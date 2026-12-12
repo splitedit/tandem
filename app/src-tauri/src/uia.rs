@@ -18,7 +18,7 @@ impl Node {
     }
 }
 
-pub const MAX_NODES: usize = 400;
+pub const MAX_NODES: usize = 250;
 pub const MAX_DEPTH: usize = 16;
 
 #[cfg(windows)]
