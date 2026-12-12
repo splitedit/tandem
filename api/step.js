@@ -1,7 +1,7 @@
 // POST {agent, goal, window_title, ui_tree, history, screenshot_jpeg_b64?} -> one action.
 // Called once per agent step, so it uses the fast cheap model and a cached system prompt.
 'use strict';
-const { allowed, readJson, send, claudeJson, imageBlock } = require('./_lib');
+const { allowed, readJson, send, claudeJson, imageBlock, pickModel } = require('./_lib');
 
 const SYSTEM = `You are one agent inside Tandem, working inside a single Windows app for the person.
 You see the app's UI Automation controls as lines: [id] Role "Name" value="..." @x,y WxH.
@@ -36,7 +36,7 @@ module.exports = async (req, res) => {
         '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
         '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 24000),
     });
-    const a = await claudeJson({ model: process.env.STEP_MODEL || 'claude-haiku-5-5', system: SYSTEM, content, maxTokens: 400 });
+    const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 400 });
     const id = Number.isInteger(a.id) ? a.id : null;
     send(res, 200, {
       kind: String(a.kind || 'fail'),
