@@ -4,11 +4,48 @@ use crate::config::Config;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-fn client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+/// One shared client, so the secure connection to the server is reused instead of being set
+/// up again for every request (that setup costs a few hundred milliseconds each time).
+fn client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let c = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(90))
+        .connect_timeout(Duration::from_secs(8))
+        .tcp_nodelay(true)
+        .pool_idle_timeout(Duration::from_secs(120))
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(CLIENT.get_or_init(|| c))
+}
+
+static LAST_WARM: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Wakes the server functions and opens the connection while you are still talking, so the
+/// first real request doesn't pay for a cold start.
+pub fn warm(cfg: &Config) {
+    if let Ok(mut last) = LAST_WARM.lock() {
+        if matches!(*last, Some(t) if t.elapsed() < Duration::from_secs(45)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    for path in ["/api/plan", "/api/step", "/api/transcribe"] {
+        let Ok(u) = url(cfg, path) else { return };
+        let key = cfg.api_key.clone();
+        std::thread::spawn(move || {
+            if let Ok(c) = client() {
+                let _ = c
+                    .post(u)
+                    .header("x-tandem-key", key)
+                    .header("x-warm", "1")
+                    .body("{}")
+                    .send();
+            }
+        });
+    }
 }
 
 fn url(cfg: &Config, path: &str) -> Result<String, String> {
@@ -55,6 +92,8 @@ pub struct PlanRequest {
     pub windows: Vec<String>,
     pub ui_tree: String,
     pub screenshot_jpeg_b64: Option<String>,
+    /// The last few lines of the conversation, oldest first.
+    pub previous: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -76,6 +115,9 @@ pub struct Plan {
     /// A short spoken/text reply shown in the pill.
     #[serde(default)]
     pub say: String,
+    /// Something to open right away (a website, program or file), no agent needed.
+    #[serde(default)]
+    pub open: Option<String>,
     #[serde(default)]
     pub agents: Vec<AgentSpec>,
 }
