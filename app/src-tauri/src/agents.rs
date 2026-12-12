@@ -1,0 +1,293 @@
+// Agents mode: one agent per app, each on its own thread with its own cursor colour.
+// Every step: read the window's controls (text, cheap), ask the server for one action, show the
+// cursor on the control, do it through UI Automation, repeat until done.
+use crate::brain::{self, AgentSpec};
+use crate::input;
+use crate::state::Shared;
+use crate::ui::{self, AgentCursor, AgentWindow, COLORS};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::AppHandle;
+
+pub const MAX_STEPS: usize = 40;
+
+/// Runs every agent and returns when all have finished (or Stop was pressed).
+pub fn run(
+    app: &AppHandle,
+    shared: &Arc<Shared>,
+    run_id: u64,
+    specs: Vec<AgentSpec>,
+) -> (usize, usize) {
+    let mut handles = Vec::new();
+    for (id, spec) in specs.into_iter().take(COLORS.len()).enumerate() {
+        let app = app.clone();
+        let shared = shared.clone();
+        handles.push(std::thread::spawn(move || {
+            let color = COLORS.get(id).copied().unwrap_or("#3b82f6").to_string();
+            let name = if spec.name.trim().is_empty() {
+                format!("Agent {}", id + 1)
+            } else {
+                spec.name.clone()
+            };
+            let r = agent(&app, &shared, run_id, id, &name, &color, &spec);
+            if let Err(e) = &r {
+                eprintln!("Tandem agent {name}: {e}");
+            }
+            r.is_ok()
+        }));
+    }
+    let total = handles.len();
+    let ok = handles
+        .into_iter()
+        .filter_map(|h| h.join().ok())
+        .filter(|ok| *ok)
+        .count();
+    (ok, total)
+}
+
+fn find_or_launch(
+    spec: &AgentSpec,
+    run_id: u64,
+    shared: &Shared,
+) -> Result<input::WinInfo, String> {
+    if let Some(w) = input::find_window(&spec.window) {
+        return Ok(w);
+    }
+    let Some(launch) = spec.launch.as_deref().filter(|l| !l.trim().is_empty()) else {
+        return Err(format!("couldn't find a window called \"{}\"", spec.window));
+    };
+    open(launch)?;
+    for _ in 0..40 {
+        if shared.cancelled(run_id) {
+            return Err("stopped".into());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        if let Some(w) = input::find_window(&spec.window) {
+            return Ok(w);
+        }
+    }
+    Err(format!(
+        "opened {launch} but no \"{}\" window appeared",
+        spec.window
+    ))
+}
+
+fn open(target: &str) -> Result<(), String> {
+    // `start` opens programs, files and links the same way the Run box does.
+    std::process::Command::new("cmd")
+        .args(["/C", "start", "", target])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("couldn't open {target}: {e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn agent(
+    app: &AppHandle,
+    shared: &Arc<Shared>,
+    run_id: u64,
+    id: usize,
+    name: &str,
+    color: &str,
+    spec: &AgentSpec,
+) -> Result<(), String> {
+    let uia = crate::uia::Uia::new()?;
+    let mut win = find_or_launch(spec, run_id, shared)?;
+    let mut history: Vec<String> = Vec::new();
+    let mut look_next = false;
+
+    let show_window = |win: &input::WinInfo, status: &str| {
+        let (x, y) = ui::to_overlay(app, win.x, win.y);
+        let (x2, y2) = ui::to_overlay(app, win.x + win.w, win.y + win.h);
+        ui::agent_window(
+            app,
+            AgentWindow {
+                id,
+                name: name.to_string(),
+                color: color.to_string(),
+                app: win.title.chars().take(40).collect(),
+                x,
+                y,
+                w: x2 - x,
+                h: y2 - y,
+                status: status.to_string(),
+            },
+        );
+    };
+    let show_cursor = |px: i32, py: i32, label: &str| {
+        let (x, y) = ui::to_overlay(app, px, py);
+        ui::agent_cursor(
+            app,
+            AgentCursor {
+                id,
+                name: name.to_string(),
+                color: color.to_string(),
+                x,
+                y,
+                label: label.to_string(),
+            },
+        );
+    };
+
+    // Start the cursor in the middle of its window.
+    show_window(&win, "working");
+    show_cursor(win.x + win.w / 2, win.y + win.h / 2, "reading");
+
+    for _ in 0..MAX_STEPS {
+        if shared.cancelled(run_id) {
+            show_window(&win, "failed");
+            return Err("stopped".into());
+        }
+        if let Some(w) = input::info(win.hwnd) {
+            win = w;
+        }
+        show_window(&win, "working");
+        let snap = uia.snapshot(win.hwnd)?;
+        let shot = if look_next {
+            crate::screen::capture_jpeg_b64().ok()
+        } else {
+            None
+        };
+        look_next = false;
+        let action = brain::step(
+            &shared.cfg,
+            &brain::StepRequest {
+                agent: name,
+                goal: &spec.goal,
+                window_title: &win.title,
+                ui_tree: &snap.text,
+                history: &history,
+                screenshot_jpeg_b64: shot,
+            },
+        )?;
+        if shared.cancelled(run_id) {
+            return Err("stopped".into());
+        }
+
+        let label = if action.label.trim().is_empty() {
+            action.kind.clone()
+        } else {
+            action.label.clone()
+        };
+        let target = action.id.and_then(|i| snap.nodes.get(i).cloned());
+        if let Some(n) = &target {
+            let (cx, cy) = n.center();
+            show_cursor(cx, cy, &label);
+            // Let the cursor fly there before acting, so you can follow along.
+            std::thread::sleep(Duration::from_millis(450));
+        }
+
+        if action.risky {
+            let q = action
+                .question
+                .clone()
+                .unwrap_or_else(|| format!("{name} wants to: {label}. OK?"));
+            show_window(&win, "waiting");
+            ui::pill(app, "ask", q, 0);
+            let yes = shared
+                .wait_answer(run_id, Duration::from_secs(120))
+                .unwrap_or(false);
+            ui::pill(app, "agents", "", 0);
+            if !yes {
+                history.push(format!(
+                    "person said NO to: {label}. Do not do it; finish without it."
+                ));
+                continue;
+            }
+        }
+
+        let result: Result<String, String> = match action.kind.as_str() {
+            "invoke" | "click" => {
+                let i = action.id.ok_or("invoke needs an id")?;
+                if snap.invoke(i)? {
+                    Ok(format!("pressed [{i}]"))
+                } else if shared.cfg.allow_mouse {
+                    let n = target.clone().ok_or("no such control")?;
+                    let (cx, cy) = n.center();
+                    let _g = input::INPUT_LOCK.lock();
+                    input::bring_to_front(win.hwnd);
+                    input::click_at(cx, cy);
+                    Ok(format!("clicked [{i}] with the mouse"))
+                } else {
+                    Err(format!(
+                        "[{i}] can't be pressed without the mouse (mouse fallback is off)"
+                    ))
+                }
+            }
+            "type" => {
+                let i = action.id.ok_or("type needs an id")?;
+                let text = action.text.clone().unwrap_or_default();
+                if snap.set_text(i, &text)? {
+                    Ok(format!("set [{i}] to \"{text}\""))
+                } else {
+                    let _g = input::INPUT_LOCK.lock();
+                    input::bring_to_front(win.hwnd);
+                    let _ = snap.focus(i);
+                    input::type_text(&text);
+                    Ok(format!("typed \"{text}\" into [{i}]"))
+                }
+            }
+            "key" => {
+                let keys = action.keys.clone().unwrap_or_default();
+                let _g = input::INPUT_LOCK.lock();
+                input::bring_to_front(win.hwnd);
+                if let Some(i) = action.id {
+                    let _ = snap.focus(i);
+                }
+                std::thread::sleep(Duration::from_millis(80));
+                input::press_keys(&keys).map(|_| format!("pressed {keys}"))
+            }
+            "focus" => {
+                let i = action.id.ok_or("focus needs an id")?;
+                snap.focus(i).map(|_| format!("focused [{i}]"))
+            }
+            "look" => {
+                look_next = true;
+                Ok("took a screenshot to look closer".into())
+            }
+            "wait" => {
+                std::thread::sleep(Duration::from_millis(1200));
+                Ok("waited".into())
+            }
+            "done" => {
+                show_window(&win, "done");
+                show_cursor(win.x + win.w - 60, win.y + 50, "done");
+                return Ok(());
+            }
+            "ask" => {
+                let q = action
+                    .question
+                    .clone()
+                    .unwrap_or_else(|| "Can you help?".into());
+                show_window(&win, "waiting");
+                ui::pill(app, "ask", q, 0);
+                let yes = shared
+                    .wait_answer(run_id, Duration::from_secs(180))
+                    .unwrap_or(false);
+                ui::pill(app, "agents", "", 0);
+                Ok(format!(
+                    "asked the person, they said {}",
+                    if yes { "yes" } else { "no" }
+                ))
+            }
+            "fail" => {
+                show_window(&win, "failed");
+                return Err(action
+                    .text
+                    .clone()
+                    .unwrap_or_else(|| "the agent gave up".into()));
+            }
+            other => Err(format!("unknown action {other}")),
+        };
+        history.push(match result {
+            Ok(s) => s,
+            Err(e) => format!("FAILED: {e}"),
+        });
+        if history.len() > 24 {
+            history.drain(..history.len() - 24);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    show_window(&win, "failed");
+    Err("ran out of steps".into())
+}

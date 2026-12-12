@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tandem</title>
+<style>
+html,body{margin:0;background:transparent;font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;user-select:none;overflow:hidden}
+.pill{margin:6px auto 0;width:calc(100% - 12px);box-sizing:border-box;display:flex;align-items:center;gap:12px;padding:10px 12px 10px 14px;border-radius:999px;background:#15171c;color:#fff;box-shadow:0 10px 28px rgba(0,0,0,.35)}
+.orb{width:28px;height:28px;flex-shrink:0;border-radius:50%;background:radial-gradient(circle at 35% 35%,#99f6e4,#0d9488)}
+.pill.agents .orb{background:radial-gradient(circle at 35% 35%,#fed7aa,#ea580c)}
+.pill.error .orb{background:radial-gradient(circle at 35% 35%,#fecaca,#dc2626)}
+.pill.thinking .orb{animation:breathe 1.2s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(.8);opacity:.7}}
+.txt{flex:1;min-width:0;font-size:14px;line-height:1.3}
+.txt b{display:block;font-size:12px;font-weight:600;letter-spacing:.04em;color:#9aa0ab;text-transform:uppercase}
+.txt span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bars{display:none;align-items:center;gap:3px;height:24px}
+.pill.listening .bars{display:flex}
+.bars i{display:block;width:3px;height:4px;border-radius:2px;background:#5eead4;transition:height .08s}
+button{height:34px;padding:0 14px;border-radius:999px;border:0;font:600 13px "Segoe UI",system-ui,sans-serif;cursor:pointer}
+.stop{background:#dc2626;color:#fff;display:none}
+.pill.agents .stop,.pill.thinking .stop,.pill.ask .stop{display:inline-block}
+.yes,.no{display:none}
+.pill.ask .yes,.pill.ask .no{display:inline-block}
+.yes{background:#14b8a6;color:#04201d}
+.no{background:#2a2e36;color:#fff}
+.pill.ask .stop{display:none}
+</style>
+</head>
+<body>
+<div class="pill" id="pill">
+<span class="orb" aria-hidden="true"></span>
+<div class="txt"><b id="head">Listening</b><span id="text"></span></div>
+<div class="bars" id="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<button type="button" class="yes" id="yes">Yes</button>
+<button type="button" class="no" id="no">No</button>
+<button type="button" class="stop" id="stop">Stop · Esc</button>
+</div>
+<script src="pill.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "tandem",
+  "private": true,
+  "description": "Tandem server functions (api/) for Vercel. The desktop app is in app/.",
+  "engines": { "node": ">=20" }
+}

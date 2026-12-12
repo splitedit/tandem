@@ -1,0 +1,6 @@
+target/
+node_modules/
+app/src-tauri/gen/
+.vercel/
+.env
+*.log

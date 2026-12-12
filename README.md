@@ -1,2 +1,60 @@
-# tandem
-Tandem (working name): hold the Windows key, talk, and a crew of agents works across your apps
+# Tandem (working name)
+
+Hold the **Windows key**, say what you want, let go. A pill at the top of the screen shows it's
+listening, then switches to **agents mode**: one agent per app, each with its own coloured cursor
+and a "Tandem is working in …" frame around the window it controls. A small buddy cursor sits by
+your mouse the whole time.
+
+Private. The product name is still to be decided; "Tandem" is a placeholder everywhere.
+
+## How it works
+
+1. **Hold the Windows key alone** (350 ms). A quick tap still opens Start, and Windows shortcuts
+   (Win+E, Win+D…) still work. While listening, the pill shows live mic bars.
+2. **Let go.** The audio goes to `/api/transcribe` (Deepgram). Tandem reads what's on screen: the
+   window you were in, all open window titles, that window's controls through Windows UI
+   Automation (cheap text, exact positions) and one shrunk screenshot.
+3. **`/api/plan`** (Claude) either answers in the pill or splits the job into agents, one per window.
+4. **Each agent** runs on its own thread: read its window's controls → `/api/step` (fast, cheap
+   model) returns one action → the cursor flies to the control → the action happens through UI
+   Automation (press, set text, focus) without touching your mouse → repeat. Screenshots only when
+   an agent asks to look.
+5. **Safety:** Esc or the pill's Stop ends every agent. Anything that sends, posts, pays, deletes,
+   installs or closes unsaved work waits for your Yes in the pill. Agents never type passwords.
+   Real mouse clicks are off unless you turn on `allow_mouse`.
+
+## Layout
+
+```
+app/src-tauri/   Rust + Tauri 2 desktop app
+  src/hotkey.rs    Windows-key hold detection (low-level keyboard hook), Esc
+  src/voice.rs     microphone -> 16 kHz WAV, mic level for the pill
+  src/screen.rs    shrunk JPEG screenshot
+  src/uia.rs       read a window's controls; press / set text / focus through UI Automation
+  src/input.rs     window list, typing, shortcuts, optional mouse fallback
+  src/agents.rs    the agent loop, one thread per agent
+  src/flow.rs      press -> listen -> plan -> agents -> done
+  src/ui.rs        overlay + pill windows, tray, events
+app/ui/          overlay.html/js (cursors, frames), pill.html/js (top pill)
+api/             Vercel functions: transcribe, plan, step (keys stay here)
+```
+
+## Run it
+
+Server (Vercel): set `TANDEM_KEY`, `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` (optional
+`PLAN_MODEL`, `STEP_MODEL`) and deploy the repo.
+
+App: create `%APPDATA%\Tandem\config.json`:
+
+```json
+{ "api_base": "https://your-deployment.vercel.app", "api_key": "same as TANDEM_KEY", "allow_mouse": false }
+```
+
+Build on Windows: `cd app && npx @tauri-apps/cli@2 dev` (or `build` for the installer).
+Every push to `main` builds the installer on GitHub Actions (artifact "Tandem-Windows").
+
+## Next
+
+- Show me mode: web research for tutorials + pointing (no clicking), the cheap mode.
+- Accounts and credits (reuse Split's), live transcript while you talk, "Hey Tandem" wake word.
+- macOS (Accessibility API instead of UI Automation).

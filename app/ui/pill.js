@@ -1,0 +1,30 @@
+// The pill at the top of the screen: listening (with live mic bars), thinking, agents mode,
+// a question that needs your Yes/No, done, or an error. Stop ends every agent.
+(function () {
+  const T = window.__TAURI__;
+  if (!T) return;
+  const pill = document.getElementById('pill');
+  const head = document.getElementById('head');
+  const text = document.getElementById('text');
+  const bars = Array.from(document.querySelectorAll('#bars i'));
+  const HEADS = { listening: 'Listening', thinking: 'Thinking', agents: 'Agents mode', ask: 'Needs you', done: 'Done', error: 'Something went wrong' };
+
+  T.event.listen('pill', (e) => {
+    const p = e.payload;
+    pill.className = 'pill ' + p.state;
+    let h = HEADS[p.state] || '';
+    if (p.state === 'agents' && p.count) h = 'Agents mode · ' + p.count + ' working';
+    head.textContent = h;
+    if (p.text || p.state !== 'agents') text.textContent = p.text || '';
+  });
+  T.event.listen('level', (e) => {
+    const v = Math.max(0, Math.min(1, Number(e.payload) || 0));
+    bars.forEach((b, i) => {
+      const shape = 0.45 + 0.55 * Math.sin((i / (bars.length - 1)) * Math.PI);
+      b.style.height = Math.round(4 + v * shape * 20 * (0.7 + Math.random() * 0.3)) + 'px';
+    });
+  });
+  document.getElementById('stop').onclick = () => T.core.invoke('stop_all');
+  document.getElementById('yes').onclick = () => T.core.invoke('answer', { yes: true });
+  document.getElementById('no').onclick = () => T.core.invoke('answer', { yes: false });
+})();
