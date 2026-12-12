@@ -1,7 +1,13 @@
 // Where the app finds its server. The AI keys live on the server, never in the app.
 // %APPDATA%\Tandem\config.json: {"api_base": "https://your-app.vercel.app", "api_key": "..."}
 // TANDEM_API and TANDEM_KEY override the file (handy while developing).
+// If there is no file, the built-in defaults below are used, so a fresh install just works.
+// PRIVATE TEST BUILD ONLY: the default key is readable by anyone who has the installer.
+// Replace it with per-user sign-in before any public release.
 use serde::Deserialize;
+
+const DEFAULT_API: &str = "https://tandem-one-gamma.vercel.app";
+const DEFAULT_KEY: &str = "tandem-5DUw3p7Tjs23UdiuHP2f8ecHrY2Ykg5gIr-_AwCEDf8";
 
 #[derive(Clone, Debug, Deserialize, Default)]
 pub struct Config {
@@ -32,6 +38,12 @@ pub fn load() -> Config {
     }
     if let Ok(v) = std::env::var("TANDEM_KEY") {
         cfg.api_key = v;
+    }
+    if cfg.api_base.trim().is_empty() {
+        cfg.api_base = DEFAULT_API.to_string();
+    }
+    if cfg.api_key.trim().is_empty() {
+        cfg.api_key = DEFAULT_KEY.to_string();
     }
     cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
     cfg
