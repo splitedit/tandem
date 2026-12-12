@@ -1,6 +1,7 @@
 // Records the microphone while you hold the Windows key, then hands back a 16 kHz mono WAV.
 // The audio stream lives on its own thread (it can't move between threads); stop() ends it.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +12,8 @@ const MAX_SECONDS: usize = 120;
 pub struct Recorder {
     stop: mpsc::Sender<()>,
     done: mpsc::Receiver<Result<Vec<u8>, String>>,
+    buf: Arc<Mutex<Vec<f32>>>,
+    rate: Arc<AtomicU32>,
 }
 
 impl Recorder {
@@ -19,18 +22,36 @@ impl Recorder {
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (done_tx, done_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let buf: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let rate = Arc::new(AtomicU32::new(RATE));
+        let (tbuf, trate) = (buf.clone(), rate.clone());
         std::thread::spawn(move || {
-            let r = record(stop_rx, ready_tx, on_level);
+            let r = record(stop_rx, ready_tx, on_level, tbuf, trate);
             let _ = done_tx.send(r);
         });
         match ready_rx.recv_timeout(std::time::Duration::from_secs(3)) {
             Ok(Ok(())) => Ok(Self {
                 stop: stop_tx,
                 done: done_rx,
+                buf,
+                rate,
             }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err("the microphone did not start".into()),
         }
+    }
+
+    /// Takes everything recorded since the last call as a WAV while the microphone keeps
+    /// recording. This is how a phrase is handed over the moment you pause.
+    pub fn take_wav(&self) -> Option<Vec<u8>> {
+        let samples = {
+            let mut b = self.buf.lock().ok()?;
+            std::mem::take(&mut *b)
+        };
+        if samples.is_empty() {
+            return None;
+        }
+        wav(&resample(&samples, self.rate.load(Ordering::SeqCst), RATE)).ok()
     }
 
     pub fn stop(self) -> Result<Vec<u8>, String> {
@@ -45,6 +66,8 @@ fn record(
     stop: mpsc::Receiver<()>,
     ready: mpsc::Sender<Result<(), String>>,
     on_level: impl Fn(f32) + Send + Sync + 'static,
+    buf: Arc<Mutex<Vec<f32>>>,
+    rate: Arc<AtomicU32>,
 ) -> Result<Vec<u8>, String> {
     let fail = |ready: &mpsc::Sender<Result<(), String>>, e: String| {
         let _ = ready.send(Err(e.clone()));
@@ -59,10 +82,10 @@ fn record(
         .map_err(|e| fail(&ready, e.to_string()))?;
     let channels = usize::from(supported.channels().max(1));
     let in_rate = supported.sample_rate().0.max(1);
+    rate.store(in_rate, Ordering::SeqCst);
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
 
-    let buf: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
     let level = Arc::new(Mutex::new((0usize, 0f32)));
     let cap = in_rate as usize * MAX_SECONDS;
     let on_level = Arc::new(on_level);
