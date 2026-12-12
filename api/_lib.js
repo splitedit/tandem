@@ -1,9 +1,14 @@
-// Shared helpers for Tandem's server. Keys live here as environment variables:
+// Shared helpers for Tandem's server. Everything is configured with Vercel environment variables:
 //   TANDEM_KEY          the shared key the desktop app sends (x-tandem-key)
-//   ANTHROPIC_API_KEY   for planning and agent steps
-//   DEEPGRAM_API_KEY    for speech to text
-//   PLAN_MODEL          default claude-sonnet-5-5 (plans the job, reads the screenshot)
-//   STEP_MODEL          default claude-haiku-5-5 (fast, cheap: one action per step)
+//   DEEPGRAM_API_KEY    speech to text
+//   LLM_PROVIDER        deepseek (default) | anthropic | openai-compatible
+//   DEEPSEEK_API_KEY    when LLM_PROVIDER=deepseek
+//   ANTHROPIC_API_KEY   when LLM_PROVIDER=anthropic
+//   LLM_API_KEY         when LLM_PROVIDER=openai-compatible (any OpenAI-style API)
+//   LLM_BASE_URL        optional override of the chat completions base URL, e.g. https://api.deepseek.com
+//   PLAN_MODEL          model that plans the job (default deepseek-chat / claude-sonnet-5-5)
+//   STEP_MODEL          model that does one action per step (default deepseek-chat / claude-haiku-5-5)
+//   LLM_VISION          true to send screenshots (default: only for anthropic). Leave off for text-only models.
 'use strict';
 
 function allowed(req, res) {
@@ -52,34 +57,82 @@ function send(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
-// One Claude call that must answer with a single JSON object. The system prompt is cached,
-// so repeated agent steps only pay full price for what changed.
-async function claudeJson({ model, system, content, maxTokens }) {
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'x-api-key': process.env.ANTHROPIC_API_KEY || '',
-      'anthropic-version': '2023-06-01',
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens || 800,
-      system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content }],
-    }),
-  });
-  const j = await r.json();
-  if (!r.ok) throw new Error('model error ' + r.status + ': ' + JSON.stringify(j).slice(0, 300));
-  const text = (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+function provider() {
+  return (process.env.LLM_PROVIDER || (process.env.ANTHROPIC_API_KEY && !process.env.DEEPSEEK_API_KEY ? 'anthropic' : 'deepseek')).toLowerCase();
+}
+
+function defaultModel(role) {
+  if (provider() === 'anthropic') return role === 'plan' ? 'claude-sonnet-5-5' : 'claude-haiku-5-5';
+  return 'deepseek-chat';
+}
+
+function pickModel(role) {
+  const v = role === 'plan' ? process.env.PLAN_MODEL : process.env.STEP_MODEL;
+  return v || defaultModel(role);
+}
+
+function extractJson(text) {
   const a = text.indexOf('{');
   const b = text.lastIndexOf('}');
   if (a < 0 || b < a) throw new Error('model did not answer in JSON');
   return JSON.parse(text.slice(a, b + 1));
 }
 
+// One model call that must answer with a single JSON object. Works with Anthropic or any
+// OpenAI-style API (DeepSeek by default). Pick the models with PLAN_MODEL and STEP_MODEL.
+async function claudeJson({ model, system, content, maxTokens }) {
+  const p = provider();
+  if (p === 'anthropic') {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'x-api-key': process.env.ANTHROPIC_API_KEY || '',
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: maxTokens || 800,
+        system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+        messages: [{ role: 'user', content }],
+      }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error('model error ' + r.status + ': ' + JSON.stringify(j).slice(0, 300));
+    return extractJson((j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''));
+  }
+
+  // OpenAI-style chat completions (DeepSeek and others)
+  const base = (process.env.LLM_BASE_URL || (p === 'deepseek' ? 'https://api.deepseek.com' : 'https://api.openai.com')).replace(/\/+$/, '');
+  const key = process.env.LLM_API_KEY || (p === 'deepseek' ? process.env.DEEPSEEK_API_KEY : '') || '';
+  const vision = String(process.env.LLM_VISION || '').toLowerCase() === 'true';
+  const blocks = Array.isArray(content) ? content : [{ type: 'text', text: String(content) }];
+  const parts = [];
+  for (const b of blocks) {
+    if (b.type === 'text') parts.push({ type: 'text', text: b.text });
+    else if (b.type === 'image' && vision) parts.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b.source.data } });
+  }
+  const userContent = vision ? parts : parts.map((x) => x.text).join('\n');
+  const r = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens || 800,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: system + '\nRespond with a single valid JSON object only.' },
+        { role: 'user', content: userContent },
+      ],
+    }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error('model error ' + r.status + ': ' + JSON.stringify(j).slice(0, 300));
+  return extractJson(String(((j.choices || [])[0] || {}).message?.content || ''));
+}
+
 function imageBlock(b64) {
   return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } };
 }
 
-module.exports = { allowed, readRaw, readJson, send, claudeJson, imageBlock };
+module.exports = { allowed, readRaw, readJson, send, claudeJson, imageBlock, pickModel };
