@@ -19,11 +19,17 @@ pub fn run(
     specs: Vec<AgentSpec>,
 ) -> (usize, usize) {
     let mut handles = Vec::new();
-    for (id, spec) in specs.into_iter().take(COLORS.len()).enumerate() {
+    let specs: Vec<AgentSpec> = specs.into_iter().take(COLORS.len()).collect();
+    // Every agent in every running job gets its own number, so cursors never collide.
+    let base = shared
+        .next_agent
+        .fetch_add(specs.len(), std::sync::atomic::Ordering::SeqCst);
+    for (i, spec) in specs.into_iter().enumerate() {
+        let id = base + i;
         let app = app.clone();
         let shared = shared.clone();
         handles.push(std::thread::spawn(move || {
-            let color = COLORS.get(id).copied().unwrap_or("#3b82f6").to_string();
+            let color = COLORS[id % COLORS.len()].to_string();
             let name = if spec.name.trim().is_empty() {
                 format!("Agent {}", id + 1)
             } else {
@@ -57,11 +63,11 @@ fn find_or_launch(
         return Err(format!("couldn't find a window called \"{}\"", spec.window));
     };
     open(launch)?;
-    for _ in 0..40 {
+    for _ in 0..100 {
         if shared.cancelled(run_id) {
             return Err("stopped".into());
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(100));
         if let Some(w) = input::find_window(&spec.window) {
             return Ok(w);
         }
@@ -86,7 +92,11 @@ fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
     ))
 }
 
-fn open(target: &str) -> Result<(), String> {
+pub fn open(target: &str) -> Result<(), String> {
+    // The target comes from an AI model, so it never gets to chain commands.
+    if target.chars().any(|c| "&|<>^%\"`\r\n".contains(c)) {
+        return Err(format!("won't open \"{target}\""));
+    }
     // `start` opens programs, files and links the same way the Run box does.
     std::process::Command::new("cmd")
         .args(["/C", "start", "", target])
@@ -188,7 +198,7 @@ fn agent(
             let (cx, cy) = n.center();
             show_cursor(cx, cy, &label);
             // Let the cursor fly there before acting, so you can follow along.
-            std::thread::sleep(Duration::from_millis(450));
+            std::thread::sleep(Duration::from_millis(140));
         }
 
         if action.risky {
@@ -264,7 +274,7 @@ fn agent(
                 Ok("took a screenshot to look closer".into())
             }
             "wait" => {
-                std::thread::sleep(Duration::from_millis(1200));
+                std::thread::sleep(Duration::from_millis(700));
                 Ok("waited".into())
             }
             "done" => {
@@ -304,7 +314,7 @@ fn agent(
         if history.len() > 24 {
             history.drain(..history.len() - 24);
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(60));
     }
     show_window(&win, "failed");
     Err("ran out of steps".into())
