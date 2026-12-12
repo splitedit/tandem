@@ -8,6 +8,8 @@
 //   LLM_BASE_URL        optional override of the chat completions base URL, e.g. https://api.deepseek.com
 //   PLAN_MODEL          model that plans the job (default deepseek-chat / claude-sonnet-5-5)
 //   STEP_MODEL          model that does one action per step (default deepseek-chat / claude-haiku-5-5)
+//   LLM_EXTRA_BODY     optional JSON merged into the request, e.g. {"thinking":{"type":"disabled"}} to switch off
+//                       a reasoning model's thinking (faster, and no empty answers)
 //   LLM_VISION          true to send screenshots (default: only for anthropic). Leave off for text-only models.
 'use strict';
 
@@ -86,7 +88,7 @@ function extractJson(text) {
 
 // One model call that must answer with a single JSON object. Works with Anthropic or any
 // OpenAI-style API (DeepSeek by default). Pick the models with PLAN_MODEL and STEP_MODEL.
-async function claudeJson({ model, system, content, maxTokens }) {
+async function claudeJsonOnce({ model, system, content, maxTokens }) {
   const p = provider();
   if (p === 'anthropic') {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
@@ -127,6 +129,7 @@ async function claudeJson({ model, system, content, maxTokens }) {
       max_tokens: maxTokens || 800,
       temperature: 0,
       response_format: { type: 'json_object' },
+      ...extraBody(),
       messages: [
         { role: 'system', content: system + '\nRespond with a single valid JSON object only.' },
         { role: 'user', content: userContent },
@@ -135,7 +138,17 @@ async function claudeJson({ model, system, content, maxTokens }) {
   });
   const j = await r.json();
   if (!r.ok) throw new Error('model error ' + r.status + ': ' + JSON.stringify(j).slice(0, 300));
-  return extractJson(String(((j.choices || [])[0] || {}).message?.content || ''));
+  const ch = (j.choices || [])[0] || {};
+  const msg = ch.message || {};
+  const raw = String(msg.content || '');
+  try {
+    return extractJson(raw);
+  } catch (e) {
+    if (msg.reasoning_content) {
+      try { return extractJson(String(msg.reasoning_content)); } catch (_) { /* fall through */ }
+    }
+    throw new Error('model did not answer in JSON (finish: ' + (ch.finish_reason || '?') + ', ' + raw.length + ' chars)');
+  }
 }
 
 // Replies use plain punctuation. Turns any em dash (and a spaced en dash) into a comma.
@@ -146,6 +159,30 @@ function noDash(s) {
     .replace(/\s+\u2013\s+/g, ', ')
     .replace(/,\s*,/g, ',')
     .replace(/,\s*([.!?;:])/g, '$1');
+}
+
+function extraBody() {
+  try {
+    return JSON.parse(process.env.LLM_EXTRA_BODY || '{}');
+  } catch (e) {
+    return {};
+  }
+}
+
+// Reasoning models spend tokens thinking before they answer, so a small limit can leave an empty
+// reply. Give every call extra room, and if it still comes back empty, retry once with much more.
+async function claudeJson(opts) {
+  const base = opts.maxTokens || 800;
+  let lastErr;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await claudeJsonOnce({ ...opts, maxTokens: base * (attempt === 0 ? 3 : 8) });
+    } catch (e) {
+      lastErr = e;
+      if (!/did not answer in JSON|model error (5\d\d|429)/.test(String(e.message))) throw e;
+    }
+  }
+  throw lastErr;
 }
 
 function imageBlock(b64) {
