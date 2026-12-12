@@ -104,20 +104,55 @@ pub struct Pill {
     pub count: usize,
 }
 
+#[derive(Clone, Serialize)]
+struct Say {
+    state: &'static str,
+    text: String,
+}
+
+/// Shows text in the bubble that rides along with your cursor, typed out live.
+pub fn say(app: &AppHandle, state: &'static str, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let _ = app.emit_to(
+        "overlay",
+        "say",
+        Say {
+            state,
+            text: text.to_string(),
+        },
+    );
+}
+
 pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count: usize) {
     let p = Pill {
         state,
         text: text.into(),
         count,
     };
+    // What it heard and what it replies appear next to your cursor, so you never have to
+    // look up at the pill. Thinking and done live only there; the pill keeps listening
+    // (with its bars), agents (with Stop), questions and errors.
+    if matches!(state, "thinking" | "agents" | "done" | "error" | "listening")
+        && p.text != "Listening…"
+        && p.text != "Working…"
+    {
+        say(app, state, &p.text);
+    }
+    let bubble_only = matches!(state, "thinking" | "done");
     if let Some(w) = app.get_webview_window("pill") {
-        if state == "idle" {
+        if state == "idle" || bubble_only {
             let _ = w.hide();
         } else {
             let _ = w.show();
         }
     }
-    let _ = app.emit_to("pill", "pill", p);
+    if !bubble_only {
+        let _ = app.emit_to("pill", "pill", p.clone());
+    }
+    // The overlay listens too, so the cursor can pulse while you talk.
+    let _ = app.emit_to("overlay", "pill", p);
 }
 
 pub fn level(app: &AppHandle, v: f32) {
