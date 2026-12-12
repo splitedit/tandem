@@ -12,7 +12,7 @@
   const esc = (s) => String(s || '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
   T.event.listen('buddy', (e) => {
-    buddy.style.transform = 'translate(' + (e.payload.x + 18) + 'px,' + (e.payload.y + 20) + 'px)';
+    buddy.style.transform = 'translate(' + (e.payload.x + 14) + 'px,' + (e.payload.y + 16) + 'px)';
   });
   T.event.listen('pill', (e) => {
     buddy.classList.toggle('listening', e.payload.state === 'listening');
