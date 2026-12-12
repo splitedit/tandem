@@ -34,9 +34,9 @@ module.exports = async (req, res) => {
         '\nGoal: ' + String(b.goal || '').slice(0, 3000) +
         '\nWindow: ' + String(b.window_title || '') +
         '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
-        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 24000),
+        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 10000),
     });
-    const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 400 });
+    const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 250 });
     const id = Number.isInteger(a.id) ? a.id : null;
     send(res, 200, {
       kind: String(a.kind || 'fail'),
