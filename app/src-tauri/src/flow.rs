@@ -152,7 +152,9 @@ fn job(app: &AppHandle, shared: &Arc<Shared>, wav: Vec<u8>) {
         }
         return;
     }
-    if !listening(shared) {
+    if listening(shared) {
+        ui::say(app, state, &msg);
+    } else {
         ui::pill(app, state, msg, 0);
     }
     if left == 0 {
@@ -259,7 +261,9 @@ fn job_inner(
         }));
     }
     let n = plan.agents.len().min(ui::COLORS.len());
-    if !listening(shared) {
+    if listening(shared) {
+        ui::say(app, "agents", &plan.say);
+    } else {
         ui::pill(app, "agents", plan.say.clone(), n);
     }
     let (ok, total) = agents::run(app, shared, run_id, plan.agents);
