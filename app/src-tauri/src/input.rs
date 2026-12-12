@@ -67,6 +67,26 @@ mod imp {
         }
     }
 
+    /// Says a short line out loud with the built-in Windows voice (does not block).
+    pub fn speak(text: &str) {
+        use std::os::windows::process::CommandExt;
+        let t: String = text
+            .chars()
+            .filter(|c| c.is_alphanumeric() || " .,!?:-".contains(*c))
+            .take(300)
+            .collect();
+        if t.trim().is_empty() {
+            return;
+        }
+        let script = format!(
+            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = 2; $s.Speak('{t}')"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+
     pub fn dummy_key() {
         // 0xFF is an unassigned virtual key: harmless, but it stops Start from opening.
         send(&[
@@ -247,6 +267,7 @@ mod imp {
         None
     }
     pub fn dummy_key() {}
+    pub fn speak(_t: &str) {}
     pub fn type_text(_t: &str) {}
     pub fn press_keys(_c: &str) -> Result<(), String> {
         Err("Windows only".into())
