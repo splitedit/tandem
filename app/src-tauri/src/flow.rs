@@ -75,6 +75,9 @@ fn start_listening(app: &AppHandle, shared: &Arc<Shared>) {
     shared.vad.reset();
     let session = shared.listen.fetch_add(1, Ordering::SeqCst) + 1;
 
+    // Read the list of installed apps while you talk, so "open CapCut" is instant.
+    crate::apps::refresh_in_background();
+
     // Wake the server and open the connection while you are still talking.
     {
         let sh = shared.clone();

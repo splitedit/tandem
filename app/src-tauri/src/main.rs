@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agents;
+mod apps;
 mod brain;
 mod config;
 mod flow;
@@ -39,6 +40,7 @@ fn main() {
             ui::place_windows(app.handle());
             ui::tray(app.handle())?;
             ui::follow_mouse(app.handle().clone());
+            apps::refresh_in_background();
             hotkey::start(app.handle().clone(), shared.clone());
             Ok(())
         })

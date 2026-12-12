@@ -63,7 +63,8 @@ fn find_or_launch(
         return Err(format!("couldn't find a window called \"{}\"", spec.window));
     };
     open(launch)?;
-    for _ in 0..100 {
+    // Big apps such as video editors can take many seconds to show their window.
+    for _ in 0..300 {
         if shared.cancelled(run_id) {
             return Err("stopped".into());
         }
@@ -96,6 +97,15 @@ pub fn open(target: &str) -> Result<(), String> {
     // The target comes from an AI model, so it never gets to chain commands.
     if target.chars().any(|c| "&|<>^%\"`\r\n".contains(c)) {
         return Err(format!("won't open \"{target}\""));
+    }
+    // A plain name ("CapCut", "Premiere Pro") is looked up among the apps installed on this PC,
+    // so every app works, even ones Windows can't find by name. Links, file paths and file
+    // names go straight to Windows.
+    let plain = !target.trim().is_empty() && !target.contains(|c: char| ".\\/:".contains(c));
+    if plain {
+        if let Some(app) = crate::apps::find(target) {
+            return crate::apps::launch(&app);
+        }
     }
     // `start` opens programs, files and links the same way the Run box does.
     std::process::Command::new("cmd")
