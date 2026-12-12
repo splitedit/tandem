@@ -11,8 +11,52 @@
     '<svg viewBox="0 0 24 24"><path d="M4 2.5l15 9.2-6.4 1.6 3.6 7.1-2.6 1.3-3.6-7.2L4 19.2z" fill="' + c + '" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
   const esc = (s) => String(s || '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
+  const bubble = document.getElementById('bubble');
+  let bx = 0, by = 0, shown = '', target = '', timer = null, hideT = null;
+
+  // Keeps the bubble on screen: flips to the left edge of the cursor or slides up when needed.
+  const place = () => {
+    const r = bubble.getBoundingClientRect();
+    const w = r.width, h = r.height;
+    bubble.style.left = bx + 24 + w > window.innerWidth - 8 ? -(w + 6) + 'px' : '24px';
+    bubble.style.top = by + 14 + h > window.innerHeight - 8 ? Math.max(-by + 8, window.innerHeight - 8 - by - h) + 'px' : '14px';
+  };
+  const render = (typing) => {
+    bubble.textContent = shown;
+    if (typing) {
+      const c = document.createElement('span');
+      c.className = 'caret';
+      bubble.appendChild(c);
+    }
+    place();
+  };
+  const tick = () => {
+    if (shown.length >= target.length) {
+      clearInterval(timer);
+      timer = null;
+      render(false);
+      hideT = setTimeout(() => bubble.classList.remove('show'), 4000 + target.length * 35);
+      return;
+    }
+    const step = target.length - shown.length > 160 ? 5 : target.length - shown.length > 60 ? 2 : 1;
+    shown = target.slice(0, shown.length + step);
+    render(true);
+  };
+
   T.event.listen('buddy', (e) => {
-    buddy.style.transform = 'translate(' + (e.payload.x + 14) + 'px,' + (e.payload.y + 16) + 'px)';
+    bx = e.payload.x + 14;
+    by = e.payload.y + 16;
+    buddy.style.transform = 'translate(' + bx + 'px,' + by + 'px)';
+    if (bubble.classList.contains('show')) place();
+  });
+  T.event.listen('say', (e) => {
+    const s = e.payload.state;
+    const kind = s === 'error' ? 'err' : s === 'thinking' || s === 'listening' ? 'you' : '';
+    clearTimeout(hideT);
+    target = String(e.payload.text || '');
+    if (!target.startsWith(shown)) shown = '';
+    bubble.className = 'show ' + kind;
+    if (!timer) timer = setInterval(tick, 14);
   });
   T.event.listen('pill', (e) => {
     buddy.classList.toggle('listening', e.payload.state === 'listening');
