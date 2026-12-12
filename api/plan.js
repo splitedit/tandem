@@ -2,7 +2,7 @@
 //   -> {say, agents: [{name, window, launch, goal}]}
 // Decides whether the request needs agents at all, and if so splits it into one agent per app.
 'use strict';
-const { allowed, readJson, send, claudeJson, imageBlock } = require('./_lib');
+const { allowed, readJson, send, claudeJson, imageBlock, pickModel } = require('./_lib');
 
 const SYSTEM = `You are the planner inside Tandem, a voice assistant that lives on a Windows PC.
 The person held the Windows key and spoke a request. You get what they said, the window they
@@ -38,7 +38,7 @@ module.exports = async (req, res) => {
         '\n\nOpen windows:\n- ' + (Array.isArray(b.windows) ? b.windows.slice(0, 30).join('\n- ') : '') +
         '\n\nControls of the window in front:\n' + String(b.ui_tree || '').slice(0, 20000),
     });
-    const plan = await claudeJson({ model: process.env.PLAN_MODEL || 'claude-sonnet-5-5', system: SYSTEM, content, maxTokens: 1200 });
+    const plan = await claudeJson({ model: pickModel('plan'), system: SYSTEM, content, maxTokens: 1200 });
     const agents = Array.isArray(plan.agents) ? plan.agents.slice(0, 4) : [];
     send(res, 200, { say: String(plan.say || ''), agents });
   } catch (e) {
