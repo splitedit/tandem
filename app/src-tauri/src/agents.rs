@@ -72,6 +72,20 @@ fn find_or_launch(
     ))
 }
 
+/// Puts the agent's window in front and confirms it, so keystrokes never land in another app.
+fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
+    for _ in 0..3 {
+        if input::bring_to_front(win.hwnd) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err(format!(
+        "couldn't bring \"{}\" to the front, so nothing was typed (it would have gone to another app)",
+        win.title
+    ))
+}
+
 fn open(target: &str) -> Result<(), String> {
     // `start` opens programs, files and links the same way the Run box does.
     std::process::Command::new("cmd")
@@ -205,9 +219,10 @@ fn agent(
                     let n = target.clone().ok_or("no such control")?;
                     let (cx, cy) = n.center();
                     let _g = input::INPUT_LOCK.lock();
-                    input::bring_to_front(win.hwnd);
-                    input::click_at(cx, cy);
-                    Ok(format!("clicked [{i}] with the mouse"))
+                    ensure_front(&win).map(|_| {
+                        input::click_at(cx, cy);
+                        format!("clicked [{i}] with the mouse")
+                    })
                 } else {
                     Err(format!(
                         "[{i}] can't be pressed without the mouse (mouse fallback is off)"
@@ -221,21 +236,24 @@ fn agent(
                     Ok(format!("set [{i}] to \"{text}\""))
                 } else {
                     let _g = input::INPUT_LOCK.lock();
-                    input::bring_to_front(win.hwnd);
-                    let _ = snap.focus(i);
-                    input::type_text(&text);
-                    Ok(format!("typed \"{text}\" into [{i}]"))
+                    ensure_front(&win).map(|_| {
+                        let _ = snap.focus(i);
+                        std::thread::sleep(Duration::from_millis(80));
+                        input::type_text(&text);
+                        format!("typed \"{text}\" into [{i}]")
+                    })
                 }
             }
             "key" => {
                 let keys = action.keys.clone().unwrap_or_default();
                 let _g = input::INPUT_LOCK.lock();
-                input::bring_to_front(win.hwnd);
-                if let Some(i) = action.id {
-                    let _ = snap.focus(i);
-                }
-                std::thread::sleep(Duration::from_millis(80));
-                input::press_keys(&keys).map(|_| format!("pressed {keys}"))
+                ensure_front(&win).and_then(|_| {
+                    if let Some(i) = action.id {
+                        let _ = snap.focus(i);
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                    input::press_keys(&keys).map(|_| format!("pressed {keys}"))
+                })
             }
             "focus" => {
                 let i = action.id.ok_or("focus needs an id")?;
