@@ -24,6 +24,12 @@ function allowed(req, res) {
     res.end();
     return false;
   }
+  // The app sends this while you are still talking, so the function is awake and the
+  // connection is open by the time the real request arrives.
+  if (req.headers['x-warm']) {
+    send(res, 200, { ok: true });
+    return false;
+  }
   return true;
 }
 
@@ -119,6 +125,7 @@ async function claudeJson({ model, system, content, maxTokens }) {
     body: JSON.stringify({
       model,
       max_tokens: maxTokens || 800,
+      temperature: 0,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: system + '\nRespond with a single valid JSON object only.' },
