@@ -171,13 +171,25 @@ mod imp {
         unsafe { GetForegroundWindow().0 as isize }
     }
 
-    pub fn bring_to_front(h: isize) {
+    /// Brings a window to the front and waits until Windows really did it.
+    /// Returns false when focus could not be taken, so callers never type into another app.
+    pub fn bring_to_front(h: isize) -> bool {
         unsafe {
             if IsIconic(hwnd(h)).as_bool() {
                 let _ = ShowWindow(hwnd(h), SW_RESTORE);
             }
+            // Windows only lets the process that got the last input steal focus. A harmless
+            // key tap from us counts as that input, so SetForegroundWindow is allowed.
+            dummy_key();
             let _ = SetForegroundWindow(hwnd(h));
         }
+        for _ in 0..10 {
+            if foreground() == h {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        foreground() == h
     }
 
     pub fn info(h: isize) -> Option<WinInfo> {
@@ -243,7 +255,9 @@ mod imp {
     pub fn foreground() -> isize {
         0
     }
-    pub fn bring_to_front(_h: isize) {}
+    pub fn bring_to_front(_h: isize) -> bool {
+        true
+    }
     pub fn info(_h: isize) -> Option<WinInfo> {
         None
     }
@@ -260,7 +274,28 @@ pub fn find_window(hint: &str) -> Option<WinInfo> {
     if h.is_empty() {
         return None;
     }
+    const BROWSERS: [&str; 6] = ["chrome", "edge", "firefox", "brave", "opera", "vivaldi"];
+    let wants_browser = h.contains("browser") || BROWSERS.iter().any(|b| h.contains(*b));
+    // Best match wins: exact title, then "... - App", then starts-with, then contains.
+    // A browser tab that merely mentions the app name is pushed to the back, so asking for
+    // "Notepad" never picks the browser window that happens to have "notepad" in its title.
+    // Ties keep front-to-back order.
     windows()
         .into_iter()
-        .find(|w| w.title.to_lowercase().contains(&h))
+        .filter(|w| w.title.to_lowercase().contains(&h))
+        .min_by_key(|w| {
+            let t = w.title.to_lowercase();
+            let rank: i32 = if t == h {
+                0
+            } else if t.ends_with(&format!(" - {h}")) {
+                1
+            } else if t.starts_with(&h) {
+                2
+            } else {
+                3
+            };
+            let last = t.rsplit(" - ").next().unwrap_or("");
+            let is_browser = BROWSERS.iter().any(|b| last.contains(*b));
+            rank + if is_browser && !wants_browser { 10 } else { 0 }
+        })
 }
