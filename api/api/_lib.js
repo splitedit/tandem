@@ -138,8 +138,18 @@ async function claudeJson({ model, system, content, maxTokens }) {
   return extractJson(String(((j.choices || [])[0] || {}).message?.content || ''));
 }
 
+// Replies use plain punctuation. Turns any em dash (and a spaced en dash) into a comma.
+function noDash(s) {
+  return String(s == null ? '' : s)
+    .replace(/^\s*\u2014\s*/, '')
+    .replace(/\s*\u2014\s*/g, ', ')
+    .replace(/\s+\u2013\s+/g, ', ')
+    .replace(/,\s*,/g, ',')
+    .replace(/,\s*([.!?;:])/g, '$1');
+}
+
 function imageBlock(b64) {
   return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } };
 }
 
-module.exports = { allowed, readRaw, readJson, send, claudeJson, imageBlock, pickModel };
+module.exports = { allowed, readRaw, readJson, send, claudeJson, imageBlock, pickModel, noDash };

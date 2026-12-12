@@ -131,10 +131,10 @@ pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count
         text: text.into(),
         count,
     };
-    // What it heard and what it replies appear next to your cursor, so you never have to
-    // look up at the pill. Thinking and done live only there; the pill keeps listening
+    // Only Tandem's replies are written next to your cursor, never your own spoken words, so
+    // you never have to look up at the pill. Done lives only there; the pill keeps listening
     // (with its bars), agents (with Stop), questions and errors.
-    if matches!(state, "thinking" | "agents" | "done" | "error" | "listening")
+    if matches!(state, "agents" | "done" | "error")
         && p.text != "Listening…"
         && p.text != "Working…"
     {

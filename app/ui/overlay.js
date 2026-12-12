@@ -49,11 +49,22 @@
     buddy.style.transform = 'translate(' + bx + 'px,' + by + 'px)';
     if (bubble.classList.contains('show')) place();
   });
+  // Replies use plain punctuation: no em dashes, even if a model slips one in.
+  const plain = (s) =>
+    String(s || '')
+      .replace(/^\s*\u2014\s*/, '')
+      .replace(/\s*\u2014\s*/g, ', ')
+      .replace(/\s+\u2013\s+/g, ', ')
+      .replace(/,\s*,/g, ',')
+      .replace(/,\s*([.!?;:])/g, '$1');
+
   T.event.listen('say', (e) => {
     const s = e.payload.state;
-    const kind = s === 'error' ? 'err' : s === 'thinking' || s === 'listening' ? 'you' : '';
+    // The bubble only ever shows Tandem's reply, never what you said.
+    if (s === 'thinking' || s === 'listening') return;
+    const kind = s === 'error' ? 'err' : '';
     clearTimeout(hideT);
-    target = String(e.payload.text || '');
+    target = plain(e.payload.text);
     if (!target.startsWith(shown)) shown = '';
     bubble.className = 'show ' + kind;
     if (!timer) timer = setInterval(tick, 14);

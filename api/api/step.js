@@ -1,7 +1,7 @@
 // POST {agent, goal, window_title, ui_tree, history, screenshot_jpeg_b64?} -> one action.
 // Called once per agent step, so it uses the fast cheap model and a cached system prompt.
 'use strict';
-const { allowed, readJson, send, claudeJson, imageBlock, pickModel } = require('./_lib');
+const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
 
 const SYSTEM = `You are one agent inside Tandem, working inside a single Windows app for the person.
 You see the app's UI Automation controls as lines: [id] Role "Name" value="..." @x,y WxH.
@@ -19,7 +19,8 @@ Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
 - ask: you need the person (missing info, a choice only they can make): put it in "question".
 Set "risky": true, with a clear "question", for anything that sends, submits, posts, publishes,
 pays, buys, deletes, installs, or closes unsaved work. Never type passwords or card numbers: ask.
-Look at "history": don't repeat an action that FAILED the same way; try another route.`;
+Look at "history": don't repeat an action that FAILED the same way; try another route.
+Write like a careful person: complete sentences with proper punctuation. Never use em dashes or en dashes (the long dash characters) in anything you write. Use a comma, a full stop, a colon or brackets instead.`;
 
 module.exports = async (req, res) => {
   if (!allowed(req, res)) return;
@@ -41,11 +42,11 @@ module.exports = async (req, res) => {
     send(res, 200, {
       kind: String(a.kind || 'fail'),
       id,
-      text: a.text == null ? null : String(a.text),
+      text: a.text == null ? null : noDash(a.text),
       keys: a.keys == null ? null : String(a.keys),
-      label: String(a.label || ''),
+      label: noDash(a.label),
       risky: a.risky === true,
-      question: a.question == null ? null : String(a.question),
+      question: a.question == null ? null : noDash(a.question),
     });
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });

@@ -2,7 +2,7 @@
 //   -> {say, agents: [{name, window, launch, goal}]}
 // Decides whether the request needs agents at all, and if so splits it into one agent per app.
 'use strict';
-const { allowed, readJson, send, claudeJson, imageBlock, pickModel } = require('./_lib');
+const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
 
 const SYSTEM = `You are the planner inside Tandem, a voice assistant that lives on a Windows PC.
 The person held the Windows key and spoke a request. You get what they said, the window they
@@ -29,7 +29,9 @@ Answer with ONLY this JSON:
 
 Rules: never plan anything that sends money, enters passwords, or deletes the person's files
 unless they clearly asked; agents will still ask the person before sending, paying, deleting,
-publishing or installing. Prefer windows that are already open.`;
+publishing or installing. Prefer windows that are already open.
+
+Write like a careful person: complete sentences with proper punctuation. Never use em dashes or en dashes (the long dash characters) in anything you write. Use a comma, a full stop, a colon or brackets instead.`;
 
 module.exports = async (req, res) => {
   if (!allowed(req, res)) return;
@@ -49,7 +51,8 @@ module.exports = async (req, res) => {
     const plan = await claudeJson({ model: pickModel('plan'), system: SYSTEM, content, maxTokens: 700 });
     const agents = Array.isArray(plan.agents) ? plan.agents.slice(0, 4) : [];
     const open = typeof plan.open === 'string' && plan.open.trim() && plan.open.trim().toLowerCase() !== 'null' ? plan.open.trim() : null;
-    send(res, 200, { say: String(plan.say || ''), open, agents });
+    const clean = agents.map((a) => (a && typeof a === 'object' ? { ...a, name: noDash(a.name), goal: noDash(a.goal) } : a));
+    send(res, 200, { say: noDash(plan.say), open, agents: clean });
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });
   }
