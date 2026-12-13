@@ -411,14 +411,17 @@ fn agent_inner(
         // The same move again, even if the control's number shifted (a "+" button that moves each
         // time a tab is added): kind plus keys or label, three times in the last six steps.
         let coarse = format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{}",
             action.kind,
             action.keys.as_deref().unwrap_or("").to_lowercase(),
+            action.text.as_deref().unwrap_or(""),
             label.to_lowercase()
         );
-        let again = plain && recent.iter().filter(|c| **c == coarse).count() >= 2;
+        // Only the fourth identical move in eight steps counts as going in circles. Doing the same
+        // kind of thing a few times (typing, clicking next) is normal.
+        let again = plain && recent.iter().filter(|c| **c == coarse).count() >= 3;
         recent.push(coarse);
-        if recent.len() > 6 {
+        if recent.len() > 8 {
             recent.remove(0);
         }
         let repeated = (plain && sig == last_sig) || again;
@@ -434,6 +437,15 @@ fn agent_inner(
         if repeated || self_undo {
             // It was going in circles. Say so honestly instead of claiming success.
             show_window(&win, "failed");
+            // Leave the steps in the log, so the cause can be read next time.
+            crate::live::note(&format!(
+                "agent stopped ({}): last action {} {:?} {:?}; steps: {}",
+                if repeated { "repeating" } else { "undo" },
+                action.kind,
+                action.keys,
+                action.text,
+                history.iter().rev().take(10).rev().cloned().collect::<Vec<_>>().join(" | ")
+            ));
             return Err(if repeated {
                 "it started repeating the same step, so I stopped it".into()
             } else {

@@ -158,13 +158,39 @@ fn strip_new_tab(s: &str) -> Option<String> {
     (!t.contains("new tab")).then_some(t)
 }
 
+/// "open chrome and search X", "search X in chrome": the default browser is where a search opens
+/// anyway, so the browser words are dropped and the rest is handled as a plain search.
+fn strip_browser(s: &str) -> Option<String> {
+    let mut t = s.to_string();
+    let mut changed = false;
+    for p in [
+        "open google chrome and ", "open chrome and ", "open the browser and ", "open my browser and ",
+        "open a browser and ", "launch chrome and ", "launch google chrome and ", "open google chrome then ",
+        "open chrome then ", "open chrome to ", "open chrome and then ", "in chrome, ", "on chrome, ",
+    ] {
+        if let Some(rest) = t.strip_prefix(p) {
+            t = rest.trim_start().to_string();
+            changed = true;
+            break;
+        }
+    }
+    for p in [" in google chrome", " on google chrome", " in chrome", " on chrome", " in the browser", " on the browser", " in my browser"] {
+        if let Some(rest) = t.strip_suffix(p) {
+            t = rest.trim_end().to_string();
+            changed = true;
+            break;
+        }
+    }
+    changed.then_some(t)
+}
+
 /// The address for a plain "open a site" or "search a site" request, or None.
 pub fn url_for(cmd: &str) -> Option<Hit> {
     let s = clean(cmd);
     if s.is_empty() || s.contains('\n') {
         return None;
     }
-    if let Some(rest) = strip_new_tab(&s) {
+    if let Some(rest) = strip_new_tab(&s).or_else(|| strip_browser(&s)) {
         if let Some(h) = url_for(&rest) {
             return Some(h);
         }
@@ -318,6 +344,16 @@ mod tests {
             u("search for the release date of reagan").as_deref(),
             Some("https://www.google.com/search?q=the%20release%20date%20of%20reagan")
         );
+    }
+
+    #[test]
+    fn browser_words_are_dropped() {
+        let g = Some("https://www.google.com/search?q=how%20to%20lose%20a%20man%20in%2010%20days");
+        assert_eq!(u("open chrome and search how to lose a man in 10 days").as_deref(), g);
+        assert_eq!(u("Open Google Chrome and search for how to lose a man in 10 days.").as_deref(), g);
+        assert_eq!(u("search how to lose a man in 10 days in chrome").as_deref(), g);
+        assert_eq!(u("open chrome and search youtube for lofi").as_deref(), Some("https://www.youtube.com/results?search_query=lofi"));
+        assert!(u("open chrome").is_none());
     }
 
     #[test]
