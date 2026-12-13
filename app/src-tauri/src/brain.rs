@@ -101,14 +101,32 @@ struct VoiceToken {
 }
 
 /// A short-lived key for streaming the microphone straight to the speech service.
+/// A request error with its real cause ("timed out", "dns error"...), not just "error sending request".
+fn why(e: &reqwest::Error) -> String {
+    use std::error::Error;
+    let mut out = if e.is_timeout() {
+        "timed out".to_string()
+    } else if e.is_connect() {
+        "could not connect".to_string()
+    } else {
+        "request failed".to_string()
+    };
+    let mut src = e.source();
+    while let Some(s) = src {
+        out.push_str(&format!(": {s}"));
+        src = s.source();
+    }
+    out
+}
+
 pub fn voice_token(cfg: &Config) -> Result<String, String> {
     let r = client()?
         .post(url(cfg, "/api/voice-token")?)
         .header("x-tandem-key", &cfg.api_key)
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(8))
         .body("{}")
         .send()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| why(&e))?;
     let t: VoiceToken = check(r)?.json().map_err(|e| e.to_string())?;
     if t.token.is_empty() {
         return Err("no voice token".into());
