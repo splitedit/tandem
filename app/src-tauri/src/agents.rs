@@ -339,7 +339,16 @@ fn agent_inner(
     show_cursor(win.x + win.w / 2, win.y + win.h / 2, "reading");
 
     let mut last_sig = String::new();
-    for step_no in 0..MAX_STEPS {
+    // Normally an agent gets MAX_STEPS tries. In unlimited test mode it has no limit: it runs until it
+    // is done, fails, or the person presses Esc.
+    let unlimited = shared.cfg.unlimited;
+    let mut steps_done: usize = 0;
+    loop {
+        let step_no = steps_done;
+        steps_done += 1;
+        if !unlimited && step_no >= MAX_STEPS {
+            break;
+        }
         if shared.cancelled(run_id) {
             show_window(&win, "failed");
             return Err("stopped".into());
@@ -403,7 +412,7 @@ fn agent_inner(
                 ui_tree: &snap.text,
                 history: &history,
                 screenshot_jpeg_b64: shot,
-                steps_left: MAX_STEPS - step_no,
+                steps_left: if unlimited { 99 } else { MAX_STEPS - step_no },
             },
         )?;
         if shared.cancelled(run_id) {
@@ -448,7 +457,14 @@ fn agent_inner(
             })
             && !goal_lc.contains("undo")
             && !goal_lc.contains("redo");
-        if repeated || self_undo {
+        if unlimited && (repeated || self_undo) {
+            // Test mode: let it carry on, but leave a line so the loop can be read afterwards.
+            crate::live::note(&format!(
+                "{name}: same step again, not stopping (unlimited mode): {} {:?} {:?}",
+                action.kind, action.keys, action.text
+            ));
+        }
+        if (repeated || self_undo) && !unlimited {
             // It was going in circles. Say so honestly instead of claiming success.
             show_window(&win, "failed");
             // Leave the steps in the log, so the cause can be read next time.

@@ -24,6 +24,10 @@ pub struct Config {
     /// Worked out from `mouse_off` when the file is read; the rest of the app asks this.
     #[serde(skip_deserializing, default = "yes")]
     pub allow_mouse: bool,
+    /// TEST MODE (on for now): no step limit and no loop stopping, so an agent keeps going until it
+    /// finishes, fails, or you press Esc. Set "unlimited": false in config.json for normal limits.
+    #[serde(default = "yes")]
+    pub unlimited: bool,
     /// Read Tandem's answers aloud. Set "speak": false in config.json to turn it off.
     #[serde(default = "yes")]
     pub speak: bool,
@@ -40,6 +44,7 @@ impl Default for Config {
             api_key: String::new(),
             mouse_off: false,
             allow_mouse: true,
+            unlimited: true,
             speak: true,
         }
     }
