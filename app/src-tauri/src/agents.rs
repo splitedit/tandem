@@ -257,6 +257,7 @@ fn agent(
     let uia = crate::uia::Uia::new()?;
     let mut win = find_or_launch(spec, run_id, shared)?;
     let mut history: Vec<String> = Vec::new();
+    let mut recent: Vec<String> = Vec::new();
     let mut look_next = false;
     // How much the last screenshot was shrunk, so clicks on it land on the real screen.
     let mut shot_scale = 1.0_f64;
@@ -351,7 +352,21 @@ fn agent(
             "{}|{:?}|{:?}|{:?}|{:?}|{:?}",
             action.kind, action.id, action.text, action.keys, action.x, action.y
         );
-        let repeated = action.kind != "look" && action.kind != "wait" && sig == last_sig;
+        let plain = !matches!(action.kind.as_str(), "look" | "wait" | "scroll");
+        // The same move again, even if the control's number shifted (a "+" button that moves each
+        // time a tab is added): kind plus keys or label, three times in the last six steps.
+        let coarse = format!(
+            "{}|{}|{}",
+            action.kind,
+            action.keys.as_deref().unwrap_or("").to_lowercase(),
+            label.to_lowercase()
+        );
+        let again = plain && recent.iter().filter(|c| **c == coarse).count() >= 2;
+        recent.push(coarse);
+        if recent.len() > 6 {
+            recent.remove(0);
+        }
+        let repeated = (plain && sig == last_sig) || again;
         last_sig = sig;
         let goal_lc = spec.goal.to_lowercase();
         let self_undo = action.kind == "key"

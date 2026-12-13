@@ -134,10 +134,46 @@ fn search_hit(site: &Site, q: &str) -> Option<Hit> {
     })
 }
 
+/// "open a new tab and search X": the browser's default window already opens links in a new tab,
+/// so the whole sentence is just a web search.
+fn strip_new_tab(s: &str) -> Option<String> {
+    if !s.contains("new tab") {
+        return None;
+    }
+    let mut t = s.to_string();
+    for p in [
+        "open a new tab and ", "open a new tab then ", "open a new tab to ", "open new tab and ", "open a new tab, ",
+        "open up a new tab and ", "open a new tab ", "open new tab ", "new tab and ", "new tab, ",
+    ] {
+        if let Some(rest) = t.strip_prefix(p) {
+            t = rest.trim_start().to_string();
+            break;
+        }
+    }
+    for p in [" in a new tab", " in new tab", " in another tab", " in a new window"] {
+        if let Some(rest) = t.strip_suffix(p) {
+            t = rest.trim_end().to_string();
+        }
+    }
+    (!t.contains("new tab")).then_some(t)
+}
+
 /// The address for a plain "open a site" or "search a site" request, or None.
 pub fn url_for(cmd: &str) -> Option<Hit> {
     let s = clean(cmd);
     if s.is_empty() || s.contains('\n') {
+        return None;
+    }
+    if let Some(rest) = strip_new_tab(&s) {
+        if let Some(h) = url_for(&rest) {
+            return Some(h);
+        }
+        // No site named: a search typed into a new tab goes to Google.
+        for verb in ["search for ", "search up ", "search ", "look up ", "lookup ", "find "] {
+            if let Some(q) = rest.strip_prefix(verb) {
+                return search_hit(site_by_name("google")?, q);
+            }
+        }
         return None;
     }
 
@@ -259,6 +295,18 @@ mod tests {
     }
 
     #[test]
+    fn new_tab_searches_go_to_google() {
+        let g = Some("https://www.google.com/search?q=how%20to%20lose%20a%20guy%20in%2010%20days");
+        assert_eq!(u("open a new tab and search how to lose a guy in 10 days").as_deref(), g);
+        assert_eq!(u("Open a new tab and search for how to lose a guy in 10 days.").as_deref(), g);
+        assert_eq!(u("search how to lose a guy in 10 days in a new tab").as_deref(), g);
+        assert_eq!(
+            u("open a new tab and search youtube for lofi").as_deref(),
+            Some("https://www.youtube.com/results?search_query=lofi")
+        );
+    }
+
+    #[test]
     fn opens_sites_and_addresses() {
         assert_eq!(u("open youtube").as_deref(), Some("https://www.youtube.com"));
         assert_eq!(u("Go to github.com").as_deref(), Some("https://github.com"));
@@ -274,6 +322,7 @@ mod tests {
         assert!(u("what is the capital of france").is_none());
         assert!(u("play the next song on my laptop").is_none());
         assert!(u("type hello").is_none());
+        assert!(u("open a new tab").is_none());
     }
 
     #[test]
