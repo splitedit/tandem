@@ -12,13 +12,12 @@ html,body{margin:0;height:100%;background:transparent;font-family:"Segoe UI Vari
 .pill.ask{--a:#fbbf24;--b:#fb923c;--c:#fde68a}
 .pill.done{--a:#34d399;--b:#2dd4bf;--c:#a7f3d0}
 .pill.error{--a:#fb7185;--b:#f43f5e;--c:#fda4af}
-.orb{position:relative;width:30px;height:30px;flex-shrink:0;border-radius:50%;overflow:hidden;box-shadow:0 0 14px color-mix(in srgb,var(--b) 65%,transparent)}
-.orb::before{content:"";position:absolute;inset:-6px;background:conic-gradient(var(--a),var(--b),var(--c),var(--a));filter:blur(4px);animation:turn 4s linear infinite}
-.orb::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.75),transparent 46%);box-shadow:inset 0 -3px 8px rgba(8,10,24,.35)}
-@keyframes turn{to{transform:rotate(1turn)}}
-.pill.thinking .orb::before,.pill.agents .orb::before{animation-duration:1.3s}
-.pill.listening .orb{animation:breathe 1.5s ease-in-out infinite}
-@keyframes breathe{50%{transform:scale(1.1)}}
+.orb{position:relative;width:32px;height:32px;flex-shrink:0;background:linear-gradient(135deg,var(--a),var(--b),var(--c));animation:morph 2.4s ease-in-out infinite;box-shadow:0 0 16px color-mix(in srgb,var(--b) 60%,transparent)}
+.orb::after{content:"";position:absolute;inset:0;border-radius:inherit;background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.6),transparent 46%)}
+@keyframes morph{0%,100%{border-radius:58% 42% 50% 50%/50% 55% 45% 50%;scale:1}25%{scale:1.1}50%{border-radius:42% 58% 55% 45%/58% 42% 58% 42%;scale:.95}75%{scale:1.06}}
+@keyframes shim{0%{background-position:150% 0}100%{background-position:-50% 0}}
+.pill.thinking #head{width:fit-content;background:linear-gradient(100deg,#8b90ad 30%,#fff 50%,#8b90ad 70%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shim 1.8s linear infinite}
+.pill.listening .orb{animation-duration:1.6s}
 .txt{flex:1;min-width:0;line-height:1.3}
 .txt b{display:block;font-size:13.5px;font-weight:600}
 .txt span{display:block;font-size:12.5px;color:#a6a9bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -37,7 +36,7 @@ button:focus-visible{outline:2px solid var(--a);outline-offset:2px}
 .pill.ask .yes,.pill.ask .no{display:inline-block}
 .yes{background:linear-gradient(120deg,#34d399,#22d3ee);border-color:transparent;color:#04211d}
 .yes:hover{background:linear-gradient(120deg,#6ee7b7,#67e8f9)}
-@media (prefers-reduced-motion:reduce){*,*::before{animation:none!important}}
+@media (prefers-reduced-motion:reduce){*,*::before{animation:none!important}.pill.thinking #head{background:none;color:#c9cce0}}
 </style>
 </head>
 <body>

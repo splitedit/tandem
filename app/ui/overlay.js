@@ -71,13 +71,9 @@
     bubble.style.left = bx + 26 + w > window.innerWidth - 8 ? -(w + 6) + 'px' : '26px';
     bubble.style.top = by + 18 + h > window.innerHeight - 8 ? Math.max(-by + 8, window.innerHeight - 8 - by - h) + 'px' : '18px';
   };
-  const render = (typing) => {
-    bubble.textContent = shown;
-    if (typing) {
-      const c = document.createElement('span');
-      c.className = 'caret';
-      bubble.appendChild(c);
-    }
+  const tx = bubble.querySelector('.tx');
+  const render = () => {
+    tx.textContent = shown;
     place();
   };
   const tick = () => {
@@ -123,6 +119,8 @@
   });
 
   const ripple = (el) => {
+    el.classList.add('press');
+    setTimeout(() => el.classList.remove('press'), 520);
     const r = document.createElement('div');
     r.className = 'ripple';
     r.onanimationend = () => r.remove();
@@ -151,7 +149,7 @@
 
   const WORDS = { working: 'Working in ', waiting: 'Waiting for you in ', done: 'Finished in ', failed: 'Stopped in ' };
   const ICONS = {
-    working: '<i></i><i></i><i></i>',
+    working: '<span class="mk g"><i></i><i></i><i></i></span>',
     waiting: '<svg viewBox="0 0 16 16"><path d="M6 3.5v9M10 3.5v9"/></svg>',
     done: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>',
     failed: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
@@ -164,7 +162,7 @@
     let el = wins[w.id];
     if (!el) {
       el = document.createElement('div');
-      el.innerHTML = '<div class="glow"><div class="band"><div class="flow"></div></div></div><div class="rim"><div class="flow"></div></div><div class="chip"><span class="mono"></span><span class="what"></span><span class="state"></span></div>';
+      el.innerHTML = '<div class="halo"><i></i></div><div class="rim"></div><div class="chip"><span class="state"></span><span class="what"></span></div>';
       theme(el, w.color);
       layer.insertBefore(el, layer.firstChild);
       wins[w.id] = el;
@@ -176,10 +174,7 @@
     el.style.top = w.y + 'px';
     el.style.width = w.w + 'px';
     el.style.height = w.h + 'px';
-    // Big enough to cover the window at every angle of the turning gradient.
-    el.style.setProperty('--d', Math.ceil(Math.hypot(w.w + 44, w.h + 44)) + 'px');
     const app = appName(w.app);
-    el.querySelector('.mono').textContent = app.charAt(0).toUpperCase();
     el.querySelector('.what').innerHTML = esc((WORDS[w.status] || '') + app);
     if (el.dataset.status !== w.status) {
       el.dataset.status = w.status;
