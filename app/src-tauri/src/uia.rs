@@ -29,8 +29,8 @@ pub const BUDGET_MS: u128 = 550;
 mod imp {
     use super::{Node, BUDGET_MS, MAX_DEPTH, MAX_NODES, MAX_VISIT};
     use uiautomation::patterns::{
-        UIExpandCollapsePattern, UIInvokePattern, UISelectionItemPattern, UITogglePattern,
-        UIValuePattern,
+        UIExpandCollapsePattern, UIInvokePattern, UISelectionItemPattern, UITextPattern,
+        UITogglePattern, UIValuePattern,
     };
     use std::time::Instant;
     use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
@@ -66,6 +66,8 @@ mod imp {
         /// Where the last control's line starts in the text, so a wrapper that only repeats the control
         /// inside it (a list row holding a link of the same name) can be swapped for the control itself.
         last_start: Option<usize>,
+        /// A dialog that was already read on its own: leave it out of the main window's reading.
+        skip_hwnd: isize,
     }
 
     impl Uia {
@@ -78,6 +80,7 @@ mod imp {
                 UIProperty::Name,
                 UIProperty::ControlType,
                 UIProperty::BoundingRectangle,
+                UIProperty::NativeWindowHandle,
             ] {
                 cache.add_property(p).map_err(|e| e.to_string())?;
             }
@@ -137,6 +140,38 @@ mod imp {
         }
 
         pub fn snapshot(&self, hwnd: isize) -> Result<Snapshot, String> {
+            self.snapshot_with(hwnd, None)
+        }
+
+        /// Reads the app's window, and first, when it has one open, its dialog (Save as, a
+        /// "replace?" question). A dialog used to come last in the reading and was often cut off, so
+        /// the agent could not see the file name box or the Save button and guessed where they were.
+        pub fn snapshot_with(&self, hwnd: isize, dialog: Option<(isize, &str)>) -> Result<Snapshot, String> {
+            let mut skip_hwnd = 0isize;
+            let mut snap = Snapshot { text: String::new(), nodes: Vec::new(), elems: Vec::new() };
+            if let Some((dh, title)) = dialog {
+                if let Ok(droot) = self
+                    .auto
+                    .element_from_handle_build_cache(Handle::from(HWND(dh as *mut core::ffi::c_void)), &self.cache)
+                {
+                    let dwin = droot
+                        .get_cached_bounding_rectangle()
+                        .map(|r| (r.get_left(), r.get_top(), r.get_right(), r.get_bottom()))
+                        .unwrap_or((i32::MIN, i32::MIN, i32::MAX, i32::MAX));
+                    snap.text.push_str(&format!(
+                        "DIALOG IN FRONT of the app: \"{}\". Deal with it first, using these controls:\n",
+                        title.chars().take(60).collect::<String>()
+                    ));
+                    let mut rd = Reading { started: Instant::now(), visited: 0, win: dwin, skip_docs: false, budget_ms: 450, last_start: None, skip_hwnd: 0 };
+                    self.walk(&droot, 1, &mut snap, &mut rd, MAX_NODES - 60);
+                    snap.text.push_str("Behind the dialog, the app's own window:\n");
+                    skip_hwnd = dh;
+                }
+            }
+            self.read_window(hwnd, snap, skip_hwnd)
+        }
+
+        fn read_window(&self, hwnd: isize, mut snap: Snapshot, skip_hwnd: isize) -> Result<Snapshot, String> {
             let root = self
                 .auto
                 .element_from_handle_build_cache(
@@ -144,11 +179,6 @@ mod imp {
                     &self.cache,
                 )
                 .map_err(|e| e.to_string())?;
-            let mut snap = Snapshot {
-                text: String::new(),
-                nodes: Vec::new(),
-                elems: Vec::new(),
-            };
             let win = root
                 .get_cached_bounding_rectangle()
                 .map(|r| (r.get_left(), r.get_top(), r.get_right(), r.get_bottom()))
@@ -172,16 +202,37 @@ mod imp {
                 });
             if let Some(d) = doc {
                 snap.text.push_str("Web page:\n");
-                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS, last_start: None };
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS, last_start: None, skip_hwnd };
                 self.walk(&d, 1, &mut snap, &mut rd, MAX_NODES - 50);
                 snap.text.push_str("Browser (tabs, address bar):\n");
-                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: true, budget_ms: 200, last_start: None };
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: true, budget_ms: 200, last_start: None, skip_hwnd };
                 self.walk(&root, 0, &mut snap, &mut rd, MAX_NODES);
             } else {
-                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS, last_start: None };
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS, last_start: None, skip_hwnd };
                 self.walk(&root, 0, &mut snap, &mut rd, MAX_NODES);
             }
             Ok(snap)
+        }
+
+        /// The text in the control that has the keyboard focus right now (a text box or a document),
+        /// so typed or pasted text can be checked. None when it can't be read.
+        pub fn focused_text(&self) -> Option<String> {
+            let el = self.auto.get_focused_element().ok()?;
+            if let Ok(p) = el.get_pattern::<UIValuePattern>() {
+                if let Ok(v) = p.get_value() {
+                    if !v.is_empty() {
+                        return Some(v);
+                    }
+                }
+            }
+            if let Ok(p) = el.get_pattern::<UITextPattern>() {
+                if let Ok(r) = p.get_document_range() {
+                    if let Ok(t) = r.get_text(200_000) {
+                        return Some(t);
+                    }
+                }
+            }
+            None
         }
 
         fn walk(&self, el: &UIElement, depth: usize, snap: &mut Snapshot, rd: &mut Reading, cap: usize) {
@@ -193,6 +244,13 @@ mod imp {
                 return;
             }
             rd.visited += 1;
+            if rd.skip_hwnd != 0 {
+                if let Ok(h) = el.get_cached_native_window_handle() {
+                    if isize::from(h) == rd.skip_hwnd {
+                        return;
+                    }
+                }
+            }
             let ctype = el.get_cached_control_type().ok();
             if rd.skip_docs && matches!(ctype, Some(ControlType::Document)) {
                 return;
@@ -366,6 +424,12 @@ mod imp {
             Err("Windows only".into())
         }
         pub fn describe_at(&self, _x: i32, _y: i32) -> Option<String> {
+            None
+        }
+        pub fn snapshot_with(&self, _h: isize, _d: Option<(isize, &str)>) -> Result<Snapshot, String> {
+            Err("Windows only".into())
+        }
+        pub fn focused_text(&self) -> Option<String> {
             None
         }
     }

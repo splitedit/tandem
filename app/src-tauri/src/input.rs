@@ -29,9 +29,9 @@ mod imp {
         MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
-        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetCursorPos,
-        SetForegroundWindow, ShowWindow, SW_RESTORE,
+        EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, GW_OWNER, SW_RESTORE,
     };
 
     fn hwnd(h: isize) -> HWND {
@@ -387,6 +387,70 @@ mod imp {
         BOOL(1)
     }
 
+    /// The process a window belongs to (0 when unknown).
+    pub fn pid_of(h: isize) -> u32 {
+        if h == 0 {
+            return 0;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd(h), Some(&mut pid));
+        }
+        pid
+    }
+
+    /// True for Tandem's own windows (the overlay, the pill, the type box).
+    pub fn is_own(h: isize) -> bool {
+        h != 0 && pid_of(h) == unsafe { GetCurrentProcessId() }
+    }
+
+    /// The top-level window under a screen point (0 when none).
+    pub fn window_at(x: i32, y: i32) -> isize {
+        unsafe {
+            let w = WindowFromPoint(POINT { x, y });
+            if w.0.is_null() {
+                return 0;
+            }
+            let root = GetAncestor(w, GA_ROOT);
+            if root.0.is_null() { w.0 as isize } else { root.0 as isize }
+        }
+    }
+
+    /// True when `h` is a dialog (or a dialog of a dialog) that belongs to the window `owner`, like
+    /// Notepad's Save as box or its "replace the file?" question.
+    pub fn owned_by(h: isize, owner: isize) -> bool {
+        if h == 0 || owner == 0 || h == owner {
+            return false;
+        }
+        let mut cur = hwnd(h);
+        for _ in 0..6 {
+            match unsafe { GetWindow(cur, GW_OWNER) } {
+                Ok(o) if !o.0.is_null() => {
+                    if o.0 as isize == owner {
+                        return true;
+                    }
+                    cur = o;
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// True for a standard Windows dialog box (Save as, Open, "replace the file?"), as opposed to a
+    /// floating tool panel that some apps (video editors) also own.
+    pub fn is_dialog(h: isize) -> bool {
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetClassNameW(hwnd(h), &mut buf) };
+        n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "#32770"
+    }
+
+    /// Puts text on the clipboard, so long text can be pasted in one go instead of typed key by key.
+    pub fn set_clipboard(text: &str) -> Result<(), String> {
+        let cb = uiautomation::clipboards::Clipboard::open().map_err(|e| e.to_string())?;
+        cb.set_text(text).map_err(|e| e.to_string())
+    }
+
     /// Visible, titled top-level windows, front to back, not counting Tandem's own.
     pub fn windows() -> Vec<WinInfo> {
         let mut hs: Vec<isize> = Vec::new();
@@ -426,6 +490,24 @@ mod imp {
     }
     pub fn windows() -> Vec<WinInfo> {
         Vec::new()
+    }
+    pub fn pid_of(_h: isize) -> u32 {
+        0
+    }
+    pub fn is_own(_h: isize) -> bool {
+        false
+    }
+    pub fn window_at(_x: i32, _y: i32) -> isize {
+        0
+    }
+    pub fn owned_by(_h: isize, _owner: isize) -> bool {
+        false
+    }
+    pub fn set_clipboard(_t: &str) -> Result<(), String> {
+        Err("Windows only".into())
+    }
+    pub fn is_dialog(_h: isize) -> bool {
+        false
     }
 }
 
@@ -470,4 +552,33 @@ pub fn is_browser_title(title: &str) -> bool {
     ["chrome", "edge", "firefox", "brave", "opera", "vivaldi"]
         .iter()
         .any(|b| t.contains(*b))
+}
+
+/// The app's own dialog that is open over `win` (Save as, a "replace?" question), front-most first.
+/// None when the app has no dialog open.
+pub fn dialog_of(win: isize) -> Option<WinInfo> {
+    let front = foreground();
+    if owned_by(front, win) && is_dialog(front) {
+        if let Some(i) = info(front) {
+            return Some(i);
+        }
+    }
+    windows().into_iter().find(|w| owned_by(w.hwnd, win) && is_dialog(w.hwnd))
+}
+
+/// Can the agent working in `win` click at this point? Yes on its own window, its dialogs and
+/// popups (same program), and Tandem's own see-through overlay. No on any other app, such as a chat
+/// window that happens to be behind: clicking there only pulled focus away and sent the agent in
+/// circles. Returns the other window's title when the answer is no.
+pub fn click_blocked(win: isize, x: i32, y: i32) -> Option<String> {
+    let at = window_at(x, y);
+    if at == 0 || at == win || is_own(at) || owned_by(at, win) {
+        return None;
+    }
+    let (a, b) = (pid_of(at), pid_of(win));
+    if a != 0 && a == b {
+        return None;
+    }
+    let title = info(at).map(|i| i.title).unwrap_or_default();
+    Some(if title.trim().is_empty() { "another app (or the desktop or taskbar)".to_string() } else { format!("\"{}\"", title.chars().take(60).collect::<String>()) })
 }

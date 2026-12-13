@@ -103,8 +103,15 @@ fn find_or_launch(
 
 /// Puts the agent's window in front and confirms it, so keystrokes never land in another app.
 fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
+    // When the app has a dialog open (Save as, a "replace?" question), that dialog is what has to be
+    // in front: putting the main window in front behind its back failed and lost the dialog.
+    let target = input::dialog_of(win.hwnd).map(|d| d.hwnd).unwrap_or(win.hwnd);
     for _ in 0..3 {
-        if input::bring_to_front(win.hwnd) {
+        let front = input::foreground();
+        if front == target || (input::owned_by(front, win.hwnd) && input::is_dialog(front)) {
+            return Ok(());
+        }
+        if input::bring_to_front(target) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -209,6 +216,20 @@ fn what_is_at(uia: &crate::uia::Uia, x: i32, y: i32) -> String {
         .unwrap_or_default()
 }
 
+/// Stops a click that would land on a different app (for example a chat window behind the dialog the
+/// agent was aiming for). Those clicks pulled focus away, the dialog vanished, and the agent spiralled.
+fn refuse_other_app(win: &input::WinInfo, x: i32, y: i32) -> Result<(), String> {
+    match input::click_blocked(win.hwnd, x, y) {
+        None => Ok(()),
+        Some(other) => {
+            crate::live::note(&format!("refused click at {x},{y}: it is on {other}, not on \"{}\"", short(&win.title, 40)));
+            Err(format!(
+                "refused to click at {x},{y}: that spot is on {other}, not on this app, so the click was NOT made. What you wanted is not there. Use a control [id] from the list (dialogs are listed first), or look again"
+            ))
+        }
+    }
+}
+
 /// A real mouse click in the agent's window, after making sure that window is in front.
 fn mouse_click(
     shared: &Shared,
@@ -224,6 +245,7 @@ fn mouse_click(
     {
         let _g = input::INPUT_LOCK.lock();
         ensure_front(win)?;
+        refuse_other_app(win, x, y)?;
         input::click(x, y, right, double);
     }
     // Let a menu, popup or page react before the next look.
@@ -281,6 +303,8 @@ fn quick(
             {
                 let _g = input::INPUT_LOCK.lock();
                 ensure_front(win)?;
+                refuse_other_app(win, x1, y1)?;
+                refuse_other_app(win, x2, y2)?;
                 input::drag(x1, y1, x2, y2);
             }
             Ok(format!("dragged from {x1},{y1} to {x2},{y2}"))
@@ -298,13 +322,13 @@ fn quick(
         }
         "type" => {
             let text = a.text.clone().unwrap_or_default();
-            {
+            let how = {
                 let _g = input::INPUT_LOCK.lock();
                 ensure_front(win)?;
-                input::type_text(&text);
-            }
-            std::thread::sleep(Duration::from_millis(80));
-            Ok(format!("typed \"{text}\" where the focus is"))
+                put_text(&text)
+            };
+            let check = check_text(uia, &text);
+            Ok(format!("{how} \"{}\" where the focus is{check}", short(&text, 200)))
         }
         "scroll" => {
             let amount = a.amount.unwrap_or(5).clamp(1, 15);
@@ -416,6 +440,309 @@ fn fp_of(text: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     h.finish()
+}
+
+
+/// Text longer than this is pasted in one go instead of typed key by key. Typing sends one key per
+/// letter, and when the PC lags keys get repeated or dropped ("cccorder", "mmmm").
+const PASTE_FROM: usize = 12;
+
+/// Puts text where the focus is: pasted when it is long or has line breaks, typed when it is short.
+/// Returns "pasted" or "typed" for the history. Call with the input lock held.
+fn put_text(text: &str) -> &'static str {
+    if text.chars().count() > PASTE_FROM || text.contains('\n') {
+        if input::set_clipboard(text).is_ok() {
+            std::thread::sleep(Duration::from_millis(40));
+            if input::press_keys("ctrl+v").is_ok() {
+                std::thread::sleep(Duration::from_millis(250));
+                return "pasted";
+            }
+        }
+        crate::live::note("paste failed, typing the text key by key instead");
+    }
+    input::type_text(text);
+    std::thread::sleep(Duration::from_millis(80));
+    "typed"
+}
+
+/// Squashes spaces and line breaks, so "a\r\nb" and "a\nb" compare equal.
+fn squash(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Reads the focused text box back and says whether the text really arrived, so a garbled or lost
+/// paste is caught at once instead of the agent typing everything again.
+fn check_text(uia: &crate::uia::Uia, text: &str) -> String {
+    let want = squash(text);
+    if want.is_empty() {
+        return String::new();
+    }
+    for wait in [0u64, 600] {
+        std::thread::sleep(Duration::from_millis(wait));
+        match uia.focused_text() {
+            None => return String::new(),
+            Some(got) => {
+                if squash(&got).contains(&want) {
+                    return " (checked: the text box now shows exactly this text, so it worked. Do not type it again)".into();
+                }
+                if wait > 0 {
+                    let have = squash(&got);
+                    let tail: String = have.chars().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect();
+                    crate::live::note(&format!("text check failed: wanted {} chars, box ends with \"{}\"", want.chars().count(), short(&tail, 80)));
+                    return format!(
+                        " (WARNING: read the text box back and it does NOT show this text. It ends with: \"{tail}\". The text may have gone somewhere else or been garbled. Check the screen before typing again, and never type it twice into the same box)"
+                    );
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// This PC's real folders, read once from Windows. Before this the agent guessed the user folder
+/// ("C:\Users\User", "C:\Users\Joe Dean") and every save failed.
+struct Folders {
+    user: String,
+    home: String,
+    desktop: String,
+    documents: String,
+    downloads: String,
+}
+
+fn folders() -> &'static Folders {
+    static F: std::sync::OnceLock<Folders> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        let shell = shell_folders();
+        let pick = |key: &str, fallback: &str| -> String {
+            shell
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| format!("{home}\\{fallback}"))
+        };
+        Folders {
+            desktop: pick("Desktop", "Desktop"),
+            documents: pick("Personal", "Documents"),
+            downloads: pick("{374DE290-123F-4565-9164-39C4925E467B}", "Downloads"),
+            user,
+            home,
+        }
+    })
+}
+
+/// Where Windows says the Desktop, Documents and Downloads folders are (they move when OneDrive
+/// backs them up), from the registry's "Shell Folders" list.
+fn shell_folders() -> Vec<(String, String)> {
+    let mut cmd = std::process::Command::new("reg");
+    cmd.args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // no console window flashing up
+    }
+    let Ok(out) = cmd.output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.trim().split_once("REG_SZ")?;
+            Some((k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect()
+}
+
+/// True facts about this PC, put at the top of what the agent reads each step, so it never guesses
+/// a user name or a folder, and knows which windows are open.
+fn pc_facts(win: &input::WinInfo, dialog: Option<&input::WinInfo>) -> String {
+    let f = folders();
+    let open: Vec<String> = input::windows()
+        .into_iter()
+        .take(8)
+        .map(|w| short(&w.title, 40))
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    let mut s = String::from("FACTS ABOUT THIS PC (true, use them exactly, never guess a user name or folder):\n");
+    s.push_str(&format!("- Windows user name: {}. Home folder: {}\n", f.user, f.home));
+    s.push_str(&format!(
+        "- Desktop: {}\n- Documents: {}\n- Downloads: {}\n",
+        f.desktop, f.documents, f.downloads
+    ));
+    s.push_str(&format!("- Your app's window: \"{}\"\n", short(&win.title, 60)));
+    if let Some(d) = dialog {
+        s.push_str(&format!("- A dialog of your app is open: \"{}\" (its controls are listed first below)\n", short(&d.title, 60)));
+    }
+    if !open.is_empty() {
+        s.push_str(&format!("- Open windows, front first: {}\n", open.join(" | ")));
+    }
+    s.push_str("- Clicks that would land on another app's window are refused, so aim only at your app or its dialog.\n");
+    s.push_str("- To SAVE a file, answer {\"kind\":\"save_as\",\"text\":\"<full path>\"}, for example \"");
+    s.push_str(&format!("{}\\\\notes.txt", f.desktop.replace('\\', "\\\\")));
+    s.push_str("\". It opens Save as, fills in the name, presses Save, asks the person before replacing a file, and checks the file exists. Do not drive the Save as box yourself.\n\n");
+    s
+}
+
+/// A file path the agent gave, made full: "recorders.txt" or "Desktop\recorders.txt" go to the real
+/// Desktop, "Documents\..." and "Downloads\..." to those folders.
+fn full_path(raw: &str) -> String {
+    let f = folders();
+    let t = raw.trim().trim_matches('"').replace('/', "\\");
+    if t.len() > 2 && t.as_bytes()[1] == b':' {
+        return t;
+    }
+    let t = t.trim_start_matches("~\\").to_string();
+    let lower = t.to_lowercase();
+    for (name, dir) in [("desktop\\", &f.desktop), ("documents\\", &f.documents), ("downloads\\", &f.downloads)] {
+        if lower.starts_with(name) {
+            return format!("{}\\{}", dir, &t[name.len()..]);
+        }
+    }
+    format!("{}\\{}", f.desktop, t)
+}
+
+fn modified(path: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Saves the app's document to `raw_path` the same way every time, instead of the agent guessing
+/// where the file name box and the Save button are: open Save as, put the full path in the File
+/// name box, press Save, ask the person before replacing a file, then check the file is on disk.
+fn save_as(
+    app: &AppHandle,
+    shared: &Shared,
+    run_id: u64,
+    win: &input::WinInfo,
+    uia: &crate::uia::Uia,
+    raw_path: &str,
+) -> Result<String, String> {
+    if raw_path.trim().is_empty() {
+        return Err("save_as needs the full file path in text".into());
+    }
+    let path = full_path(raw_path);
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        if !dir.exists() {
+            return Err(format!("the folder {} does not exist", dir.display()));
+        }
+    }
+    let before = modified(&path);
+    let wait_dialog = |ms: u64| -> Option<input::WinInfo> {
+        let mut left = ms;
+        loop {
+            if let Some(d) = input::dialog_of(win.hwnd) {
+                return Some(d);
+            }
+            if left == 0 || shared.cancelled(run_id) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            left = left.saturating_sub(150);
+        }
+    };
+    // 1. Open the Save as box, unless it is open already. Apps use different keys for it.
+    let mut dialog = input::dialog_of(win.hwnd);
+    if dialog.is_none() {
+        for keys in ["ctrl+shift+s", "f12", "ctrl+s"] {
+            {
+                let _g = input::INPUT_LOCK.lock();
+                ensure_front(win)?;
+                input::press_keys(keys)?;
+            }
+            dialog = wait_dialog(2500);
+            if dialog.is_some() {
+                break;
+            }
+        }
+    }
+    let Some(d) = dialog else {
+        return Err("no Save as box opened (tried ctrl+shift+s, f12 and ctrl+s)".into());
+    };
+    crate::live::note(&format!("save_as: dialog \"{}\" open, saving to {path}", short(&d.title, 40)));
+    // 2. The File name box.
+    let snap = uia.snapshot(d.hwnd)?;
+    let is_name = |n: &crate::uia::Node| n.name.to_lowercase().starts_with("file name");
+    let name_box = snap
+        .nodes
+        .iter()
+        .position(|n| n.role == "Edit" && is_name(n))
+        .or_else(|| snap.nodes.iter().position(|n| n.role == "ComboBox" && is_name(n)));
+    let mut filled = false;
+    if let Some(i) = name_box {
+        filled = snap.set_text(i, &path).unwrap_or(false);
+    }
+    if !filled {
+        // Fall back to the keyboard: alt+n jumps to the File name box in Windows' Save as.
+        let _g = input::INPUT_LOCK.lock();
+        ensure_front(win)?;
+        input::press_keys("alt+n")?;
+        std::thread::sleep(Duration::from_millis(150));
+        input::press_keys("ctrl+a")?;
+        put_text(&path);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    // 3. Save.
+    let save_btn = snap.nodes.iter().position(|n| n.role == "Button" && n.name.trim().eq_ignore_ascii_case("save"));
+    let pressed = save_btn.map(|i| snap.invoke(i).unwrap_or(false)).unwrap_or(false);
+    if !pressed {
+        let _g = input::INPUT_LOCK.lock();
+        ensure_front(win)?;
+        input::press_keys("enter")?;
+    }
+    // 4. Wait for the file, answering a "replace it?" question with the person's choice.
+    let mut asked = false;
+    for _ in 0..40 {
+        if shared.cancelled(run_id) {
+            return Err("stopped".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let now = modified(&path);
+        let fresh = now.is_some() && now != before;
+        let open_dialog = input::dialog_of(win.hwnd);
+        if fresh && open_dialog.is_none() {
+            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            crate::live::note(&format!("save_as: saved {path} ({bytes} bytes)"));
+            return Ok(format!(
+                "saved the file: checked on disk, {path} now exists ({bytes} bytes). Saving is DONE, do not save again"
+            ));
+        }
+        if let Some(q) = open_dialog.filter(|q| q.hwnd != d.hwnd) {
+            if asked {
+                continue;
+            }
+            // A second box over the Save as box: Windows asking whether to replace the file.
+            let qs = uia.snapshot(q.hwnd)?;
+            let yes = qs.nodes.iter().position(|n| n.role == "Button" && n.name.trim().eq_ignore_ascii_case("yes"));
+            let no = qs.nodes.iter().position(|n| n.role == "Button" && n.name.trim().eq_ignore_ascii_case("no"));
+            if yes.is_none() {
+                continue;
+            }
+            asked = true;
+            let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or(path.clone());
+            ui::pill(app, "ask", format!("{file} already exists. Replace it?"), 0);
+            let replace = shared.wait_answer(run_id, Duration::from_secs(120)).unwrap_or(false);
+            ui::pill(app, "agents", "", 0);
+            let pick = if replace { yes } else { no };
+            let done = pick.map(|i| qs.invoke(i).unwrap_or(false)).unwrap_or(false);
+            if !done {
+                let _g = input::INPUT_LOCK.lock();
+                input::press_keys(if replace { "alt+y" } else { "alt+n" })?;
+            }
+            if !replace {
+                std::thread::sleep(Duration::from_millis(300));
+                if let Some(sd) = input::dialog_of(win.hwnd) {
+                    let _g = input::INPUT_LOCK.lock();
+                    if input::bring_to_front(sd.hwnd) {
+                        let _ = input::press_keys("esc");
+                    }
+                }
+                return Err(format!("the person chose not to replace {file}, so nothing was saved"));
+            }
+        }
+    }
+    let what = input::dialog_of(win.hwnd).map(|q| format!(" A box is still open: \"{}\".", short(&q.title, 50))).unwrap_or_default();
+    Err(format!("pressed Save, but {path} did not appear on disk within 8 seconds.{what}"))
 }
 
 pub fn open(target: &str) -> Result<(), String> {
@@ -581,12 +908,14 @@ fn agent_inner(
         // all. Browsers are read well from the page itself, so they get one on the first step, when
         // the agent asks to look, or when the page reading came back thin.
         let browser = input::is_browser_title(&win.title);
+        // A dialog of the app (Save as, a "replace?" question) is read first, so its controls show.
+        let dialog = input::dialog_of(win.hwnd);
         let want_shot = brain::vision() && (look_next || step_no == 0 || !browser || last_nodes < 40);
         let (snap, shot_result) = std::thread::scope(|sc| {
             // The display the agent's window is on, so clicks are right on a second monitor too.
             let centre = (win.x + win.w / 2, win.y + win.h / 2);
             let shot_job = want_shot.then(|| sc.spawn(move || crate::screen::capture_grid(Some(centre))));
-            let snap = uia.snapshot(win.hwnd);
+            let snap = uia.snapshot_with(win.hwnd, dialog.as_ref().map(|d| (d.hwnd, d.title.as_str())));
             let shot = shot_job.and_then(|j| j.join().ok());
             (snap, shot)
         });
@@ -702,7 +1031,7 @@ fn agent_inner(
                 agent: name,
                 goal: &spec.goal,
                 window_title: &win.title,
-                ui_tree: &snap.text,
+                ui_tree: &format!("{}{}", pc_facts(&win, dialog.as_ref()), snap.text),
                 history: &history,
                 screenshot_jpeg_b64: shot,
                 steps_left: if unlimited { 99 } else { MAX_STEPS - step_no },
@@ -899,13 +1228,15 @@ fn agent_inner(
                 if snap.set_text(i, &text)? {
                     Ok(format!("set [{i}] to \"{text}\""))
                 } else {
-                    let _g = input::INPUT_LOCK.lock();
-                    ensure_front(&win).map(|_| {
-                        let _ = snap.focus(i);
-                        std::thread::sleep(Duration::from_millis(80));
-                        input::type_text(&text);
-                        format!("typed \"{text}\" into [{i}]")
-                    })
+                    let r = {
+                        let _g = input::INPUT_LOCK.lock();
+                        ensure_front(&win).map(|_| {
+                            let _ = snap.focus(i);
+                            std::thread::sleep(Duration::from_millis(80));
+                            put_text(&text)
+                        })
+                    };
+                    r.map(|how| format!("{how} \"{}\" into [{i}]{}", short(&text, 200), check_text(&uia, &text)))
                 }
             }
             "key" => {
@@ -936,11 +1267,14 @@ fn agent_inner(
                         None => Err("drag needs where to end: to_id, or x2 and y2".to_string()),
                         Some((x2, y2)) => {
                             let _g = input::INPUT_LOCK.lock();
-                            ensure_front(&win).map(|_| {
-                                show_cursor(x2, y2, &label);
-                                input::drag(x1, y1, x2, y2);
-                                format!("dragged from {x1},{y1} to {x2},{y2}")
-                            })
+                            ensure_front(&win)
+                                .and_then(|_| refuse_other_app(&win, x1, y1))
+                                .and_then(|_| refuse_other_app(&win, x2, y2))
+                                .map(|_| {
+                                    show_cursor(x2, y2, &label);
+                                    input::drag(x1, y1, x2, y2);
+                                    format!("dragged from {x1},{y1} to {x2},{y2}")
+                                })
                         }
                     }
                 }
@@ -975,6 +1309,7 @@ fn agent_inner(
                 show_cursor(px, py, &label);
                 return Ok(said);
             }
+            "save_as" => save_as(app, shared, run_id, &win, &uia, action.text.as_deref().unwrap_or("")),
             "focus" => {
                 let i = action.id.ok_or("focus needs an id")?;
                 snap.focus(i).map(|_| format!("focused [{i}]"))
