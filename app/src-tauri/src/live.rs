@@ -16,6 +16,23 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
+/// Writes one line to %APPDATA%\Tandem\tandem.log so a failed live stream can be explained.
+pub fn note(msg: &str) {
+    eprintln!("Tandem: {msg}");
+    use std::io::Write;
+    let Some(dir) = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("Tandem")) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("tandem.log")) {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+}
+
 /// The listening session that is streaming live right now (0 = none).
 static LIVE: AtomicU64 = AtomicU64::new(0);
 
@@ -44,14 +61,16 @@ pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::Li
     let token = match brain::voice_token(&shared.cfg) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("Tandem live voice unavailable: {e}");
+            note(&format!("live voice: no token ({e})"));
+            ui::pill(app, "listening", format!("Listening… (live voice off: {e})"), 0);
             return false;
         }
     };
     let ws = match connect(&token) {
         Ok(ws) => ws,
         Err(e) => {
-            eprintln!("Tandem live voice: {e}");
+            note(&format!("live voice: could not connect ({e})"));
+            ui::pill(app, "listening", format!("Listening… (live voice off: {e})"), 0);
             return false;
         }
     };
@@ -59,6 +78,7 @@ pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::Li
         // You let go before the stream was ready: the recording is sent the usual way.
         return false;
     }
+    note("live voice: connected");
     LIVE.store(session, Ordering::SeqCst);
     let (tx, rx) = mpsc::channel::<String>();
     {
@@ -85,6 +105,7 @@ pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::Li
             opened: Vec::new(),
             sent: 0,
             tx,
+            heard: 0,
         };
         s.pump(ws, tap);
         if LIVE.load(Ordering::SeqCst) == session {
@@ -130,6 +151,8 @@ struct Session {
     /// How many commands were handed over or acted on.
     sent: usize,
     tx: mpsc::Sender<String>,
+    /// Results received from the service (for the log).
+    heard: usize,
 }
 
 impl Session {
@@ -139,6 +162,7 @@ impl Session {
             let released = self.shared.listen.load(Ordering::SeqCst) != self.session;
             let pcm = tap.take_pcm16();
             if !pcm.is_empty() && ws.send(Message::Binary(pcm.into())).is_err() {
+                note("live voice: could not send audio");
                 break;
             }
             if released && closing.is_none() {
@@ -153,14 +177,20 @@ impl Session {
             }
             match ws.read() {
                 Ok(Message::Text(t)) => self.on_message(t.as_str()),
-                Ok(Message::Close(_)) => break,
+                Ok(Message::Close(f)) => {
+                    note(&format!("live voice: closed by the service {f:?}"));
+                    break;
+                }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
                     if matches!(
                         e.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) => {}
-                Err(_) => break,
+                Err(e) => {
+                    note(&format!("live voice: stream error ({e})"));
+                    break;
+                }
             }
             if closing.is_some_and(|t| t.elapsed() > Duration::from_millis(2500)) {
                 break;
@@ -181,6 +211,7 @@ impl Session {
             self.dispatch(c);
         }
         let _ = ws.close(None);
+        note(&format!("live voice: finished, {} results heard, {} commands", self.heard, self.sent));
         if self.sent == 0 {
             flow::settle(&self.app, &self.shared);
         }
@@ -191,7 +222,12 @@ impl Session {
             return;
         };
         match v.get("type").and_then(|t| t.as_str()) {
-            Some("Results") => {}
+            Some("Results") => {
+                self.heard += 1;
+                if self.heard == 1 {
+                    note("live voice: first words arrived");
+                }
+            }
             Some("UtteranceEnd") => {
                 self.flush_all();
                 return;
