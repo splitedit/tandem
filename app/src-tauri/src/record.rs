@@ -26,7 +26,7 @@ mod imp {
         KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN,
         WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
         WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SYSKEYDOWN,
+        WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     enum Msg {
@@ -47,6 +47,10 @@ mod imp {
     static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
     static RECORDING: AtomicBool = AtomicBool::new(false);
     static LAST_MOVE: AtomicU32 = AtomicU32::new(0);
+    // Holding a key makes Windows repeat it about 30 times a second: each repeat must not count as
+    // another press, or recording would start and stop over and over.
+    static R_HELD: AtomicBool = AtomicBool::new(false);
+    static T_HELD: AtomicBool = AtomicBool::new(false);
 
     fn send(m: Msg) {
         if let Some(t) = TX.get() {
@@ -106,12 +110,23 @@ mod imp {
             let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
             let msg = wparam.0 as u32;
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
             // R: record the mouse. T: check that the mouse and screen numbers agree.
+            if up && kb.vkCode == 0x52 {
+                R_HELD.store(false, Ordering::SeqCst);
+            }
+            if up && kb.vkCode == 0x54 {
+                T_HELD.store(false, Ordering::SeqCst);
+            }
             if down && (kb.vkCode == 0x52 || kb.vkCode == 0x54) && kb.flags.0 & LLKHF_INJECTED.0 == 0 {
                 let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } as u16 & 0x8000 != 0;
                 let alt = unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } as u16 & 0x8000 != 0;
                 if ctrl && alt {
-                    send(if kb.vkCode == 0x52 { Msg::Toggle } else { Msg::SelfTest });
+                    let held = if kb.vkCode == 0x52 { &R_HELD } else { &T_HELD };
+                    // Only the first press counts; the repeats while held are swallowed quietly.
+                    if !held.swap(true, Ordering::SeqCst) {
+                        send(if kb.vkCode == 0x52 { Msg::Toggle } else { Msg::SelfTest });
+                    }
                     // Keep the shortcut from reaching the app in front.
                     return LRESULT(1);
                 }
@@ -284,9 +299,10 @@ mod imp {
             if SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), hinst, 0).is_err()
                 || SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), hinst, 0).is_err()
             {
-                eprintln!("Tandem: could not install the mouse recorder hooks");
+                crate::live::note("mouse recorder: could not install the mouse and keyboard hooks");
                 return;
             }
+            crate::live::note("mouse recorder ready: Ctrl+Alt+R records the mouse, Ctrl+Alt+T checks the mouse");
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
