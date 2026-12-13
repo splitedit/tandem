@@ -169,7 +169,7 @@ fn mouse_scroll(
         ensure_front(win)?;
         input::scroll_at(x, y, down, right);
     }
-    std::thread::sleep(Duration::from_millis(150));
+    std::thread::sleep(Duration::from_millis(60));
     Ok(())
 }
 

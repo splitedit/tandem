@@ -42,23 +42,20 @@ html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden
 .tx{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 #bubble.err .mk{display:none}
 
-/* Glow around the app being worked in: a blurred halo and a fine rim of slowly flowing colour. */
+/* Glow around the app being worked in: a blurred halo and a fine rim. Kept static on purpose: animating a big blurred layer repaints it every frame and makes the whole PC feel laggy. */
 @property --ang{syntax:'<angle>';initial-value:0deg;inherits:false}
 @keyframes flow{to{--ang:360deg}}
 @keyframes swell{50%{opacity:.16}}
 .win{position:absolute;opacity:0;transition:opacity .9s ease,left .3s,top .3s,width .3s,height .3s}
 .win.on{opacity:1}
-.halo{position:absolute;inset:-12px;filter:blur(22px) saturate(.85);opacity:.32;animation:swell 3.6s ease-in-out infinite}
-.halo i,.rim{position:absolute;inset:0;background:conic-gradient(from var(--ang),var(--a),var(--b),var(--c),var(--a));animation:flow 6s linear infinite;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.halo{position:absolute;inset:-12px;filter:blur(16px) saturate(.85);opacity:.3}
+.halo i,.rim{position:absolute;inset:0;background:conic-gradient(from 200deg,var(--a),var(--b),var(--c),var(--a));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
 .halo i{border-radius:28px;padding:24px}
 .rim{inset:-1px;padding:1px;border-radius:12px;opacity:.5}
 .win.waiting{--a:#fbbf24!important;--b:#fb923c!important;--c:#fde68a!important}
-.win.waiting .halo{animation-duration:2.4s}
-.win.waiting .halo i,.win.waiting .rim{animation-duration:10s}
 .win.done{--a:#34d399!important;--b:#2dd4bf!important;--c:#a7f3d0!important}
 .win.failed{--a:#fb7185!important;--b:#f43f5e!important;--c:#fda4af!important}
-.win.done .halo,.win.failed .halo{animation:none;opacity:.26}
-.win.done .halo i,.win.failed .halo i,.win.done .rim,.win.failed .rim{animation:none}
+.win.done .halo,.win.failed .halo{opacity:.26}
 
 .chip{position:absolute;left:50%;top:-50px;translate:-50% 0;display:flex;align-items:center;gap:12px;max-width:min(92%,420px);height:40px;padding:0 18px 0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:linear-gradient(135deg,rgba(255,255,255,.18),rgba(255,255,255,.04) 42%,rgba(255,255,255,.1)),rgba(16,18,30,.52);color:#f7f8fc;text-shadow:0 1px 2px rgba(8,10,24,.4);font-size:13px;white-space:nowrap;box-shadow:inset 0 1px 0 rgba(255,255,255,.38),inset 0 -1px 0 rgba(255,255,255,.07),0 8px 24px rgba(8,10,24,.26);transform:translateY(8px) scale(.9);transition:transform .45s cubic-bezier(.2,1.5,.35,1)}
 .win.on .chip{transform:none}

@@ -212,20 +212,36 @@ mod imp {
 
     /// Turns the mouse wheel over a screen point: `down` notches down (negative: up) and
     /// `right` notches right (negative: left).
+    /// Turns the wheel like a hand would: small eased steps instead of jumping a whole notch at a time.
+    fn wheel_smooth(flag: MOUSE_EVENT_FLAGS, notches: i32) {
+        if notches == 0 {
+            return;
+        }
+        let total = f64::from(notches) * 120.0;
+        let steps = (notches.abs() * 5).clamp(5, 60);
+        let mut sent = 0.0_f64;
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            let eased = t * t * (3.0 - 2.0 * t);
+            let want = (total * eased).round();
+            let d = want - sent;
+            if d.abs() >= 1.0 {
+                send(&[mouse_input(flag, d as i32)]);
+                sent = want;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(9));
+        }
+    }
+
     pub fn scroll_at(x: i32, y: i32, down: i32, right: i32) {
         let back = cursor_pos();
         unsafe {
             let _ = SetCursorPos(x, y);
         }
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        for _ in 0..down.abs() {
-            send(&[mouse_input(MOUSEEVENTF_WHEEL, if down > 0 { -120 } else { 120 })]);
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        }
-        for _ in 0..right.abs() {
-            send(&[mouse_input(MOUSEEVENTF_HWHEEL, if right > 0 { 120 } else { -120 })]);
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Positive wheel data scrolls up, so "down" is negative.
+        wheel_smooth(MOUSEEVENTF_WHEEL, -down);
+        wheel_smooth(MOUSEEVENTF_HWHEEL, right);
         if let Some((bx, by)) = back {
             unsafe {
                 let _ = SetCursorPos(bx, by);
