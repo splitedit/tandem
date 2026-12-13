@@ -15,9 +15,14 @@ pub struct Config {
     pub api_base: String,
     #[serde(default)]
     pub api_key: String,
-    /// Let agents use the real mouse (click, double click, right click, scroll). On by default,
-    /// since many apps (browsers and their extensions, video editors) can't be driven any other way.
-    #[serde(default = "yes")]
+    /// Set "mouse_off": true in config.json to stop agents using the real mouse. The mouse is on by
+    /// default, since many apps (browsers, Paint, video editors) can't be driven any other way.
+    /// (The old "allow_mouse" setting is ignored on purpose: an early README example set it to
+    /// false, which silently stopped every click, drag and scroll.)
+    #[serde(default)]
+    pub mouse_off: bool,
+    /// Worked out from `mouse_off` when the file is read; the rest of the app asks this.
+    #[serde(skip_deserializing, default = "yes")]
     pub allow_mouse: bool,
     /// Read Tandem's answers aloud. Set "speak": false in config.json to turn it off.
     #[serde(default = "yes")]
@@ -33,6 +38,7 @@ impl Default for Config {
         Self {
             api_base: String::new(),
             api_key: String::new(),
+            mouse_off: false,
             allow_mouse: true,
             speak: true,
         }
@@ -65,5 +71,6 @@ pub fn load() -> Config {
         cfg.api_key = DEFAULT_KEY.to_string();
     }
     cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
+    cfg.allow_mouse = !cfg.mouse_off;
     cfg
 }

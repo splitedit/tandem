@@ -33,7 +33,7 @@ Private. The product name is still to be decided; "Tandem" is a placeholder ever
    see is what it actually achieved. If it starts repeating itself it stops and says so.
 6. **Safety:** Esc or the pill's Stop ends every agent. Anything that sends, posts, pays, deletes,
    installs or closes unsaved work waits for your Yes in the pill. Agents never type passwords.
-   Agents can use the real mouse (click, double click, right click, scroll); set `allow_mouse` to `false` in the config to turn that off.
+   Agents can use the real mouse (click, double click, right click, scroll); set `"mouse_off": true` in the config to turn that off.
 
 ## Layout
 
@@ -59,7 +59,7 @@ Server (Vercel): set `TANDEM_KEY`, `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` (opti
 App: create `%APPDATA%\Tandem\config.json`:
 
 ```json
-{ "api_base": "https://your-deployment.vercel.app", "api_key": "same as TANDEM_KEY", "allow_mouse": false }
+{ "api_base": "https://your-deployment.vercel.app", "api_key": "same as TANDEM_KEY" }
 ```
 
 Build on Windows: `cd app && npx @tauri-apps/cli@2 dev` (or `build` for the installer).

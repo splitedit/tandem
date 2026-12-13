@@ -417,8 +417,9 @@ fn agent_inner(
         };
         // Keep it on task: stop instead of looping, repeating itself or undoing its own work.
         let sig = format!(
-            "{}|{:?}|{:?}|{:?}|{:?}|{:?}",
-            action.kind, action.id, action.text, action.keys, action.x, action.y
+            "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            action.kind, action.id, action.text, action.keys, action.x, action.y,
+            action.to_id, action.x2, action.y2
         );
         let plain = !matches!(action.kind.as_str(), "look" | "wait" | "scroll");
         // The same move again, even if the control's number shifted (a "+" button that moves each
@@ -674,10 +675,22 @@ fn agent_inner(
             other => Err(format!("unknown action {other}")),
         };
         let first_ok = result.is_ok();
+        if let Err(e) = &result {
+            if e.contains("the mouse is turned off") {
+                // Nothing the agent tries can work now, so say why instead of letting it loop.
+                show_window(&win, "failed");
+                crate::live::note("agent stopped: the mouse is turned off (config.json has \"mouse_off\": true)");
+                return Err("the mouse is turned off in Tandem's config.json (remove \"mouse_off\"), so I can't click".into());
+            }
+        }
         history.push(match result {
             Ok(s) => s,
             Err(e) => format!("FAILED: {e}"),
         });
+        // One short line per step in the log, so a stuck agent can be read afterwards.
+        if let Some(last) = history.last() {
+            crate::live::note(&format!("{name} step {}: {}", step_no + 1, last.chars().take(160).collect::<String>()));
+        }
         // Follow-up actions the AI was sure about run straight away, with no new look at the screen:
         // that is what makes it feel like a person who knows what they're doing.
         if first_ok && !action.risky && !action.then.is_empty() {
@@ -703,7 +716,7 @@ fn agent_inner(
         if history.len() > 60 {
             history.drain(..history.len() - 60);
         }
-        pending_effect = !matches!(action.kind.as_str(), "look" | "wait" | "ask");
+        pending_effect = first_ok && !matches!(action.kind.as_str(), "look" | "wait" | "ask");
         std::thread::sleep(Duration::from_millis(60));
     }
     show_window(&win, "failed");
