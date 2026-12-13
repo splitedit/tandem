@@ -610,7 +610,40 @@ fn modified(path: &str) -> Option<std::time::SystemTime> {
 /// Saves the app's document to `raw_path` the same way every time, instead of the agent guessing
 /// where the file name box and the Save button are: open Save as, put the full path in the File
 /// name box, press Save, ask the person before replacing a file, then check the file is on disk.
+/// Counts failed saves in a row for the current run, so a save that cannot work is reported
+/// instead of retried for ever (even in unlimited test mode).
+static SAVE_FAILS: std::sync::Mutex<(u64, u32)> = std::sync::Mutex::new((0, 0));
+
 fn save_as(
+    app: &AppHandle,
+    shared: &Shared,
+    run_id: u64,
+    win: &input::WinInfo,
+    uia: &crate::uia::Uia,
+    raw_path: &str,
+) -> Result<String, String> {
+    let r = save_as_inner(app, shared, run_id, win, uia, raw_path);
+    let mut g = SAVE_FAILS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.0 != run_id {
+        *g = (run_id, 0);
+    }
+    match r {
+        Ok(s) => {
+            g.1 = 0;
+            Ok(s)
+        }
+        Err(e) => {
+            g.1 += 1;
+            if g.1 >= 2 {
+                Err(format!("{e}. STOP: save_as failed {} times in a row. Do NOT call it again: use the fail action and tell the person what you saw", g.1))
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+fn save_as_inner(
     app: &AppHandle,
     shared: &Shared,
     run_id: u64,
@@ -668,18 +701,52 @@ fn save_as(
         .iter()
         .position(|n| n.role == "Edit" && is_name(n))
         .or_else(|| snap.nodes.iter().position(|n| n.role == "ComboBox" && is_name(n)));
+    // Put the path in the box, then READ IT BACK. Some apps (Notepad) take the value silently and
+    // then keep their own auto-made name, so a "worked" answer is not trusted until it is seen.
+    let same = |got: &str| got.trim().eq_ignore_ascii_case(path.trim());
     let mut filled = false;
     if let Some(i) = name_box {
-        filled = snap.set_text(i, &path).unwrap_or(false);
+        if snap.set_text(i, &path).unwrap_or(false) {
+            std::thread::sleep(Duration::from_millis(150));
+            filled = snap.value_of(i).map(|v| same(&v)).unwrap_or(false);
+        }
+    }
+    let mut shown = String::new();
+    if !filled {
+        // Keyboard: alt+n jumps to the File name box. Paste first, then type key by key.
+        for typed in [false, true] {
+            {
+                let _g = input::INPUT_LOCK.lock();
+                ensure_front(win)?;
+                input::press_keys("alt+n")?;
+                std::thread::sleep(Duration::from_millis(150));
+                input::press_keys("ctrl+a")?;
+                if typed {
+                    input::type_text(&path);
+                } else {
+                    put_text(&path);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            match uia.focused_text() {
+                Some(got) if same(&got) => {
+                    filled = true;
+                    break;
+                }
+                Some(got) => shown = got,
+                None => {
+                    filled = true; // cannot read it back, so the disk check decides
+                    break;
+                }
+            }
+        }
     }
     if !filled {
-        // Fall back to the keyboard: alt+n jumps to the File name box in Windows' Save as.
-        let _g = input::INPUT_LOCK.lock();
-        ensure_front(win)?;
-        input::press_keys("alt+n")?;
-        std::thread::sleep(Duration::from_millis(150));
-        input::press_keys("ctrl+a")?;
-        put_text(&path);
+        crate::live::note(&format!("save_as: the File name box shows \"{}\", not the path. Not pressing Save", short(&shown, 80)));
+        return Err(format!(
+            "the File name box shows \"{}\" instead of {path}, so I did NOT press Save (it would save under the wrong name or folder). Do not call save_as again. Click the File name box yourself, or tell the person",
+            short(&shown, 80)
+        ));
     }
     std::thread::sleep(Duration::from_millis(200));
     // 3. Save.
@@ -718,8 +785,28 @@ fn save_as(
             if yes.is_none() {
                 continue;
             }
-            asked = true;
             let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or(path.clone());
+            // The question must be about OUR file. If it names another one, the name box was not
+            // what we set: answer No and stop, never replace something else.
+            if !qs.text.trim().is_empty() && !qs.text.to_lowercase().contains(&file.to_lowercase()) {
+                let done = no.map(|i| qs.invoke(i).unwrap_or(false)).unwrap_or(false);
+                if !done {
+                    let _g = input::INPUT_LOCK.lock();
+                    input::press_keys("alt+n")?;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                if let Some(sd) = input::dialog_of(win.hwnd) {
+                    let _g = input::INPUT_LOCK.lock();
+                    if input::bring_to_front(sd.hwnd) {
+                        let _ = input::press_keys("esc");
+                    }
+                }
+                crate::live::note(&format!("save_as: Windows asked about a different file than {file}; said No"));
+                return Err(format!(
+                    "Windows asked about replacing a DIFFERENT file than {file}, so the Save as box was not set to {path}. I said No and closed it; nothing was replaced. Do not call save_as again"
+                ));
+            }
+            asked = true;
             ui::pill(app, "ask", format!("{file} already exists. Replace it?"), 0);
             let replace = shared.wait_answer(run_id, Duration::from_secs(120)).unwrap_or(false);
             ui::pill(app, "agents", "", 0);
@@ -1099,14 +1186,15 @@ fn agent_inner(
             })
             && !goal_lc.contains("undo")
             && !goal_lc.contains("redo");
-        if unlimited && (repeated || self_undo) {
+        let hard = action.kind == "save_as" && repeated;
+        if unlimited && (repeated || self_undo) && !hard {
             // Test mode: let it carry on, but leave a line so the loop can be read afterwards.
             crate::live::note(&format!(
                 "{name}: same step again, not stopping (unlimited mode): {} {:?} {:?}",
                 action.kind, action.keys, action.text
             ));
         }
-        if (repeated || self_undo) && !unlimited {
+        if (repeated || self_undo) && (!unlimited || hard) {
             // It was going in circles. Say so honestly instead of claiming success.
             show_window(&win, "failed");
             // Leave the steps in the log, so the cause can be read next time.

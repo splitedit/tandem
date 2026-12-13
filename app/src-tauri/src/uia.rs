@@ -405,6 +405,13 @@ mod imp {
         pub fn focus(&self, id: usize) -> Result<(), String> {
             self.el(id)?.set_focus().map_err(|e| e.to_string())
         }
+
+        /// Reads a field's current value back (None when it has no value pattern).
+        pub fn value_of(&self, id: usize) -> Option<String> {
+            let el = self.el(id).ok()?;
+            let p = el.get_pattern::<UIValuePattern>().ok()?;
+            p.get_value().ok()
+        }
     }
 }
 
@@ -442,6 +449,9 @@ mod imp {
         }
         pub fn focus(&self, _id: usize) -> Result<(), String> {
             Err("Windows only".into())
+        }
+        pub fn value_of(&self, _id: usize) -> Option<String> {
+            None
         }
     }
 }
