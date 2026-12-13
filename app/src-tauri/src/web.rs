@@ -228,6 +228,20 @@ pub fn url_for(cmd: &str) -> Option<Hit> {
                 }
             }
         }
+
+        // "search how to lose a guy in 10 days": a plain search command opens Google in the browser.
+        // It is not answered in the chat bubble. (Questions like "when was X released" are different:
+        // those have no search word and still get an answer.) Anything about "this", "my" or "here"
+        // is about the person's own screen or files, so it is left to the planner.
+        let own = [" this ", " my ", " here", " the document", " the page", " the file", " the folder"];
+        let padded = format!(" {rest} ");
+        if matches!(verb, "search for " | "search up " | "search " | "look up " | "lookup ")
+            && !own.iter().any(|w| padded.contains(w))
+            && !padded.starts_with(" my ")
+            && !padded.starts_with(" this ")
+        {
+            return search_hit(site_by_name("google")?, rest);
+        }
     }
     None
 }
@@ -295,6 +309,18 @@ mod tests {
     }
 
     #[test]
+    fn plain_search_commands_open_google() {
+        let g = Some("https://www.google.com/search?q=how%20to%20lose%20a%20guy%20in%2010%20days");
+        assert_eq!(u("search how to lose a guy in 10 days").as_deref(), g);
+        assert_eq!(u("Search for how to lose a guy in 10 days.").as_deref(), g);
+        assert_eq!(u("look up how to lose a guy in 10 days").as_deref(), g);
+        assert_eq!(
+            u("search for the release date of reagan").as_deref(),
+            Some("https://www.google.com/search?q=the%20release%20date%20of%20reagan")
+        );
+    }
+
+    #[test]
     fn new_tab_searches_go_to_google() {
         let g = Some("https://www.google.com/search?q=how%20to%20lose%20a%20guy%20in%2010%20days");
         assert_eq!(u("open a new tab and search how to lose a guy in 10 days").as_deref(), g);
@@ -318,7 +344,9 @@ mod tests {
     fn leaves_everything_else_alone() {
         assert!(u("open notepad").is_none());
         assert!(u("open notes.txt").is_none());
-        assert!(u("search for the release date of reagan").is_none());
+        assert!(u("when was the reagan movie released").is_none());
+        assert!(u("search my files for invoices").is_none());
+        assert!(u("search for hello in this document").is_none());
         assert!(u("what is the capital of france").is_none());
         assert!(u("play the next song on my laptop").is_none());
         assert!(u("type hello").is_none());
