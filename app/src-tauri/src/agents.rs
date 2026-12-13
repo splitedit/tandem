@@ -558,6 +558,36 @@ fn agent_inner(
                     input::press_keys(&keys).map(|_| format!("pressed {keys}"))
                 })
             }
+            "point" => {
+                // Show-me mode: fly the cursor to the control and frame it, without clicking. The
+                // sentence is shown and spoken when the job finishes, so it ends here.
+                let (px, py) = click_point(&action, &snap, shot_scale)?;
+                let said = action
+                    .text
+                    .clone()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| label.clone());
+                if let Some(n) = action.id.and_then(|i| snap.nodes.get(i)) {
+                    let (x, y) = ui::to_overlay(app, n.x, n.y);
+                    let (x2, y2) = ui::to_overlay(app, n.x + n.w, n.y + n.h);
+                    ui::agent_window(
+                        app,
+                        AgentWindow {
+                            id: id + 100,
+                            name: name.to_string(),
+                            color: color.to_string(),
+                            app: label.chars().take(40).collect(),
+                            x,
+                            y,
+                            w: x2 - x,
+                            h: y2 - y,
+                            status: "show".to_string(),
+                        },
+                    );
+                }
+                show_cursor(px, py, &label);
+                return Ok(said);
+            }
             "focus" => {
                 let i = action.id.ok_or("focus needs an id")?;
                 snap.focus(i).map(|_| format!("focused [{i}]"))

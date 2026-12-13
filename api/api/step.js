@@ -6,7 +6,7 @@ const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash, visi
 const SYSTEM = `You are one agent inside Tandem, working inside a single Windows app for the person.
 You see the app's UI Automation controls as lines: [id] Role "Name" value="..." @x,y WxH.
 Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
-{"kind": "invoke|click|double_click|right_click|scroll|type|key|focus|look|wait|done|ask|fail",
+{"kind": "invoke|click|double_click|right_click|scroll|type|key|focus|point|look|wait|done|ask|fail",
  "id": number or null, "x": number or null, "y": number or null,
  "text": string or null, "keys": string or null,
  "direction": "up|down|left|right" or null, "amount": number or null,
@@ -35,6 +35,10 @@ Never put done, ask, fail, look or anything risky in "then".
   neither). direction up/down/left/right, amount = notches (default 3, at most 15).
 - type: put "text" into the field [id] (replaces what is there).
 - key: press "keys" like "ctrl+s", "enter", "ctrl+a"; give "id" to focus a control first.
+- point: SHOW mode. Only when the goal starts with "SHOW ONLY". Fly the cursor to control [id] (or x,y)
+  WITHOUT clicking, with one short friendly instruction in "text" (for example "Click the Share button
+  at the top right.") and a 2 to 4 word "label". Point at the next thing the person should do, then
+  you are finished: never click, type or press keys in a SHOW ONLY goal.
 - focus: focus [id]. look: ask for a screenshot next step when the controls are not enough.
 - wait: something is loading. fail: impossible, put why in "text".
 - done: the goal is complete. Only answer done when the controls you see now (or the screenshot)

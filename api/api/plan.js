@@ -32,6 +32,11 @@ new tab and search X"), they want to watch it being done: plan ONE agent for the
 Example agent: {"name":"Chrome","window":"Chrome","launch":"chrome","goal":"Search Google for how to lose
 a guy in 10 days. Press ctrl+l, type the search words, press enter. Do nothing else."}. For "a new tab"
 add "Press ctrl+t once first (one new tab only)." to the goal; otherwise use the tab that is open.
+Show-me path: if the person wants to be SHOWN or guided in the app in front of them, not to have it done
+("where is the export button", "show me how to add a layer", "how do I trim a clip here", "point to the
+save icon"), plan ONE agent for that app (its window title) whose goal starts with "SHOW ONLY, do not
+click or type:" and then says what to show. The agent will fly its cursor to the right control and say
+one short instruction. Questions about the world, not about the app in front, still use the web path.
 Web path: only if the person ASKS a factual question about the world (dates, prices, news, release dates,
 facts that may have changed), or asks for a download link or a website for something, put a short web search query in "research" and return
 "agents": []. The server then searches the web, reads the pages and answers with real sources, which

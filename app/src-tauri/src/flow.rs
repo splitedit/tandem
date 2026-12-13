@@ -184,6 +184,9 @@ fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) {
         }
         return;
     }
+    if state == "done" && !msg.starts_with("Opened ") {
+        crate::speak::say(&shared.cfg, &msg);
+    }
     if listening(shared) {
         ui::say(app, state, &msg);
     } else {

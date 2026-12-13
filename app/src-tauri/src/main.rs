@@ -15,6 +15,7 @@ mod hotkey;
 mod input;
 mod live;
 mod screen;
+mod speak;
 mod state;
 mod ui;
 mod uia;

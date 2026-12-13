@@ -19,6 +19,9 @@ pub struct Config {
     /// since many apps (browsers and their extensions, video editors) can't be driven any other way.
     #[serde(default = "yes")]
     pub allow_mouse: bool,
+    /// Read Tandem's answers aloud. Set "speak": false in config.json to turn it off.
+    #[serde(default = "yes")]
+    pub speak: bool,
 }
 
 fn yes() -> bool {
@@ -31,6 +34,7 @@ impl Default for Config {
             api_base: String::new(),
             api_key: String::new(),
             allow_mouse: true,
+            speak: true,
         }
     }
 }

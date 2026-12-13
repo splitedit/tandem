@@ -126,6 +126,10 @@ pub fn say(app: &AppHandle, state: &'static str, text: &str) {
 }
 
 pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count: usize) {
+    // The moment you start talking, Tandem stops talking.
+    if state == "listening" {
+        crate::speak::stop();
+    }
     let p = Pill {
         state,
         text: text.into(),

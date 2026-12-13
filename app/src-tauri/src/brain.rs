@@ -200,7 +200,7 @@ pub struct StepRequest<'a> {
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Action {
-    /// invoke | click | double_click | right_click | scroll | type | key | focus | look | wait | done | ask | fail
+    /// invoke | click | double_click | right_click | scroll | type | key | focus | point | look | wait | done | ask | fail
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -253,6 +253,19 @@ pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
 
 /// Saves a finished job to the server's memory database. Fire and forget: if there is no database,
 /// or the server is slow, the person never notices.
+/// Raw 16-bit mono audio at 24 kHz of `text` being spoken.
+pub fn speech(cfg: &Config, text: &str) -> Result<Vec<u8>, String> {
+    let r = client()?
+        .post(url(cfg, "/api/speak")?)
+        .header("x-tandem-key", &cfg.api_key)
+        .timeout(Duration::from_secs(20))
+        .json(&serde_json::json!({ "text": text }))
+        .send()
+        .map_err(|e| why(&e))?;
+    let bytes = check(r)?.bytes().map_err(|e| e.to_string())?;
+    Ok(bytes.to_vec())
+}
+
 pub fn remember(cfg: &Config, record: serde_json::Value) {
     let Ok(u) = url(cfg, "/api/memory") else { return };
     let key = cfg.api_key.clone();

@@ -149,12 +149,13 @@
     cur.label = c.label;
   });
 
-  const WORDS = { working: 'Working in ', waiting: 'Waiting for you in ', done: 'Finished in ', failed: 'Stopped in ' };
+  const WORDS = { working: 'Working in ', waiting: 'Waiting for you in ', done: 'Finished in ', failed: 'Stopped in ', show: '' };
   const ICONS = {
     working: '<span class="mk g"><i></i><i></i><i></i></span>',
     waiting: '<svg viewBox="0 0 16 16"><path d="M6 3.5v9M10 3.5v9"/></svg>',
     done: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>',
     failed: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+    show: '<svg viewBox="0 0 16 16"><path d="M3 3l9 4-4 1.5L6.5 13z"/></svg>',
   };
   // "Untitled - Notepad" reads better as "Notepad".
   const appName = (title) => String(title || '').split(/ [-–—|] /).pop().trim() || 'your app';
