@@ -166,31 +166,26 @@ mod imp {
     /// Tandem's mouse behaves like a person's: it travels to the target, rests on it, then presses
     /// and holds for a real moment instead of tapping for zero milliseconds.
     mod feel {
-        // Measured from a real recording of the owner's own mouse (26 s, 7 presses, 1920x1080):
-        // plain clicks were held 79-125 ms (median about 100), the pointer rested 110-140 ms on
-        // the target before pressing, direct moves were nearly straight (path 1.04-1.07x the
-        // distance), and drags paused about 110 ms after pressing before moving.
         /// Travel to a target: shortest and longest, and how often the pointer is moved on the way.
-        pub const GLIDE_MIN_MS: u64 = 120;
-        pub const GLIDE_MAX_MS: u64 = 420;
-        pub const GLIDE_PER_PX_MS: f64 = 0.35;
+        pub const GLIDE_MIN_MS: u64 = 110;
+        pub const GLIDE_MAX_MS: u64 = 380;
+        pub const GLIDE_PER_PX_MS: f64 = 0.30;
         pub const GLIDE_STEP_MS: u64 = 8;
         /// How far a path bows sideways, as a share of its length, and its cap in pixels.
-        pub const ARC: f64 = 0.02;
-        pub const ARC_MAX_PX: f64 = 8.0;
+        pub const ARC: f64 = 0.04;
+        pub const ARC_MAX_PX: f64 = 16.0;
         /// Rest on the target before pressing, so hover effects and "mouse arrived" events happen.
-        pub const HOVER_MS: u64 = 125;
+        pub const HOVER_MS: u64 = 90;
         /// How long the button stays down for a click.
-        pub const HOLD_MS: u64 = 95;
-        /// Gap between the two clicks of a double click (not in the recording; Windows allows 500).
+        pub const HOLD_MS: u64 = 65;
+        /// Gap between the two clicks of a double click.
         pub const DOUBLE_GAP_MS: u64 = 85;
-        /// After letting go, before anything else happens (the recording moved on after ~95 ms).
-        pub const SETTLE_MS: u64 = 95;
+        /// After letting go, before anything else happens.
+        pub const SETTLE_MS: u64 = 90;
         /// Drags: pause after pressing before moving, and after arriving before letting go.
-        pub const DRAG_HOLD_MS: u64 = 115;
-        pub const DRAG_END_MS: u64 = 150;
-        /// Drag speed: about 14 ms per step is near the 0.35 px/ms the recorded drags moved at.
-        pub const DRAG_STEP_MS: u64 = 14;
+        pub const DRAG_HOLD_MS: u64 = 90;
+        pub const DRAG_END_MS: u64 = 70;
+        pub const DRAG_STEP_MS: u64 = 10;
     }
 
     fn sleep_ms(ms: u64) {
