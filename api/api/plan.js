@@ -2,7 +2,7 @@
 //   -> {say, agents: [{name, window, launch, goal}]}
 // Decides whether the request needs agents at all, and if so splits it into one agent per app.
 'use strict';
-const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
+const { visionOn, allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
 const { research } = require('./_research');
 
 const SYSTEM = `You are the planner inside Tandem, a voice assistant that lives on a Windows PC.
@@ -18,6 +18,10 @@ Decide:
 Fast path: if the request is only to open a website, app or file ("open GitHub", "go to YouTube",
 "launch Notepad"), put it in "open" (a full https URL, a program name such as notepad, or a file
 path) and return "agents": []. That is instant, so always prefer it over an agent for plain opening.
+Searching a named site works the same way: "search YouTube for lofi beats", "find running shoes on
+Amazon" -> put the site's own search address in "open", for example
+https://www.youtube.com/results?search_query=lofi+beats or https://www.amazon.com/s?k=running+shoes,
+and return "agents": []. Use an agent only when the job needs real clicking after the page opens.
 Web path: if the person asks a factual question about the world (dates, prices, news, release dates,
 facts that may have changed), or asks to search, look up or find something online, or asks for a
 download link or a website for something, put a short web search query in "research" and return
@@ -65,12 +69,12 @@ module.exports = async (req, res) => {
     const q = typeof plan.research === 'string' && plan.research.trim() && plan.research.trim().toLowerCase() !== 'null' ? plan.research.trim() : null;
     if (q) {
       const r = await research(q, Array.isArray(b.previous) ? b.previous : []);
-      return send(res, 200, { say: r.say || 'I could not find that.', open: r.open, agents: [], researched: true, found: r.found });
+      return send(res, 200, { say: r.say || 'I could not find that.', open: r.open, agents: [], researched: true, found: r.found, vision: visionOn() });
     }
     const agents = Array.isArray(plan.agents) ? plan.agents.slice(0, 4) : [];
     const open = typeof plan.open === 'string' && plan.open.trim() && plan.open.trim().toLowerCase() !== 'null' ? plan.open.trim() : null;
     const clean = agents.map((a) => (a && typeof a === 'object' ? { ...a, name: noDash(a.name), goal: noDash(a.goal) } : a));
-    send(res, 200, { say: noDash(plan.say), open, agents: clean });
+    send(res, 200, { say: noDash(plan.say), open, agents: clean, vision: visionOn() });
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });
   }

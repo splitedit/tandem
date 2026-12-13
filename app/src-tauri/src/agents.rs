@@ -218,6 +218,11 @@ fn quick(shared: &Shared, win: &input::WinInfo, a: &brain::Action) -> Result<Str
 }
 
 pub fn open(target: &str) -> Result<(), String> {
+    // A web address goes straight to the default browser, checked first, with no shell involved
+    // (so search links with & and % in them work).
+    if crate::web::is_web_address(target) {
+        return crate::web::open_url(target.trim());
+    }
     // The target comes from an AI model, so it never gets to chain commands.
     if target.chars().any(|c| "&|<>^%\"`\r\n".contains(c)) {
         return Err(format!("won't open \"{target}\""));
@@ -303,17 +308,22 @@ fn agent(
             win = w;
         }
         show_window(&win, "working");
-        let snap = uia.snapshot(win.hwnd)?;
-        let shot = if look_next {
-            match crate::screen::capture_jpeg_scaled() {
-                Ok((b64, scale)) => {
-                    shot_scale = scale;
-                    Some(b64)
-                }
-                Err(_) => None,
+        // Reading the controls and taking the screenshot happen side by side, not one after the other.
+        // (A model that can't see pictures gets none: taking and uploading one would be wasted time.)
+        let want_shot = look_next && brain::vision();
+        let (snap, shot_result) = std::thread::scope(|sc| {
+            let shot_job = want_shot.then(|| sc.spawn(crate::screen::capture_jpeg_scaled));
+            let snap = uia.snapshot(win.hwnd);
+            let shot = shot_job.and_then(|j| j.join().ok());
+            (snap, shot)
+        });
+        let snap = snap?;
+        let shot = match shot_result {
+            Some(Ok((b64, scale))) => {
+                shot_scale = scale;
+                Some(b64)
             }
-        } else {
-            None
+            _ => None,
         };
         look_next = false;
         let action = brain::step(
@@ -471,8 +481,12 @@ fn agent(
                 snap.focus(i).map(|_| format!("focused [{i}]"))
             }
             "look" => {
-                look_next = true;
-                Ok("took a screenshot to look closer".into())
+                if brain::vision() {
+                    look_next = true;
+                    Ok("took a screenshot to look closer".into())
+                } else {
+                    Err("can't look at screenshots here: use the controls list, ctrl+f or scrolling".into())
+                }
             }
             "wait" => {
                 std::thread::sleep(Duration::from_millis(700));

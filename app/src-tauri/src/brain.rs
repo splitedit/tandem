@@ -2,7 +2,16 @@
 // does the thinking: transcribe, plan the job, and choose each agent's next action.
 use crate::config::Config;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Whether the server's AI can see screenshots. Learned from the server's replies; until then we
+/// assume it can. A text-only model never sees a picture, so taking and uploading one is wasted time.
+pub static VISION: AtomicBool = AtomicBool::new(true);
+
+pub fn vision() -> bool {
+    VISION.load(Ordering::Relaxed)
+}
 
 /// One shared client, so the secure connection to the server is reused instead of being set
 /// up again for every request (that setup costs a few hundred milliseconds each time).
@@ -32,7 +41,7 @@ pub fn warm(cfg: &Config) {
         }
         *last = Some(std::time::Instant::now());
     }
-    for path in ["/api/plan", "/api/step", "/api/transcribe"] {
+    for path in ["/api/plan", "/api/step", "/api/transcribe", "/api/voice-token"] {
         let Ok(u) = url(cfg, path) else { return };
         let key = cfg.api_key.clone();
         std::thread::spawn(move || {
@@ -142,6 +151,9 @@ pub struct Plan {
     pub open: Option<String>,
     #[serde(default)]
     pub agents: Vec<AgentSpec>,
+    /// Can the server's AI see screenshots?
+    #[serde(default)]
+    pub vision: Option<bool>,
 }
 
 pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
@@ -151,7 +163,11 @@ pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
         .json(req)
         .send()
         .map_err(|e| e.to_string())?;
-    check(r)?.json().map_err(|e| e.to_string())
+    let p: Plan = check(r)?.json().map_err(|e| e.to_string())?;
+    if let Some(v) = p.vision {
+        VISION.store(v, Ordering::Relaxed);
+    }
+    Ok(p)
 }
 
 #[derive(Serialize)]
@@ -198,6 +214,9 @@ pub struct Action {
     /// scroll, wait), so a whole "go to the address bar, type it, press enter" is one step.
     #[serde(default)]
     pub then: Vec<Action>,
+    /// Can the server's AI see screenshots?
+    #[serde(default)]
+    pub vision: Option<bool>,
 }
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
@@ -207,5 +226,21 @@ pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
         .json(req)
         .send()
         .map_err(|e| e.to_string())?;
-    check(r)?.json().map_err(|e| e.to_string())
+    let a: Action = check(r)?.json().map_err(|e| e.to_string())?;
+    if let Some(v) = a.vision {
+        VISION.store(v, Ordering::Relaxed);
+    }
+    Ok(a)
+}
+
+/// While the app is open, pings the server every couple of minutes so its functions stay warm and
+/// the first request after a quiet spell doesn't wait for a cold start.
+pub fn keep_warm(cfg: Config) {
+    std::thread::spawn(move || {
+        warm(&cfg);
+        loop {
+            std::thread::sleep(Duration::from_secs(150));
+            warm(&cfg);
+        }
+    });
 }

@@ -237,6 +237,15 @@ fn job_inner(
     let previous = shared.talk_snapshot();
     shared.talk_push(format!("Person: {text}"));
 
+    // "Search YouTube for X", "open github.com": just an address. No AI, no agent, no screen reading.
+    if let Some(hit) = crate::web::url_for(&text) {
+        if crate::web::open_url(&hit.url).is_ok() {
+            let msg = format!("Opened {}.", hit.label);
+            shared.talk_push(format!("Tandem: {msg}"));
+            return Ok(Some(msg));
+        }
+    }
+
     let fg = shared.foreground.load(Ordering::SeqCst);
     let fg_info = input::info(fg);
     let windows: Vec<String> = input::windows()
@@ -253,7 +262,7 @@ fn job_inner(
         })
         .join()
         .unwrap_or_default();
-        (tree, screen::capture_jpeg_b64().ok())
+        (tree, if brain::vision() { screen::capture_jpeg_b64().ok() } else { None })
     } else {
         (String::new(), None)
     };

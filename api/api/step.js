@@ -1,7 +1,7 @@
 // POST {agent, goal, window_title, ui_tree, history, screenshot_jpeg_b64?} -> one action.
 // Called once per agent step, so it uses the fast cheap model and a cached system prompt.
 'use strict';
-const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
+const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash, visionOn } = require('./_lib');
 
 const SYSTEM = `You are one agent inside Tandem, working inside a single Windows app for the person.
 You see the app's UI Automation controls as lines: [id] Role "Name" value="..." @x,y WxH.
@@ -74,7 +74,8 @@ module.exports = async (req, res) => {
         '\nGoal: ' + String(b.goal || '').slice(0, 3000) +
         '\nWindow: ' + String(b.window_title || '') +
         '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
-        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 10000),
+        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 10000) +
+        (visionOn() ? '' : '\n\nNote: screenshots are not available in this setup. Never answer look; work from the controls list, ctrl+f and scrolling.'),
     });
     const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 350 });
     const id = Number.isInteger(a.id) ? a.id : null;
@@ -90,6 +91,7 @@ module.exports = async (req, res) => {
       y: num(a.y),
       direction: a.direction == null ? null : String(a.direction).toLowerCase(),
       amount: num(a.amount),
+      vision: visionOn(),
       then: (Array.isArray(a.then) ? a.then : [])
         .filter((t) => t && ['key', 'type', 'scroll', 'wait'].includes(String(t.kind)))
         .slice(0, 3)

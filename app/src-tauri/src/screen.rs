@@ -3,7 +3,7 @@
 // talking, or when an agent asks to look.
 use base64::Engine;
 
-pub const MAX_W: u32 = 1280;
+pub const MAX_W: u32 = 1024;
 
 pub fn capture_jpeg_b64() -> Result<String, String> {
     capture_jpeg_scaled().map(|(b64, _)| b64)
@@ -31,7 +31,7 @@ pub fn capture_jpeg_scaled() -> Result<(String, f64), String> {
     };
     let rgb = DynamicImage::ImageRgba8(img).to_rgb8();
     let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 60)
         .encode_image(&rgb)
         .map_err(|e| e.to_string())?;
     Ok((base64::engine::general_purpose::STANDARD.encode(out), scale))

@@ -19,6 +19,7 @@ mod state;
 mod ui;
 mod uia;
 mod voice;
+mod web;
 
 use std::sync::Arc;
 
@@ -42,6 +43,7 @@ fn main() {
             ui::tray(app.handle())?;
             ui::follow_mouse(app.handle().clone());
             apps::refresh_in_background();
+            brain::keep_warm(shared.cfg.clone());
             hotkey::start(app.handle().clone(), shared.clone());
             Ok(())
         })

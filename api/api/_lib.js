@@ -194,4 +194,9 @@ function imageBlock(b64) {
   return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } };
 }
 
-module.exports = { allowed, readRaw, readJson, send, claudeJson, imageBlock, pickModel, noDash };
+// Can the chosen AI see screenshots? (The app skips taking and uploading them when it can't.)
+function visionOn() {
+  return provider() === 'anthropic' || String(process.env.LLM_VISION || '').toLowerCase() === 'true';
+}
+
+module.exports = { allowed, readRaw, readJson, send, claudeJson, imageBlock, pickModel, noDash, visionOn };

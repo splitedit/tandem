@@ -331,6 +331,15 @@ impl Session {
                 return;
             }
         }
+        // "Search YouTube for X", "open github.com": opened right here, no AI call at all.
+        if let Some(hit) = crate::web::url_for(&c) {
+            if crate::web::open_url(&hit.url).is_ok() {
+                self.shared.talk_push(format!("Person: {c}"));
+                self.shared.talk_push(format!("Tandem: Opened {}.", hit.label));
+                ui::say(&self.app, "agents", &format!("Opening {}", hit.label));
+                return;
+            }
+        }
         let _ = self.tx.send(c);
     }
 }
