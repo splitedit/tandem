@@ -318,7 +318,26 @@ fn quick(
     }
 }
 
+/// After a click the agent stops for this long before doing anything else, so a page, tab or
+/// dialog has time to open and the next step looks at the result instead of clicking again.
+const CLICK_WAIT_MS: u64 = 3000;
+
+fn is_click_kind(kind: &str) -> bool {
+    matches!(kind, "invoke" | "click" | "double_click" | "right_click")
+}
+
+/// Waits out CLICK_WAIT_MS in small slices, so Stop still works at once.
+fn wait_after_click(shared: &Shared, run_id: u64) {
+    let mut left = CLICK_WAIT_MS;
+    while left > 0 && !shared.cancelled(run_id) {
+        let d = left.min(100);
+        std::thread::sleep(Duration::from_millis(d));
+        left -= d;
+    }
+}
+
 /// A cheap fingerprint of the controls list, to tell whether the screen changed.
+#[allow(dead_code)]
 fn fp_of(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -864,6 +883,12 @@ fn agent_inner(
         }
         // Follow-up actions the AI was sure about run straight away, with no new look at the screen:
         // that is what makes it feel like a person who knows what they're doing.
+        // The first click gets its 3 seconds before the follow-ups start.
+        let mut waited = false;
+        if first_ok && !action.risky && !action.then.is_empty() && is_click_kind(action.kind.as_str()) {
+            wait_after_click(shared, run_id);
+            waited = true;
+        }
         if first_ok && !action.risky && !action.then.is_empty() {
             for next in action.then.iter().take(3) {
                 if shared.cancelled(run_id) {
@@ -876,7 +901,17 @@ fn agent_inner(
                     }
                 }
                 match quick(shared, &win, next, shot_map, &uia) {
-                    Ok(s) => history.push(s),
+                    Ok(s) => {
+                        let clicked = is_click_kind(next.kind.as_str());
+                        history.push(s);
+                        if clicked {
+                            wait_after_click(shared, run_id);
+                            waited = true;
+                            if let Some(l) = history.last_mut() {
+                                l.push_str(" [clicked, then waited 3 seconds for the screen to react]");
+                            }
+                        }
+                    }
                     Err(e) => {
                         history.push(format!("FAILED: {e}"));
                         break;
@@ -887,19 +922,19 @@ fn agent_inner(
         if history.len() > 60 {
             history.drain(..history.len() - 60);
         }
-        // After a click, wait for the window to react (a new draft, dialog or page) before the next
-        // look, in any app, so the next step sees the result instead of the old screen.
-        // Not when the click already reported that it took ("selected", "on"), and for at most about a
-        // second otherwise: picking a tool or colour never changes the list, and waiting the full time
-        // for a change that is not coming made every such click stall.
-        let took = history.last().map_or(false, |l| l.contains("(selected") || l.contains("(on"));
-        if first_ok && !took && matches!(action.kind.as_str(), "invoke" | "click" | "double_click") {
-            for _ in 0..6 {
-                std::thread::sleep(Duration::from_millis(150));
-                if let Ok(s) = uia.snapshot(win.hwnd) {
-                    if fp_of(&s.text) != last_fp {
-                        break;
-                    }
+        // After a click, stop for 3 seconds before the next step, in any app, so a page, tab or dialog
+        // has time to open and the next look sees the result. The history says the click happened, so
+        // the agent does not click the same thing again or go on to open other tabs.
+        if first_ok && is_click_kind(action.kind.as_str()) {
+            if !waited {
+                wait_after_click(shared, run_id);
+            }
+            if shared.cancelled(run_id) {
+                return Err("stopped".into());
+            }
+            if let Some(l) = history.last_mut() {
+                if !l.contains("waited 3 seconds") {
+                    l.push_str(" [clicked, then waited 3 seconds for the screen to react. Look at the screen now before clicking anything else]");
                 }
             }
         }
