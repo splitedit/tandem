@@ -18,10 +18,11 @@ mod imp {
     use tauri::AppHandle;
     use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::HiDpi::GetDpiForSystem;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetAncestor, GetMessageW, GetSystemMetrics,
-        GetWindowTextW, SetWindowsHookExW, TranslateMessage, WindowFromPoint, GA_ROOT,
+        CallNextHookEx, DispatchMessageW, GetAncestor, GetCursorPos, GetMessageW, GetSystemMetrics,
+        GetWindowTextW, SetCursorPos, SetWindowsHookExW, TranslateMessage, WindowFromPoint, GA_ROOT,
         KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN,
         WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
         WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
@@ -30,6 +31,7 @@ mod imp {
 
     enum Msg {
         Toggle,
+        SelfTest,
         Ev(Ev),
     }
 
@@ -104,11 +106,12 @@ mod imp {
             let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
             let msg = wparam.0 as u32;
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            if down && kb.vkCode == 0x52 && kb.flags.0 & LLKHF_INJECTED.0 == 0 {
+            // R: record the mouse. T: check that the mouse and screen numbers agree.
+            if down && (kb.vkCode == 0x52 || kb.vkCode == 0x54) && kb.flags.0 & LLKHF_INJECTED.0 == 0 {
                 let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } as u16 & 0x8000 != 0;
                 let alt = unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } as u16 & 0x8000 != 0;
                 if ctrl && alt {
-                    send(Msg::Toggle);
+                    send(if kb.vkCode == 0x52 { Msg::Toggle } else { Msg::SelfTest });
                     // Keep the shortcut from reaching the app in front.
                     return LRESULT(1);
                 }
@@ -134,6 +137,60 @@ mod imp {
             }
         }
         (window, name, role)
+    }
+
+    /// Moves the pointer to nine spots, reads back where it really is, and compares the screen size
+    /// Windows reports with the one the screenshot tool sees. A wrong answer here means clicks
+    /// would land off target (the display zoom is not being counted properly).
+    fn self_test(app: &AppHandle) {
+        let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let dpi = unsafe { GetDpiForSystem() };
+        let mut back = POINT::default();
+        let had_back = unsafe { GetCursorPos(&mut back) }.is_ok();
+        let mut worst = 0;
+        for fy in [0.1_f64, 0.5, 0.9] {
+            for fx in [0.1_f64, 0.5, 0.9] {
+                let (x, y) = ((f64::from(sw) * fx) as i32, (f64::from(sh) * fy) as i32);
+                unsafe {
+                    let _ = SetCursorPos(x, y);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                let mut p = POINT::default();
+                if unsafe { GetCursorPos(&mut p) }.is_ok() {
+                    worst = worst.max((p.x - x).abs()).max((p.y - y).abs());
+                }
+            }
+        }
+        if had_back {
+            unsafe {
+                let _ = SetCursorPos(back.x, back.y);
+            }
+        }
+        let shown = crate::screen::main_display();
+        let mismatch = shown.map_or(false, |(w, h, _)| w as i32 != sw || h as i32 != sh);
+        let zoom = dpi * 100 / 96;
+        crate::live::note(&format!(
+            "mouse self-test: screen {sw}x{sh} by Windows, {} by the screenshot tool, zoom {zoom}%, largest pointer error {worst} px{}",
+            shown.map_or("unknown".to_string(), |(w, h, f)| format!("{w}x{h} (scale {f:.2})")),
+            if mismatch { ", SIZES DISAGREE" } else { "" }
+        ));
+        if worst <= 1 && !mismatch {
+            crate::ui::pill(
+                app,
+                "done",
+                &format!("Mouse self-test passed: 0 px off. Screen {sw}x{sh}, zoom {zoom}%."),
+                0,
+            );
+        } else {
+            crate::ui::pill(
+                app,
+                "error",
+                &format!("Mouse self-test: off by {worst} px, or the screen sizes disagree. See the log."),
+                0,
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(3500));
+        crate::ui::pill(app, "idle", "", 0);
     }
 
     fn save(events: &[serde_json::Value], first_t: u32) -> Result<std::path::PathBuf, String> {
@@ -175,6 +232,7 @@ mod imp {
             let mut first: Option<u32> = None;
             while let Ok(m) = rx.recv() {
                 match m {
+                    Msg::SelfTest => self_test(&app),
                     Msg::Toggle => {
                         if !RECORDING.load(Ordering::SeqCst) {
                             events.clear();

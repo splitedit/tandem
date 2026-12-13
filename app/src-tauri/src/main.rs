@@ -36,6 +36,16 @@ fn answer(yes: bool, shared: tauri::State<'_, Arc<state::Shared>>) {
 }
 
 fn main() {
+    // Count in real screen pixels everywhere (the mouse, the control positions and the screenshots all
+    // agree). Without this, Windows may report some numbers scaled by the display's zoom (125%,
+    // 150%) and clicks land a little off. It fails harmlessly if it is already set.
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::HiDpi::{
+            SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        };
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     let shared = Arc::new(state::Shared::new(config::load()));
     let result = tauri::Builder::default()
         .manage(shared.clone())

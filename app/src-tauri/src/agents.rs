@@ -113,20 +113,39 @@ fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
     ))
 }
 
+/// How the last screenshot maps onto the real desktop: it was shrunk by `scale`, and the display it
+/// shows starts at (ox, oy) (not 0,0 when the app is on a second monitor).
+#[derive(Clone, Copy)]
+struct Shot {
+    scale: f64,
+    ox: i32,
+    oy: i32,
+}
+
+impl Shot {
+    /// No picture: any x,y are already real screen pixels.
+    const NONE: Shot = Shot { scale: 1.0, ox: 0, oy: 0 };
+
+    /// A point in the picture, as a real screen point.
+    fn pt(self, x: i32, y: i32) -> (i32, i32) {
+        (
+            (f64::from(x) * self.scale).round() as i32 + self.ox,
+            (f64::from(y) * self.scale).round() as i32 + self.oy,
+        )
+    }
+}
+
 /// Where a click or scroll goes: the control's centre, or the point picked on a screenshot.
 fn click_point(
     action: &brain::Action,
     snap: &crate::uia::Snapshot,
-    scale: f64,
+    shot: Shot,
 ) -> Result<(i32, i32), String> {
     if let Some(n) = action.id.and_then(|i| snap.nodes.get(i)) {
         return Ok(n.center());
     }
     if let (Some(x), Some(y)) = (action.x, action.y) {
-        return Ok((
-            (f64::from(x) * scale) as i32,
-            (f64::from(y) * scale) as i32,
-        ));
+        return Ok(shot.pt(x, y));
     }
     Err("needs a control id, or x and y from a screenshot".into())
 }
@@ -229,13 +248,13 @@ fn quick(
     shared: &Shared,
     win: &input::WinInfo,
     a: &brain::Action,
-    scale: f64,
+    shot: Shot,
     uia: &crate::uia::Uia,
 ) -> Result<String, String> {
     // Points in a follow-up come from the same screenshot as the first action.
     let pt = |x: Option<i32>, y: Option<i32>| -> Result<(i32, i32), String> {
         match (x, y) {
-            (Some(x), Some(y)) => Ok(((f64::from(x) * scale) as i32, (f64::from(y) * scale) as i32)),
+            (Some(x), Some(y)) => Ok(shot.pt(x, y)),
             _ => Err("a follow-up click or drag needs x and y from the screenshot".into()),
         }
     };
@@ -389,7 +408,7 @@ fn agent_inner(
     let mut look_next = false;
     let mut last_nodes = usize::MAX;
     // How much the last screenshot was shrunk, so clicks on it land on the real screen.
-    let mut shot_scale = 1.0_f64;
+    let mut shot_map = Shot::NONE;
     // The last labelled click, so the same button is not clicked again straight after it worked
     // (a second "Compose" opens a second draft).
     let mut last_click: Option<(String, usize)> = None;
@@ -460,7 +479,9 @@ fn agent_inner(
         let browser = input::is_browser_title(&win.title);
         let want_shot = brain::vision() && (look_next || step_no == 0 || !browser || last_nodes < 40);
         let (snap, shot_result) = std::thread::scope(|sc| {
-            let shot_job = want_shot.then(|| sc.spawn(crate::screen::capture_jpeg_scaled));
+            // The display the agent's window is on, so clicks are right on a second monitor too.
+            let centre = (win.x + win.w / 2, win.y + win.h / 2);
+            let shot_job = want_shot.then(|| sc.spawn(move || crate::screen::capture_at(Some(centre))));
             let snap = uia.snapshot(win.hwnd);
             let shot = shot_job.and_then(|j| j.join().ok());
             (snap, shot)
@@ -488,14 +509,14 @@ fn agent_inner(
         last_fp = fp;
         pending_effect = false;
         let shot = match shot_result {
-            Some(Ok((b64, scale))) => {
-                shot_scale = scale;
+            Some(Ok((b64, scale, origin))) => {
+                shot_map = Shot { scale, ox: origin.0, oy: origin.1 };
                 Some(b64)
             }
             _ => {
                 // No picture this step: any x,y the AI gives are real screen pixels, read from the
                 // controls list, so they must not be stretched by an old screenshot's scale.
-                shot_scale = 1.0;
+                shot_map = Shot::NONE;
                 None
             }
         };
@@ -606,11 +627,8 @@ fn agent_inner(
             std::thread::sleep(Duration::from_millis(100));
         } else if let (Some(x), Some(y)) = (action.x, action.y) {
             // No control to point at: fly to the spot the AI picked on the screenshot.
-            show_cursor(
-                (f64::from(x) * shot_scale) as i32,
-                (f64::from(y) * shot_scale) as i32,
-                &label,
-            );
+            let (sx, sy) = shot_map.pt(x, y);
+            show_cursor(sx, sy, &label);
             std::thread::sleep(Duration::from_millis(100));
         }
 
@@ -660,7 +678,7 @@ fn agent_inner(
                 }
             }
             "click" | "double_click" | "right_click" => {
-                let (mut px, mut py) = click_point(&action, &snap, shot_scale)?;
+                let (mut px, mut py) = click_point(&action, &snap, shot_map)?;
                 // A point from the screenshot is snapped onto the small control it was aimed at.
                 let mut snapped = String::new();
                 if action.id.is_none() {
@@ -685,7 +703,7 @@ fn agent_inner(
                 })
             }
             "scroll" => {
-                let (px, py) = click_point(&action, &snap, shot_scale)
+                let (px, py) = click_point(&action, &snap, shot_map)
                     .unwrap_or((win.x + win.w / 2, win.y + win.h / 2));
                 let amount = action.amount.unwrap_or(3).clamp(1, 15);
                 let dir = action.direction.clone().unwrap_or_else(|| "down".into());
@@ -698,7 +716,7 @@ fn agent_inner(
                 mouse_scroll(shared, &win, px, py, down, right)
                     .map(|_| format!("scrolled {dir} {amount}"))
             }
-            "type" if action.id.is_none() => quick(shared, &win, &action, shot_scale, &uia),
+            "type" if action.id.is_none() => quick(shared, &win, &action, shot_map, &uia),
             "type" => {
                 let i = action.id.ok_or("type needs an id")?;
                 let text = action.text.clone().unwrap_or_default();
@@ -729,13 +747,13 @@ fn agent_inner(
                 if !shared.cfg.allow_mouse {
                     Err("the mouse is turned off".to_string())
                 } else {
-                    let (x1, y1) = click_point(&action, &snap, shot_scale)?;
+                    let (x1, y1) = click_point(&action, &snap, shot_map)?;
                     let end = action
                         .to_id
                         .and_then(|i| snap.nodes.get(i))
                         .map(|n| n.center())
                         .or_else(|| match (action.x2, action.y2) {
-                            (Some(x), Some(y)) => Some(((f64::from(x) * shot_scale) as i32, (f64::from(y) * shot_scale) as i32)),
+                            (Some(x), Some(y)) => Some(shot_map.pt(x, y)),
                             _ => None,
                         });
                     match end {
@@ -754,7 +772,7 @@ fn agent_inner(
             "point" => {
                 // Show-me mode: fly the cursor to the control and frame it, without clicking. The
                 // sentence is shown and spoken when the job finishes, so it ends here.
-                let (px, py) = click_point(&action, &snap, shot_scale)?;
+                let (px, py) = click_point(&action, &snap, shot_map)?;
                 let said = action
                     .text
                     .clone()
@@ -857,7 +875,7 @@ fn agent_inner(
                         show_cursor(cx, cy, &next.label);
                     }
                 }
-                match quick(shared, &win, next, shot_scale, &uia) {
+                match quick(shared, &win, next, shot_map, &uia) {
                     Ok(s) => history.push(s),
                     Err(e) => {
                         history.push(format!("FAILED: {e}"));
