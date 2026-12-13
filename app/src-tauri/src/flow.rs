@@ -12,7 +12,7 @@ use std::time::Duration;
 use tauri::AppHandle;
 
 /// How long you pause before what you said so far is acted on.
-const PAUSE_MS: u64 = 600;
+const PAUSE_MS: u64 = 380;
 
 pub fn on_key(app: &AppHandle, shared: &Arc<Shared>, k: Key) {
     match k {

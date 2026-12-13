@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
 
-pub const MAX_STEPS: usize = 40;
+pub const MAX_STEPS: usize = 10;
 
 /// Runs every agent and returns when all have finished (or Stop was pressed).
 pub fn run(
@@ -229,6 +229,7 @@ fn agent(
     show_window(&win, "working");
     show_cursor(win.x + win.w / 2, win.y + win.h / 2, "reading");
 
+    let mut last_sig = String::new();
     for _ in 0..MAX_STEPS {
         if shared.cancelled(run_id) {
             show_window(&win, "failed");
@@ -271,6 +272,26 @@ fn agent(
         } else {
             action.label.clone()
         };
+        // Keep it on task: stop instead of looping, repeating itself or undoing its own work.
+        let sig = format!(
+            "{}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            action.kind, action.id, action.text, action.keys, action.x, action.y
+        );
+        let repeated = action.kind != "look" && action.kind != "wait" && sig == last_sig;
+        last_sig = sig;
+        let goal_lc = spec.goal.to_lowercase();
+        let self_undo = action.kind == "key"
+            && action.keys.as_deref().map_or(false, |k| {
+                let k = k.to_lowercase();
+                k == "ctrl+z" || k == "ctrl+y"
+            })
+            && !goal_lc.contains("undo")
+            && !goal_lc.contains("redo");
+        if repeated || self_undo {
+            show_window(&win, "done");
+            show_cursor(win.x + win.w - 60, win.y + 50, "done");
+            return Ok(());
+        }
         let target = action.id.and_then(|i| snap.nodes.get(i).cloned());
         if let Some(n) = &target {
             let (cx, cy) = n.center();
