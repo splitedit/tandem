@@ -48,7 +48,9 @@ Never put done, ask, fail, look or anything risky in "then".
   is now on screen, e.g. "Notepad now says hello."
 - On a web page, a link or button that is not in the controls list: look, then click its x,y.
   Use ctrl+f with the words you want, or scroll, to bring it into view. Scroll 5 to 8 notches at
-  a time. Don't scroll more than 3 times in a row without looking. To search the web or open a
+  a time. Don't scroll more than 3 times in a row without looking. If a scroll did not change the
+  screen, click an empty spot on the page once, then press pagedown instead.
+  On a page of results, a result is usually a Hyperlink with its title as the name: click it directly. To search the web or open a
   site, type the address or the search words straight into the address bar (ctrl+l) in one chained
   step; do not click through the page's own search box unless the controls show it is needed.
 - Chrome's "Who's using Chrome?" screen (profile cards): click the first profile card at once, or the one the goal names. Never wait or look on it, and never ask.
@@ -81,11 +83,12 @@ module.exports = async (req, res) => {
         '\nGoal: ' + String(b.goal || '').slice(0, 3000) +
         '\nWindow: ' + String(b.window_title || '') +
         '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
-        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 10000) +
+        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 14000) +
+        (Number.isFinite(Number(b.steps_left)) ? '\n\nSteps left: ' + Number(b.steps_left) + (Number(b.steps_left) <= 3 ? '. Almost out: finish now with done (say what is on screen) or ask.' : '') : '') +
         (visionOn() ? '' : '\n\nNote: screenshots are not available in this setup. Never answer look; work from the controls list, ctrl+f and scrolling.'),
     });
     const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 350 });
-    const id = Number.isInteger(a.id) ? a.id : null;
+    const id = num(a.id);
     send(res, 200, {
       kind: String(a.kind || 'fail'),
       id,

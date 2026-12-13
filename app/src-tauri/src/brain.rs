@@ -196,6 +196,7 @@ pub struct StepRequest<'a> {
     pub ui_tree: &'a str,
     pub history: &'a [String],
     pub screenshot_jpeg_b64: Option<String>,
+    pub steps_left: usize,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]

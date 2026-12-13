@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
 
-pub const MAX_STEPS: usize = 10;
+pub const MAX_STEPS: usize = 20;
 
 /// Runs every agent and returns when all have finished (or Stop was pressed).
 pub fn run(
@@ -338,7 +338,7 @@ fn agent_inner(
     show_cursor(win.x + win.w / 2, win.y + win.h / 2, "reading");
 
     let mut last_sig = String::new();
-    for _ in 0..MAX_STEPS {
+    for step_no in 0..MAX_STEPS {
         if shared.cancelled(run_id) {
             show_window(&win, "failed");
             return Err("stopped".into());
@@ -391,6 +391,7 @@ fn agent_inner(
                 ui_tree: &snap.text,
                 history: &history,
                 screenshot_jpeg_b64: shot,
+                steps_left: MAX_STEPS - step_no,
             },
         )?;
         if shared.cancelled(run_id) {
@@ -668,5 +669,9 @@ fn agent_inner(
         std::thread::sleep(Duration::from_millis(60));
     }
     show_window(&win, "failed");
-    Err("ran out of steps".into())
+    crate::live::note(&format!(
+        "agent ran out of steps; last steps: {}",
+        history.iter().rev().take(10).rev().cloned().collect::<Vec<_>>().join(" | ")
+    ));
+    Err(format!("it took more than {MAX_STEPS} steps without finishing"))
 }

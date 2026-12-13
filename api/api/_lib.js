@@ -6,8 +6,8 @@
 //   ANTHROPIC_API_KEY   when LLM_PROVIDER=anthropic
 //   LLM_API_KEY         when LLM_PROVIDER=openai-compatible (any OpenAI-style API)
 //   LLM_BASE_URL        optional override of the chat completions base URL, e.g. https://api.deepseek.com
-//   PLAN_MODEL          model that plans the job (default deepseek-chat / claude-sonnet-5-5)
-//   STEP_MODEL          model that does one action per step (default deepseek-chat / claude-haiku-5-5)
+//   PLAN_MODEL          model that plans the job (default deepseek-flash / claude-sonnet-5-5)
+//   STEP_MODEL          model that does one action per step (default deepseek-flash / claude-haiku-5-5)
 //   LLM_EXTRA_BODY     optional JSON merged into the request, e.g. {"thinking":{"type":"disabled"}} to switch off
 //                       a reasoning model's thinking (faster, and no empty answers)
 //   LLM_VISION          true to send screenshots (default: only for anthropic). Leave off for text-only models.
@@ -71,7 +71,8 @@ function provider() {
 
 function defaultModel(role) {
   if (provider() === 'anthropic') return role === 'plan' ? 'claude-sonnet-5-5' : 'claude-haiku-5-5';
-  return 'deepseek-chat';
+  // deepseek-chat was retired in July 2026; deepseek-flash is the current fast model.
+  return 'deepseek-flash';
 }
 
 function pickModel(role) {

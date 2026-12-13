@@ -379,7 +379,12 @@ fn open_target(cmd: &str) -> Option<&str> {
                 .trim_start_matches("The ")
                 .trim_end_matches(" app")
                 .trim();
-            if name.is_empty() || name.split_whitespace().count() > 4 {
+            let joined = format!(" {} ", name.to_lowercase());
+            if name.is_empty()
+                || name.split_whitespace().count() > 4
+                || joined.contains(" and ")
+                || joined.contains(" then ")
+            {
                 return None;
             }
             return Some(name);
@@ -408,7 +413,15 @@ pub fn split_commands(text: &str) -> Vec<String> {
             }
             let next = words.get(j).map(|n| norm(n)).unwrap_or_default();
             let next_first = next.split_whitespace().next().unwrap_or("").to_string();
-            if VERBS.contains(&next_first.as_str()) {
+            // "open Chrome and search X", "open a new tab and search X" stay one job, so one agent
+            // does it in that browser where you can watch, instead of a search opening elsewhere.
+            let in_browser = {
+                let c = format!(" {} ", norm(&cur.join(" ")));
+                [" chrome ", " edge ", " firefox ", " brave ", " browser ", " tab "]
+                    .iter()
+                    .any(|b| c.contains(b))
+            };
+            if VERBS.contains(&next_first.as_str()) && !in_browser {
                 out.push(cur.join(" "));
                 cur.clear();
                 i = j;
@@ -447,7 +460,7 @@ mod tests {
         );
         assert_eq!(
             split_commands("open chrome and then search for cats"),
-            vec!["open chrome", "search for cats"]
+            vec!["open chrome and then search for cats"]
         );
         assert_eq!(
             split_commands("Open Notepad. Type hello."),
@@ -460,5 +473,6 @@ mod tests {
         assert_eq!(open_target("open Notepad"), Some("Notepad"));
         assert_eq!(open_target("please launch the CapCut app."), Some("CapCut"));
         assert_eq!(open_target("type hello"), None);
+        assert_eq!(open_target("open chrome and search cats"), None);
     }
 }

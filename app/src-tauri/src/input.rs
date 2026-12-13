@@ -68,26 +68,6 @@ mod imp {
         }
     }
 
-    /// Says a short line out loud with the built-in Windows voice (does not block).
-    pub fn speak(text: &str) {
-        use std::os::windows::process::CommandExt;
-        let t: String = text
-            .chars()
-            .filter(|c| c.is_alphanumeric() || " .,!?:-".contains(*c))
-            .take(300)
-            .collect();
-        if t.trim().is_empty() {
-            return;
-        }
-        let script = format!(
-            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = 2; $s.Speak('{t}')"
-        );
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-            .creation_flags(0x0800_0000)
-            .spawn();
-    }
-
     pub fn dummy_key() {
         // 0xFF is an unassigned virtual key: harmless, but it stops Start from opening.
         send(&[
@@ -217,19 +197,12 @@ mod imp {
         if notches == 0 {
             return;
         }
-        let total = f64::from(notches) * 120.0;
-        let steps = (notches.abs() * 5).clamp(5, 60);
-        let mut sent = 0.0_f64;
-        for i in 1..=steps {
-            let t = f64::from(i) / f64::from(steps);
-            let eased = t * t * (3.0 - 2.0 * t);
-            let want = (total * eased).round();
-            let d = want - sent;
-            if d.abs() >= 1.0 {
-                send(&[mouse_input(flag, d as i32)]);
-                sent = want;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(9));
+        // Whole notches only: many apps ignore the small partial ones, so nothing scrolled.
+        // Browsers animate each notch themselves, so it still looks smooth.
+        let one = if notches > 0 { 120 } else { -120 };
+        for _ in 0..notches.abs() {
+            send(&[mouse_input(flag, one)]);
+            std::thread::sleep(std::time::Duration::from_millis(28));
         }
     }
 
@@ -242,6 +215,9 @@ mod imp {
         // Positive wheel data scrolls up, so "down" is negative.
         wheel_smooth(MOUSEEVENTF_WHEEL, -down);
         wheel_smooth(MOUSEEVENTF_HWHEEL, right);
+        // Windows delivers the wheel to whatever is under the mouse when it gets round to it, so
+        // moving the mouse back at once sent the scroll to the wrong place.
+        std::thread::sleep(std::time::Duration::from_millis(180));
         if let Some((bx, by)) = back {
             unsafe {
                 let _ = SetCursorPos(bx, by);
@@ -329,7 +305,6 @@ mod imp {
         None
     }
     pub fn dummy_key() {}
-    pub fn speak(_t: &str) {}
     pub fn type_text(_t: &str) {}
     pub fn press_keys(_c: &str) -> Result<(), String> {
         Err("Windows only".into())

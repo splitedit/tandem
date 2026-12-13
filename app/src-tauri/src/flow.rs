@@ -184,7 +184,8 @@ fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) {
         }
         return;
     }
-    if state == "done" && !msg.starts_with("Opened ") {
+    // Never talk while the microphone is open, or it would hear itself as a new command.
+    if state == "done" && !msg.starts_with("Opened ") && !listening(shared) {
         crate::speak::say(&shared.cfg, &msg);
     }
     if listening(shared) {
@@ -285,9 +286,10 @@ fn job_inner(
     }
     if !plan.say.is_empty() {
         shared.talk_push(format!("Tandem: {}", plan.say));
-        // Never talk while the microphone is open, or it would hear itself.
-        if !listening(shared) {
-            input::speak(&plan.say);
+        // Agents are about to start: say what is happening. (A reply with no agents is spoken once,
+        // when the job finishes.) Never talk while the microphone is open, or it would hear itself.
+        if !plan.agents.is_empty() && !listening(shared) {
+            crate::speak::say(&shared.cfg, &plan.say);
         }
     }
     let mut opened = false;

@@ -23,7 +23,7 @@ pub const MAX_DEPTH: usize = 16;
 /// Most elements looked at in one reading, however few are kept. Big web pages have thousands.
 pub const MAX_VISIT: usize = 900;
 /// Longest a reading may take, so a huge page never makes every step wait seconds.
-pub const BUDGET_MS: u128 = 450;
+pub const BUDGET_MS: u128 = 550;
 
 #[cfg(windows)]
 mod imp {
@@ -33,7 +33,8 @@ mod imp {
         UIValuePattern,
     };
     use std::time::Instant;
-    use uiautomation::types::{ControlType, Handle, UIProperty};
+    use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
+    use uiautomation::variants::Variant;
     use uiautomation::core::UICacheRequest;
     use uiautomation::{UIAutomation, UIElement, UITreeWalker};
     use windows::Win32::Foundation::HWND;
@@ -59,6 +60,9 @@ mod imp {
         visited: usize,
         /// The window's own rectangle (left, top, right, bottom).
         win: (i32, i32, i32, i32),
+        /// Leave web page documents out (they were already read first).
+        skip_docs: bool,
+        budget_ms: u128,
     }
 
     impl Uia {
@@ -94,25 +98,50 @@ mod imp {
                 .get_cached_bounding_rectangle()
                 .map(|r| (r.get_left(), r.get_top(), r.get_right(), r.get_bottom()))
                 .unwrap_or((i32::MIN, i32::MIN, i32::MAX, i32::MAX));
-            let mut rd = Reading {
-                started: Instant::now(),
-                visited: 0,
-                win,
-            };
-            self.walk(&root, 0, &mut snap, &mut rd);
+            // In a browser the tab strip and toolbar come first and used up the whole reading, so the
+            // agent never saw the page itself (and could not tell that scrolling worked). The web page
+            // is read first, then the browser's own bar with what is left.
+            let doc = self
+                .auto
+                .create_property_condition(
+                    UIProperty::ControlType,
+                    Variant::from(ControlType::Document as i32),
+                    None,
+                )
+                .ok()
+                .and_then(|c| root.find_first_build_cache(TreeScope::Descendants, &c, &self.cache).ok())
+                .filter(|d| {
+                    d.get_cached_bounding_rectangle()
+                        .map(|r| r.get_width() > 100 && r.get_height() > 100)
+                        .unwrap_or(false)
+                });
+            if let Some(d) = doc {
+                snap.text.push_str("Web page:\n");
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS };
+                self.walk(&d, 1, &mut snap, &mut rd, MAX_NODES - 50);
+                snap.text.push_str("Browser (tabs, address bar):\n");
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: true, budget_ms: 200 };
+                self.walk(&root, 0, &mut snap, &mut rd, MAX_NODES);
+            } else {
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS };
+                self.walk(&root, 0, &mut snap, &mut rd, MAX_NODES);
+            }
             Ok(snap)
         }
 
-        fn walk(&self, el: &UIElement, depth: usize, snap: &mut Snapshot, rd: &mut Reading) {
-            if snap.elems.len() >= MAX_NODES
+        fn walk(&self, el: &UIElement, depth: usize, snap: &mut Snapshot, rd: &mut Reading, cap: usize) {
+            if snap.elems.len() >= cap
                 || depth > MAX_DEPTH
                 || rd.visited >= MAX_VISIT
-                || rd.started.elapsed().as_millis() > BUDGET_MS
+                || rd.started.elapsed().as_millis() > rd.budget_ms
             {
                 return;
             }
             rd.visited += 1;
             let ctype = el.get_cached_control_type().ok();
+            if rd.skip_docs && matches!(ctype, Some(ControlType::Document)) {
+                return;
+            }
             let r = el.get_cached_bounding_rectangle().ok();
             let (x, y, w, h) = r
                 .map(|r| (r.get_left(), r.get_top(), r.get_width(), r.get_height()))
@@ -179,13 +208,13 @@ mod imp {
             }
             let mut child = self.walker.get_first_child_build_cache(el, &self.cache).ok();
             while let Some(c) = child {
-                if snap.elems.len() >= MAX_NODES
+                if snap.elems.len() >= cap
                     || rd.visited >= MAX_VISIT
-                    || rd.started.elapsed().as_millis() > BUDGET_MS
+                    || rd.started.elapsed().as_millis() > rd.budget_ms
                 {
                     break;
                 }
-                self.walk(&c, depth + 1, snap, rd);
+                self.walk(&c, depth + 1, snap, rd, cap);
                 child = self.walker.get_next_sibling_build_cache(&c, &self.cache).ok();
             }
         }
