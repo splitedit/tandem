@@ -201,7 +201,7 @@ pub struct StepRequest<'a> {
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Action {
-    /// invoke | click | double_click | right_click | scroll | type | key | focus | point | look | wait | done | ask | fail
+    /// invoke | click | double_click | right_click | scroll | type | key | focus | point | drag | look | wait | done | ask | fail
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -229,6 +229,13 @@ pub struct Action {
     /// How many wheel notches to scroll.
     #[serde(default)]
     pub amount: Option<i32>,
+    /// Where a drag ends: a control, or a point.
+    #[serde(default)]
+    pub to_id: Option<usize>,
+    #[serde(default)]
+    pub x2: Option<i32>,
+    #[serde(default)]
+    pub y2: Option<i32>,
     /// Follow-up actions that run straight after this one without looking again (key, type,
     /// scroll, wait), so a whole "go to the address bar, type it, press enter" is one step.
     #[serde(default)]

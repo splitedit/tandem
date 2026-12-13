@@ -6,8 +6,9 @@ const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash, visi
 const SYSTEM = `You are one agent inside Tandem, working inside a single Windows app for the person.
 You see the app's UI Automation controls as lines: [id] Role "Name" value="..." @x,y WxH.
 Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
-{"kind": "invoke|click|double_click|right_click|scroll|type|key|focus|point|look|wait|done|ask|fail",
+{"kind": "invoke|click|double_click|right_click|scroll|type|key|focus|point|drag|look|wait|done|ask|fail",
  "id": number or null, "x": number or null, "y": number or null,
+ "to_id": number or null, "x2": number or null, "y2": number or null,
  "text": string or null, "keys": string or null,
  "direction": "up|down|left|right" or null, "amount": number or null,
  "label": "3-5 words shown by your cursor, e.g. 'typing the title'",
@@ -35,6 +36,13 @@ Never put done, ask, fail, look or anything risky in "then".
   neither). direction up/down/left/right, amount = notches (default 3, at most 15).
 - type: put "text" into the field [id] (replaces what is there).
 - key: press "keys" like "ctrl+s", "enter", "ctrl+a"; give "id" to focus a control first.
+- drag: press at control [id] (or x,y), move to control [to_id] (or x2,y2), let go. Use it to DRAW in a
+  paint or design app (a shape, a line, a box), move a slider, or drag a file or clip. x,y are screen
+  pixels exactly like the @x,y in the controls list (unless a screenshot is shown this step). To draw in
+  Paint: click the tool once (Oval, Rectangle, Line, Pencil), then drag inside the canvas area (the big
+  Pane/Image control): for a circle drag from its top left to its bottom right, e.g. a 200 by 200 square
+  in the middle of the canvas. Then answer done. Picking a tool or colour usually does not change the
+  controls list: click it once and move on.
 - point: SHOW mode. Only when the goal starts with "SHOW ONLY". Fly the cursor to control [id] (or x,y)
   WITHOUT clicking, with one short friendly instruction in "text" (for example "Click the Share button
   at the top right.") and a 2 to 4 word "label". Point at the next thing the person should do, then
@@ -101,6 +109,9 @@ module.exports = async (req, res) => {
       y: num(a.y),
       direction: a.direction == null ? null : String(a.direction).toLowerCase(),
       amount: num(a.amount),
+      to_id: num(a.to_id),
+      x2: num(a.x2),
+      y2: num(a.y2),
       vision: visionOn(),
       then: (Array.isArray(a.then) ? a.then : [])
         .filter((t) => t && ['key', 'type', 'scroll', 'wait'].includes(String(t.kind)))

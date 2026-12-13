@@ -190,6 +190,37 @@ mod imp {
         }
     }
 
+    /// Presses the left button at one point, moves to another in small steps like a hand, and lets go.
+    /// This is how shapes and lines are drawn, sliders moved and things dragged.
+    pub fn drag(x1: i32, y1: i32, x2: i32, y2: i32) {
+        let back = cursor_pos();
+        unsafe {
+            let _ = SetCursorPos(x1, y1);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let dist = f64::from((x2 - x1).abs().max((y2 - y1).abs()));
+        let steps = ((dist / 12.0) as i32).clamp(8, 60);
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            let x = x1 + (f64::from(x2 - x1) * t).round() as i32;
+            let y = y1 + (f64::from(y2 - y1) * t).round() as i32;
+            unsafe {
+                let _ = SetCursorPos(x, y);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        if let Some((bx, by)) = back {
+            unsafe {
+                let _ = SetCursorPos(bx, by);
+            }
+        }
+    }
+
     /// Turns the mouse wheel over a screen point: `down` notches down (negative: up) and
     /// `right` notches right (negative: left).
     /// Turns the wheel like a hand would: small eased steps instead of jumping a whole notch at a time.
@@ -311,6 +342,7 @@ mod imp {
     }
     pub fn click_at(_x: i32, _y: i32) {}
     pub fn click(_x: i32, _y: i32, _right: bool, _double: bool) {}
+    pub fn drag(_x1: i32, _y1: i32, _x2: i32, _y2: i32) {}
     pub fn scroll_at(_x: i32, _y: i32, _down: i32, _right: i32) {}
     pub fn foreground() -> isize {
         0

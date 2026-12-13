@@ -366,7 +366,7 @@ fn agent_inner(
         if pending_effect {
             if let Some(last) = history.last_mut() {
                 last.push_str(if fp == last_fp {
-                    " (the screen did not change after this)"
+                    " (the controls list looked the same after this: fine for picking a tool, colour or option, so treat it as done and do NOT repeat it; for anything else try a different action)"
                 } else {
                     " (the screen changed after this, so it worked)"
                 });
@@ -379,7 +379,12 @@ fn agent_inner(
                 shot_scale = scale;
                 Some(b64)
             }
-            _ => None,
+            _ => {
+                // No picture this step: any x,y the AI gives are real screen pixels, read from the
+                // controls list, so they must not be stretched by an old screenshot's scale.
+                shot_scale = 1.0;
+                None
+            }
         };
         look_next = false;
         let action = brain::step(
@@ -558,6 +563,32 @@ fn agent_inner(
                     std::thread::sleep(Duration::from_millis(80));
                     input::press_keys(&keys).map(|_| format!("pressed {keys}"))
                 })
+            }
+            "drag" => {
+                if !shared.cfg.allow_mouse {
+                    Err("the mouse is turned off".to_string())
+                } else {
+                    let (x1, y1) = click_point(&action, &snap, shot_scale)?;
+                    let end = action
+                        .to_id
+                        .and_then(|i| snap.nodes.get(i))
+                        .map(|n| n.center())
+                        .or_else(|| match (action.x2, action.y2) {
+                            (Some(x), Some(y)) => Some(((f64::from(x) * shot_scale) as i32, (f64::from(y) * shot_scale) as i32)),
+                            _ => None,
+                        });
+                    match end {
+                        None => Err("drag needs where to end: to_id, or x2 and y2".to_string()),
+                        Some((x2, y2)) => {
+                            let _g = input::INPUT_LOCK.lock();
+                            ensure_front(&win).map(|_| {
+                                show_cursor(x2, y2, &label);
+                                input::drag(x1, y1, x2, y2);
+                                format!("dragged from {x1},{y1} to {x2},{y2}")
+                            })
+                        }
+                    }
+                }
             }
             "point" => {
                 // Show-me mode: fly the cursor to the control and frame it, without clicking. The
