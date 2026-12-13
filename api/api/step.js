@@ -13,6 +13,7 @@ Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
  "direction": "up|down|left|right" or null, "amount": number or null,
  "label": "3-5 words shown by your cursor, e.g. 'typing the title'",
  "risky": true/false, "question": string or null,
+ "note": string or null,
  "then": [] }
 
 "then" is optional: up to 3 follow-up actions that run straight after this one with no new look at the
@@ -24,7 +25,7 @@ Examples: to go to a website or search from a browser, answer key "ctrl+l" with 
 [{"kind":"type","text":"youtube.com/results?search_query=how+to+lose+a+guy"},{"kind":"key","keys":"enter"}].
 To open a new tab and search in a browser: key ctrl+t, then [{"kind":"type","text":"the search words"},{"kind":"key","keys":"enter"}]. A new tab puts the cursor in the address bar, so typing goes there. Open ONE new tab only: never click the + button or press ctrl+t again, even if the new tab looks empty.
 To fill a field: click it, then [{"kind":"type","text":"hello"},{"kind":"key","keys":"enter"}].
-To move down a page: scroll down 6, then [{"kind":"wait"},{"kind":"scroll","direction":"down","amount":6}].
+To move down a page: scroll down 6 as its own step (never chain scrolls), then read what appeared before deciding the next move.
 To draw a shape in Paint in ONE step: click the tool at its x,y, then [{"kind":"drag","x":..,"y":..,"x2":..,"y2":..}] inside the canvas.
 Never put done, ask, fail, look or anything risky in "then".
 After a click, the history tells you what it hit, like: click at 832,222 on Button "Oval" (selected). If it says selected or on, the click worked: do not click it again, do the next thing. Clicks on a screenshot are aimed at the middle of the small control nearest your point, so point at the control, not beside it.
@@ -62,11 +63,20 @@ After a click, the history tells you what it hit, like: click at 832,222 on Butt
   is now on screen, e.g. "Notepad now says hello."
 - On a web page, a link or button that is not in the controls list: look, then click its x,y.
   Use ctrl+f with the words you want, or scroll, to bring it into view. Scroll 5 to 8 notches at
-  a time. Don't scroll more than 3 times in a row without looking. If a scroll did not change the
+  a time, one scroll per step. If a scroll did not change the
   screen, click an empty spot on the page once, then press pagedown instead.
   On a page of results, a result is usually a Hyperlink with its title as the name: click it directly. To search the web or open a
   site, type the address or the search words straight into the address bar (ctrl+l) in one chained
   step; do not click through the page's own search box unless the controls show it is needed.
+- BROWSE LIKE A PERSON on web pages:
+  1. When a page opens, read its title and headings first and decide: is this the right page? If not, go back with alt+left. Never open another tab to try again.
+  2. Read each screen before moving on. One scroll per step (5 to 8 notches), never chained. The history then lists the new controls that appeared: read them and decide whether you found what you need.
+  3. If you know the exact words, press ctrl+f and type them first. Scroll second.
+  4. Stop scrolling the moment you see what you need, then click it. Do not scroll past it.
+  5. After a click, the history says whether the page changed (new title, new controls). If it changed, read the new page before doing anything else. If nothing changed, look at the screenshot before clicking again.
+  6. Read at most 5 screens of one page. After that, go back and try another result.
+  7. Stay in the same tab. Use alt+left to go back. Open a new tab only when the goal says so or for the very first search.
+  8. Keep a "note": one short sentence saying what you are looking for and what you have found or ruled out (for example "looking for the price; page 1 had none, tried result 2"). The history shows your earlier notes, so use them and do not visit the same page twice.
 - Chrome's "Who's using Chrome?" screen (profile cards): click the first profile card at once, or the one the goal names. Never wait or look on it, and never ask.
 - ask: you need the person (missing info, a choice only they can make): put it in "question".
 Be fast and literal. Do ONLY what the goal asks, nothing extra: no extra tabs (work in the current tab; open a new one only if the goal says so), formatting, saving,
@@ -101,7 +111,7 @@ module.exports = async (req, res) => {
         (Number.isFinite(Number(b.steps_left)) ? '\n\nSteps left: ' + Number(b.steps_left) + (Number(b.steps_left) <= 3 ? '. Almost out: finish now with done (say what is on screen) or ask.' : '') : '') +
         (visionOn() ? '' : '\n\nNote: screenshots are not available in this setup. Never answer look; work from the controls list, ctrl+f and scrolling.'),
     });
-    const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 350 });
+    const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 420 });
     const id = num(a.id);
     send(res, 200, {
       kind: String(a.kind || 'fail'),
@@ -119,8 +129,10 @@ module.exports = async (req, res) => {
       x2: num(a.x2),
       y2: num(a.y2),
       vision: visionOn(),
+      note: a.note == null ? null : noDash(String(a.note)).slice(0, 160),
+      // One scroll per step: the agent has to read each screen before it scrolls again.
       then: (Array.isArray(a.then) ? a.then : [])
-        .filter((t) => t && ['key', 'type', 'scroll', 'wait', 'click', 'double_click', 'right_click', 'drag'].includes(String(t.kind)))
+        .filter((t) => t && ['key', 'type', 'wait', 'click', 'double_click', 'right_click', 'drag'].includes(String(t.kind)))
         .slice(0, 3)
         .map((t) => ({
           kind: String(t.kind),

@@ -240,6 +240,9 @@ pub struct Action {
     /// scroll, wait), so a whole "go to the address bar, type it, press enter" is one step.
     #[serde(default)]
     pub then: Vec<Action>,
+    /// The agent's own short running note (what it is looking for, what it found or ruled out).
+    #[serde(default)]
+    pub note: Option<String>,
     /// Can the server's AI see screenshots?
     #[serde(default)]
     pub vision: Option<bool>,

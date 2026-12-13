@@ -489,6 +489,10 @@ fn agent_inner(
     let mut last_fp: u64 = 0;
     let mut last_text = String::new();
     let mut last_title = win.title.clone();
+    // Pages (window titles) seen so far, and how many screens of the current page were read, so the
+    // agent browses like a person: reads one screen at a time and does not revisit or scroll forever.
+    let mut visited: Vec<String> = vec![win.title.clone()];
+    let mut scrolls_here: u32 = 0;
     let mut pending_effect = false;
     let mut recent: Vec<String> = Vec::new();
     let mut look_next = false;
@@ -596,6 +600,21 @@ fn agent_inner(
                 }
                 if !evidence.is_empty() {
                     last.push_str(&format!(" [after the click: {evidence}]"));
+                }
+                // A new page: say where we have been, and warn when it is one already visited.
+                let title_now = input::info(win.hwnd).map(|w| w.title).unwrap_or_default();
+                if !title_now.is_empty() && title_now != last_title {
+                    let seen_before = visited.contains(&title_now);
+                    visited.push(title_now);
+                    if visited.len() > 12 {
+                        visited.remove(0);
+                    }
+                    let trail: Vec<String> = visited.iter().rev().take(5).rev().map(|t| short(t, 40)).collect();
+                    last.push_str(&format!(" [pages so far: {}]", trail.join(" > ")));
+                    if seen_before {
+                        last.push_str(" (you are back on a page you already visited: do not open it again, try something new)");
+                    }
+                    scrolls_here = 0;
                 }
             }
         }
@@ -953,6 +972,24 @@ fn agent_inner(
             Ok(s) => s,
             Err(e) => format!("FAILED: {e}"),
         });
+        // The agent's own running note stays in the history, so it remembers what it is looking for.
+        if let Some(n) = action.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            if let Some(l) = history.last_mut() {
+                l.push_str(&format!(" [your note: {}]", short(n, 160)));
+            }
+        }
+        // Reading one screen at a time: count the screens, and stop it scrolling for ever.
+        if action.kind == "scroll" && first_ok {
+            scrolls_here += 1;
+            if let Some(l) = history.last_mut() {
+                l.push_str(&format!(" [screen {} of this page]", scrolls_here + 1));
+                if scrolls_here >= 5 {
+                    l.push_str(" (you have read 5 screens of this page. Stop scrolling: use ctrl+f with the words you want, or go back with alt+left and try another result)");
+                }
+            }
+        } else if !matches!(action.kind.as_str(), "look" | "wait") {
+            scrolls_here = 0;
+        }
         // One short line per step in the log, so a stuck agent can be read afterwards.
         if let Some(last) = history.last() {
             crate::live::note(&format!("{name} step {}: {}", step_no + 1, last.chars().take(160).collect::<String>()));
