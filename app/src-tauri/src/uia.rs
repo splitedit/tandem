@@ -63,6 +63,9 @@ mod imp {
         /// Leave web page documents out (they were already read first).
         skip_docs: bool,
         budget_ms: u128,
+        /// Where the last control's line starts in the text, so a wrapper that only repeats the control
+        /// inside it (a list row holding a link of the same name) can be swapped for the control itself.
+        last_start: Option<usize>,
     }
 
     impl Uia {
@@ -169,13 +172,13 @@ mod imp {
                 });
             if let Some(d) = doc {
                 snap.text.push_str("Web page:\n");
-                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS };
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS, last_start: None };
                 self.walk(&d, 1, &mut snap, &mut rd, MAX_NODES - 50);
                 snap.text.push_str("Browser (tabs, address bar):\n");
-                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: true, budget_ms: 200 };
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: true, budget_ms: 200, last_start: None };
                 self.walk(&root, 0, &mut snap, &mut rd, MAX_NODES);
             } else {
-                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS };
+                let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS, last_start: None };
                 self.walk(&root, 0, &mut snap, &mut rd, MAX_NODES);
             }
             Ok(snap)
@@ -229,8 +232,38 @@ mod imp {
                             | "Hyperlink"
                             | "Slider"
                     );
-                if interesting && w > 0 && h > 0 {
+                // The same control listed twice: a row or group wrapping a link or button of the same name
+                // and size, or a label repeating its button's name. Listing both doubles the list and
+                // makes the AI unsure which to press. Keep the one that can be pressed.
+                let mut dropped_inner = false;
+                if interesting && w > 0 && h > 0 && !name.is_empty() {
+                    if let (Some(start), Some(prev)) = (rd.last_start, snap.nodes.last()) {
+                        let near = |a: i32, b: i32| (a - b).abs() <= 3;
+                        let same_box = near(prev.x, x) && near(prev.y, y) && near(prev.w, w) && near(prev.h, h);
+                        let inside = prev.x - 3 <= x
+                            && prev.y - 3 <= y
+                            && x + w <= prev.x + prev.w + 3
+                            && y + h <= prev.y + prev.h + 3;
+                        if prev.name == name {
+                            if same_box
+                                && matches!(prev.role.as_str(), "ListItem" | "Group" | "Custom" | "Pane")
+                                && matches!(
+                                    role.as_str(),
+                                    "Hyperlink" | "Button" | "MenuItem" | "TabItem" | "CheckBox" | "ComboBox" | "Edit"
+                                )
+                            {
+                                snap.text.truncate(start);
+                                snap.nodes.pop();
+                                snap.elems.pop();
+                            } else if inside && matches!(role.as_str(), "Text" | "Image") {
+                                dropped_inner = true;
+                            }
+                        }
+                    }
+                }
+                if interesting && w > 0 && h > 0 && !dropped_inner {
                     let id = snap.elems.len();
+                    rd.last_start = Some(snap.text.len());
                     let mut line = format!("{}[{id}] {role} \"{name}\"", "  ".repeat(depth.min(8)));
                     if matches!(ctype, Some(ControlType::Edit) | Some(ControlType::ComboBox)) {
                         if let Ok(v) = el

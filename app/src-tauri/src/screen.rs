@@ -12,12 +12,34 @@ pub fn capture_jpeg_b64() -> Result<String, String> {
     capture_at(crate::input::cursor_pos()).map(|(b64, _, _)| b64)
 }
 
+/// The picture is also boiled down to a coarse grid of brightness values (GRID_W x GRID_H), so two
+/// screenshots can be compared cheaply: how many parts of the screen look different?
+pub const GRID_W: u32 = 32;
+pub const GRID_H: u32 = 18;
+
+/// How many cells of the grid differ clearly between two screenshots. A mouse pointer or a small
+/// label moving changes one or two; a menu opening, a page loading or a drawing appearing changes
+/// many more.
+#[allow(dead_code)] // used by the agent loop on Windows
+pub fn cells_changed(a: &[u8], b: &[u8]) -> usize {
+    if a.len() != b.len() {
+        return (GRID_W * GRID_H) as usize;
+    }
+    a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 8).count()
+}
+
 /// A screenshot of the display that holds `point` (the main display when there is no point), plus
 /// how much it was shrunk and where that display's top left corner is on the whole desktop. A point
 /// (x, y) in the picture is the real screen point (origin.0 + x * scale, origin.1 + y * scale), so
 /// a click lands where the AI pointed, on any display.
 #[cfg(windows)]
 pub fn capture_at(point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32)), String> {
+    capture_grid(point).map(|(b64, scale, origin, _)| (b64, scale, origin))
+}
+
+/// The same, plus the coarse brightness grid used to tell whether the screen changed.
+#[cfg(windows)]
+pub fn capture_grid(point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32), Vec<u8>), String> {
     use image::{imageops::FilterType, DynamicImage};
     let m = match point.and_then(|(x, y)| xcap::Monitor::from_point(x, y).ok()) {
         Some(m) => m,
@@ -47,12 +69,16 @@ pub fn capture_at(point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32))
     } else {
         img
     };
+    let grid: Vec<u8> = image::imageops::resize(&img, GRID_W, GRID_H, FilterType::Triangle)
+        .pixels()
+        .map(|p| ((u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000) as u8)
+        .collect();
     let rgb = DynamicImage::ImageRgba8(img).to_rgb8();
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 60)
         .encode_image(&rgb)
         .map_err(|e| e.to_string())?;
-    Ok((base64::engine::general_purpose::STANDARD.encode(out), scale, origin))
+    Ok((base64::engine::general_purpose::STANDARD.encode(out), scale, origin, grid))
 }
 
 /// Writes a line to the log the first time only, so the log says what the screen looks like
@@ -80,5 +106,11 @@ pub fn main_display() -> Option<(u32, u32, f32)> {
 #[cfg(not(windows))]
 pub fn capture_at(_point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32)), String> {
     let _ = base64::engine::general_purpose::STANDARD.encode([]);
+    Err("Screen capture is Windows only for now".into())
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn capture_grid(_point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32), Vec<u8>), String> {
     Err("Screen capture is Windows only for now".into())
 }

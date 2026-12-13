@@ -10,6 +10,8 @@ use std::time::Duration;
 use tauri::AppHandle;
 
 pub const MAX_STEPS: usize = 20;
+/// How many of the screenshot's areas must look different before it counts as the screen having changed.
+const PIX_CHANGED: usize = 4;
 
 /// Runs every agent and returns when all have finished (or Stop was pressed).
 pub fn run(
@@ -494,6 +496,12 @@ fn agent_inner(
     let mut visited: Vec<String> = vec![win.title.clone()];
     let mut scrolls_here: u32 = 0;
     let mut pending_effect = false;
+    // Notices going round in circles and says so in the next step's history (see guard.rs), and the
+    // coarse picture of the last screenshot, so a click that changed only the picture (a canvas, a
+    // custom-drawn screen) is still seen to have done something.
+    let mut guard = crate::guard::Guard::new();
+    let mut last_grid: Option<Vec<u8>> = None;
+    let mut last_kind = String::new();
     let mut recent: Vec<String> = Vec::new();
     let mut look_next = false;
     let mut last_nodes = usize::MAX;
@@ -571,7 +579,7 @@ fn agent_inner(
         let (snap, shot_result) = std::thread::scope(|sc| {
             // The display the agent's window is on, so clicks are right on a second monitor too.
             let centre = (win.x + win.w / 2, win.y + win.h / 2);
-            let shot_job = want_shot.then(|| sc.spawn(move || crate::screen::capture_at(Some(centre))));
+            let shot_job = want_shot.then(|| sc.spawn(move || crate::screen::capture_grid(Some(centre))));
             let snap = uia.snapshot(win.hwnd);
             let shot = shot_job.and_then(|j| j.join().ok());
             (snap, shot)
@@ -584,20 +592,66 @@ fn agent_inner(
             snap.text.hash(&mut h);
             h.finish()
         };
+        let mut cur_grid: Option<Vec<u8>> = None;
+        let shot = match shot_result {
+            Some(Ok((b64, scale, origin, grid))) => {
+                shot_map = Shot { scale, ox: origin.0, oy: origin.1 };
+                cur_grid = Some(grid);
+                Some(b64)
+            }
+            _ => {
+                // No picture this step: any x,y the AI gives are real screen pixels, read from the
+                // controls list, so they must not be stretched by an old screenshot's scale.
+                shot_map = Shot::NONE;
+                None
+            }
+        };
+        // The screen as one number (its window title and controls), for spotting a return to a screen
+        // already seen.
+        let screen_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            fp.hash(&mut h);
+            input::info(win.hwnd).map(|w| w.title).unwrap_or_default().hash(&mut h);
+            h.finish()
+        };
+        // How much the picture changed since the last step, when both steps had a screenshot.
+        let pix: Option<usize> = match (&last_grid, &cur_grid) {
+            (Some(a), Some(b)) => Some(crate::screen::cells_changed(a, b)),
+            _ => None,
+        };
+        let mut guard_changed = true;
         if pending_effect {
             // What actually changed, so the agent knows whether the click did anything: the window
             // title, another window coming to the front, and which controls appeared or went away.
             let evidence = what_changed(&last_text, &snap.text, &last_title, win.hwnd);
             if let Some(last) = history.last_mut() {
                 let took = last.contains("(selected") || last.contains("(on");
-                let changed = fp != last_fp || !evidence.is_empty();
+                let controls_changed = fp != last_fp || !evidence.is_empty();
+                // A few cells move when the pointer or a label moves; more than that is a real change.
+                let picture_changed = pix.map_or(false, |n| n >= PIX_CHANGED);
+                let changed = controls_changed || picture_changed;
+                if let Some(n) = pix {
+                    crate::live::note(&format!("{name}: picture check: {n} of {} areas changed", crate::screen::GRID_W * crate::screen::GRID_H));
+                }
                 if took {
                     last.push_str(" (the control now reports it is selected or on, so it worked: move on to the next thing)");
-                } else if changed {
+                } else if controls_changed {
                     last.push_str(" (the screen changed after this, so it worked)");
+                } else if picture_changed {
+                    last.push_str(&format!(
+                        " (no controls changed, but the screenshot is clearly different in {} of {} areas, so the click did something on screen, probably in a canvas or custom-drawn area. Look at the screenshot to see what)",
+                        pix.unwrap_or(0),
+                        crate::screen::GRID_W * crate::screen::GRID_H
+                    ));
                 } else {
-                    last.push_str(" (nothing changed on screen after this: same window title, no other window, same controls. Either it picked an option that shows no change, or the click missed. Use a look action to check the screenshot before clicking anything else. Do NOT go and click other tabs or links hoping for a change)");
+                    last.push_str(" (nothing changed on screen after this: same window title, no other window, same controls");
+                    if pix.is_some() {
+                        last.push_str(", and the screenshot looks the same too");
+                    }
+                    last.push_str(". Either it picked an option that shows no change, or the click missed. Use a look action to check the screenshot before clicking anything else. Do NOT go and click other tabs or links hoping for a change)");
                 }
+                guard_changed = changed;
                 if !evidence.is_empty() {
                     last.push_str(&format!(" [after the click: {evidence}]"));
                 }
@@ -618,22 +672,23 @@ fn agent_inner(
                 }
             }
         }
+        if pending_effect {
+            guard.after(&last_kind, screen_key, guard_changed);
+        } else {
+            guard.seen(screen_key);
+        }
+        if let Some(w) = guard.take() {
+            crate::live::note(&format!("{name}: watch out: {w}"));
+            if let Some(l) = history.last_mut() {
+                l.push_str(&format!(" [watch out: {w}]"));
+            }
+        }
         last_fp = fp;
+        // Only two steps that both had a screenshot are compared.
+        last_grid = cur_grid;
         last_text = snap.text.clone();
         last_title = input::info(win.hwnd).map(|w| w.title).unwrap_or_else(|| last_title.clone());
         pending_effect = false;
-        let shot = match shot_result {
-            Some(Ok((b64, scale, origin))) => {
-                shot_map = Shot { scale, ox: origin.0, oy: origin.1 };
-                Some(b64)
-            }
-            _ => {
-                // No picture this step: any x,y the AI gives are real screen pixels, read from the
-                // controls list, so they must not be stretched by an old screenshot's scale.
-                shot_map = Shot::NONE;
-                None
-            }
-        };
         look_next = false;
         let action = brain::step(
             &shared.cfg,
@@ -694,6 +749,7 @@ fn agent_inner(
         // Only the fourth identical move in eight steps counts as going in circles. Doing the same
         // kind of thing a few times (typing, clicking next) is normal.
         let again = plain && recent.iter().filter(|c| **c == coarse).count() >= 3;
+        guard.chose(&coarse, plain);
         recent.push(coarse);
         if recent.len() > 8 {
             recent.remove(0);
@@ -1052,6 +1108,7 @@ fn agent_inner(
             }
         }
         pending_effect = first_ok && !matches!(action.kind.as_str(), "look" | "wait" | "ask");
+        last_kind = action.kind.clone();
         std::thread::sleep(Duration::from_millis(60));
     }
     show_window(&win, "failed");

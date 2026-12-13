@@ -11,6 +11,7 @@ mod apps;
 mod brain;
 mod config;
 mod flow;
+mod guard;
 mod hotkey;
 mod input;
 mod live;
