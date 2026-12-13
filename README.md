@@ -11,7 +11,17 @@ Private. The product name is still to be decided; "Tandem" is a placeholder ever
 
 1. **Hold the Windows key alone** (350 ms). A quick tap still opens Start, and Windows shortcuts
    (Win+E, Win+D…) still work. While listening, the pill shows live mic bars.
-2. **Let go.** The audio goes to `/api/transcribe` (Deepgram). Tandem reads what's on screen: the
+2. **Talk naturally.** Your voice streams live to Deepgram (`/api/voice-token` hands the app a
+   60-second key). Each command is acted on the moment it's complete, while you keep talking:
+   in "open Notepad and type hello", Notepad opens as soon as "open Notepad and" is heard, and
+   "type hello" follows the moment it's final. Commands from one sentence run in order. An installed
+   app is opened on the PC itself with no planning at all. If live streaming can't start, Tandem falls
+   back to sending each phrase when you pause (`/api/transcribe`).
+3. **Questions and "find me…" requests** go to web research (`/api/plan` → `_research.js`): it
+   searches, reads the top pages and answers only from what they say, then opens the best page
+   (for a download, the official download page). Set `TAVILY_API_KEY` or `BRAVE_API_KEY` for the
+   best results; without either it uses DuckDuckGo's plain results.
+   The audio goes to `/api/transcribe` (Deepgram) when streaming is off. Tandem reads what's on screen: the
    window you were in, all open window titles, that window's controls through Windows UI
    Automation (cheap text, exact positions) and one shrunk screenshot.
 3. **`/api/plan`** (Claude) either answers in the pill or splits the job into agents, one per window.
@@ -19,7 +29,9 @@ Private. The product name is still to be decided; "Tandem" is a placeholder ever
    model) returns one action → the cursor flies to the control → the action happens through UI
    Automation (press, set text, focus) without touching your mouse → repeat. Screenshots only when
    an agent asks to look.
-5. **Safety:** Esc or the pill's Stop ends every agent. Anything that sends, posts, pays, deletes,
+5. **Honest results:** an agent may only say done when the screen shows it, and the message you
+   see is what it actually achieved. If it starts repeating itself it stops and says so.
+6. **Safety:** Esc or the pill's Stop ends every agent. Anything that sends, posts, pays, deletes,
    installs or closes unsaved work waits for your Yes in the pill. Agents never type passwords.
    Agents can use the real mouse (click, double click, right click, scroll); set `allow_mouse` to `false` in the config to turn that off.
 

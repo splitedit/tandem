@@ -115,7 +115,9 @@
     if (!timer) timer = setInterval(tick, 14);
   });
   T.event.listen('pill', (e) => {
-    buddy.dataset.state = e.payload.state;
+    // The pill at the top already shows that it's listening, so the cursor stays plain then.
+    const st = e.payload.state;
+    buddy.dataset.state = st === 'listening' ? 'idle' : st;
   });
 
   const ripple = (el) => {

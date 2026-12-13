@@ -122,6 +122,27 @@ pub fn find(query: &str) -> Option<App> {
         .map(|(_, _, a)| a)
 }
 
+/// Only a whole, unambiguous app name: "notepad" finds Notepad, but "note" finds nothing, and
+/// neither does a name that is the start of a longer app's name. Used to open apps while the
+/// person is still talking, so it must never guess.
+pub fn find_exact(query: &str) -> Option<App> {
+    let q = norm(query);
+    if q.len() < 3 {
+        return None;
+    }
+    let all = apps();
+    let hit = all.iter().find(|a| norm(&a.name) == q)?.clone();
+    let longer = all.iter().any(|a| {
+        let n = norm(&a.name);
+        n.len() > q.len() && n.starts_with(&q)
+    });
+    if longer {
+        None
+    } else {
+        Some(hit)
+    }
+}
+
 pub fn launch(app: &App) -> Result<(), String> {
     std::process::Command::new("explorer.exe")
         .arg(format!("shell:AppsFolder\\{}", app.id))

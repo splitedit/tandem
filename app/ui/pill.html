@@ -9,7 +9,14 @@ html,body{margin:0;height:100%;background:transparent;font-family:"Segoe UI Vari
 .pill.in{animation:arrive .5s cubic-bezier(.2,1.35,.35,1) both}
 @keyframes arrive{from{opacity:0;transform:translateY(-14px) scale(.88)}}
 .pill.agents{--a:#fb923c;--b:#f43f5e;--c:#fbbf24}
-.pill.ask{--a:#fbbf24;--b:#fb923c;--c:#fde68a}
+.pill.ask{--a:#b45309;--b:#c2410c;--c:#92400e;background:linear-gradient(135deg,#fde047,#fbbf24 55%,#fb923c);border-color:rgba(255,255,255,.85);color:#1c1204;text-shadow:none;box-shadow:0 0 0 3px rgba(251,191,36,.35),0 10px 30px rgba(251,146,60,.45);animation:askpulse 1.6s ease-in-out infinite}
+@keyframes askpulse{50%{box-shadow:0 0 0 6px rgba(251,191,36,.18),0 10px 30px rgba(251,146,60,.55)}}
+.pill.ask .txt span{color:rgba(28,18,4,.82)}
+.pill.ask .orb{border-color:rgba(28,18,4,.35);background:radial-gradient(circle at 32% 26%,#fff,rgba(255,255,255,.4) 40%,transparent 62%),#f59e0b}
+.pill.ask .no{background:rgba(28,18,4,.1);border-color:rgba(28,18,4,.35);color:#1c1204}
+.pill.ask .no:hover{background:rgba(28,18,4,.2)}
+.pill.ask .yes{background:#1c1204;color:#fde68a;border-color:transparent}
+.pill.ask .yes:hover{background:#3a2608}
 .pill.done{--a:#34d399;--b:#2dd4bf;--c:#a7f3d0}
 .pill.error{--a:#fb7185;--b:#f43f5e;--c:#fda4af}
 .orb{position:relative;width:32px;height:32px;flex-shrink:0;border:1px solid rgba(255,255,255,.45);background:radial-gradient(circle at 32% 26%,rgba(255,255,255,.85),rgba(255,255,255,.12) 34%,transparent 56%),linear-gradient(135deg,color-mix(in srgb,var(--a) 55%,transparent),color-mix(in srgb,var(--b) 55%,transparent),color-mix(in srgb,var(--c) 45%,transparent));box-shadow:inset 0 -4px 8px rgba(255,255,255,.12),0 0 10px color-mix(in srgb,var(--b) 35%,transparent);animation:morph 2.4s ease-in-out infinite}

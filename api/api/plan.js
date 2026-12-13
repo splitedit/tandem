@@ -3,6 +3,7 @@
 // Decides whether the request needs agents at all, and if so splits it into one agent per app.
 'use strict';
 const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
+const { research } = require('./_research');
 
 const SYSTEM = `You are the planner inside Tandem, a voice assistant that lives on a Windows PC.
 The person held the Windows key and spoke a request. You get what they said, the window they
@@ -17,12 +18,24 @@ Decide:
 Fast path: if the request is only to open a website, app or file ("open GitHub", "go to YouTube",
 "launch Notepad"), put it in "open" (a full https URL, a program name such as notepad, or a file
 path) and return "agents": []. That is instant, so always prefer it over an agent for plain opening.
+Web path: if the person asks a factual question about the world (dates, prices, news, release dates,
+facts that may have changed), or asks to search, look up or find something online, or asks for a
+download link or a website for something, put a short web search query in "research" and return
+"agents": []. The server then searches the web, reads the pages and answers with real sources, which
+is far faster and more reliable than an agent scrolling a browser. Never answer such questions from
+memory, and never plan a browser agent just to search.
 Use the conversation so far to understand follow-ups such as "now do the same in the other one".
 Keep "say" very short (at most 8 words) when you act, and a short spoken-style answer to a question.
+When you plan agents or open something, "say" describes what is about to happen ("Opening Notepad",
+"Typing it now"). Never say it is done, found or finished: nothing has happened yet when you answer.
+The conversation may show that Tandem has just opened an app a moment ago (for example "Tandem: Opened
+Notepad."). It may still be starting, so it can be missing from the open windows. Use it anyway: set
+the agent's "window" to its name and "launch" to null, so it is not opened a second time.
 
 Answer with ONLY this JSON:
 {"say": "short line shown to the person, e.g. 'On it'",
  "open": "what to open right away, or null",
+ "research": "a web search query, or null",
  "agents": [{"name": "short role, e.g. Writer", "window": "a distinctive part of the window title to work in",
              "launch": "program, file or URL to open if that window is not open, else null",
              "goal": "a complete, standalone instruction for this agent, including any text it must type"}]}
@@ -49,6 +62,11 @@ module.exports = async (req, res) => {
         '\n\nControls of the window in front:\n' + String(b.ui_tree || '').slice(0, 20000),
     });
     const plan = await claudeJson({ model: pickModel('plan'), system: SYSTEM, content, maxTokens: 700 });
+    const q = typeof plan.research === 'string' && plan.research.trim() && plan.research.trim().toLowerCase() !== 'null' ? plan.research.trim() : null;
+    if (q) {
+      const r = await research(q, Array.isArray(b.previous) ? b.previous : []);
+      return send(res, 200, { say: r.say || 'I could not find that.', open: r.open, agents: [], researched: true, found: r.found });
+    }
     const agents = Array.isArray(plan.agents) ? plan.agents.slice(0, 4) : [];
     const open = typeof plan.open === 'string' && plan.open.trim() && plan.open.trim().toLowerCase() !== 'null' ? plan.open.trim() : null;
     const clean = agents.map((a) => (a && typeof a === 'object' ? { ...a, name: noDash(a.name), goal: noDash(a.goal) } : a));

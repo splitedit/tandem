@@ -14,6 +14,35 @@ pub struct Recorder {
     done: mpsc::Receiver<Result<Vec<u8>, String>>,
     buf: Arc<Mutex<Vec<f32>>>,
     rate: Arc<AtomicU32>,
+    live: Arc<Mutex<Vec<f32>>>,
+}
+
+/// A second copy of the microphone audio for live speech recognition, drained as it arrives.
+/// It keeps working after the recorder stops, so the last words are never lost.
+#[derive(Clone)]
+pub struct LiveTap {
+    buf: Arc<Mutex<Vec<f32>>>,
+    rate: Arc<AtomicU32>,
+}
+
+impl LiveTap {
+    /// Everything heard since the last call, as 16 kHz mono 16-bit little-endian PCM.
+    pub fn take_pcm16(&self) -> Vec<u8> {
+        let samples = match self.buf.lock() {
+            Ok(mut b) => std::mem::take(&mut *b),
+            Err(_) => return Vec::new(),
+        };
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        let out = resample(&samples, self.rate.load(Ordering::SeqCst), RATE);
+        let mut bytes = Vec::with_capacity(out.len() * 2);
+        for s in out {
+            let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes
+    }
 }
 
 impl Recorder {
@@ -24,9 +53,10 @@ impl Recorder {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let buf: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
         let rate = Arc::new(AtomicU32::new(RATE));
-        let (tbuf, trate) = (buf.clone(), rate.clone());
+        let live: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let (tbuf, trate, tlive) = (buf.clone(), rate.clone(), live.clone());
         std::thread::spawn(move || {
-            let r = record(stop_rx, ready_tx, on_level, tbuf, trate);
+            let r = record(stop_rx, ready_tx, on_level, tbuf, trate, tlive);
             let _ = done_tx.send(r);
         });
         match ready_rx.recv_timeout(std::time::Duration::from_secs(3)) {
@@ -35,9 +65,17 @@ impl Recorder {
                 done: done_rx,
                 buf,
                 rate,
+                live,
             }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err("the microphone did not start".into()),
+        }
+    }
+
+    pub fn live_tap(&self) -> LiveTap {
+        LiveTap {
+            buf: self.live.clone(),
+            rate: self.rate.clone(),
         }
     }
 
@@ -68,6 +106,7 @@ fn record(
     on_level: impl Fn(f32) + Send + Sync + 'static,
     buf: Arc<Mutex<Vec<f32>>>,
     rate: Arc<AtomicU32>,
+    live: Arc<Mutex<Vec<f32>>>,
 ) -> Result<Vec<u8>, String> {
     let fail = |ready: &mpsc::Sender<Result<(), String>>, e: String| {
         let _ = ready.send(Err(e.clone()));
@@ -113,6 +152,12 @@ fn record(
             if let Ok(mut b) = buf.lock() {
                 if b.len() < cap {
                     b.extend_from_slice(&mono);
+                }
+            }
+            if let Ok(mut l) = live.lock() {
+                // Drained every few milliseconds while streaming; capped in case nobody reads it.
+                if l.len() < cap {
+                    l.extend_from_slice(&mono);
                 }
             }
             if let Ok(mut l) = level.lock() {

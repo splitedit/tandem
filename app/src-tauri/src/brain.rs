@@ -85,6 +85,28 @@ pub fn transcribe(cfg: &Config, wav: Vec<u8>) -> Result<String, String> {
     Ok(h.text.trim().to_string())
 }
 
+#[derive(Deserialize)]
+struct VoiceToken {
+    #[serde(default)]
+    token: String,
+}
+
+/// A short-lived key for streaming the microphone straight to the speech service.
+pub fn voice_token(cfg: &Config) -> Result<String, String> {
+    let r = client()?
+        .post(url(cfg, "/api/voice-token")?)
+        .header("x-tandem-key", &cfg.api_key)
+        .timeout(Duration::from_secs(5))
+        .body("{}")
+        .send()
+        .map_err(|e| e.to_string())?;
+    let t: VoiceToken = check(r)?.json().map_err(|e| e.to_string())?;
+    if t.token.is_empty() {
+        return Err("no voice token".into());
+    }
+    Ok(t.token)
+}
+
 #[derive(Serialize)]
 pub struct PlanRequest {
     pub transcript: String,

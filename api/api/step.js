@@ -24,7 +24,15 @@ Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
 - type: put "text" into the field [id] (replaces what is there).
 - key: press "keys" like "ctrl+s", "enter", "ctrl+a"; give "id" to focus a control first.
 - focus: focus [id]. look: ask for a screenshot next step when the controls are not enough.
-- wait: something is loading. done: the goal is complete. fail: impossible, put why in "text".
+- wait: something is loading. fail: impossible, put why in "text".
+- done: the goal is complete. Only answer done when the controls you see now (or the screenshot)
+  show the result: the text you typed is in the field's value, the page you were asked to open is
+  the one showing, the file shows as saved. If you can't see proof yet, look or wait first. Never
+  answer done for something you only intended to do. Put one short sentence in "text" saying what
+  is now on screen, e.g. "Notepad now says hello."
+- On a web page, a link or button that is not in the controls list: look, then click its x,y.
+  Use ctrl+f with the words you want, or scroll, to bring it into view. Don't scroll more than 3
+  times in a row without looking.
 - ask: you need the person (missing info, a choice only they can make): put it in "question".
 Be fast and literal. Do ONLY what the goal asks, nothing extra: no extra tabs, formatting, saving,
 selecting, testing or tidying. As soon as the goal is visibly done (for example the text you were

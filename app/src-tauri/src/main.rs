@@ -13,6 +13,7 @@ mod config;
 mod flow;
 mod hotkey;
 mod input;
+mod live;
 mod screen;
 mod state;
 mod ui;

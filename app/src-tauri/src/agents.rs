@@ -17,7 +17,7 @@ pub fn run(
     shared: &Arc<Shared>,
     run_id: u64,
     specs: Vec<AgentSpec>,
-) -> (usize, usize) {
+) -> (usize, usize, Vec<String>) {
     let mut handles = Vec::new();
     let specs: Vec<AgentSpec> = specs.into_iter().take(COLORS.len()).collect();
     // Every agent in every running job gets its own number, so cursors never collide.
@@ -39,16 +39,25 @@ pub fn run(
             if let Err(e) = &r {
                 eprintln!("Tandem agent {name}: {e}");
             }
-            r.is_ok()
+            r
         }));
     }
     let total = handles.len();
-    let ok = handles
-        .into_iter()
-        .filter_map(|h| h.join().ok())
-        .filter(|ok| *ok)
-        .count();
-    (ok, total)
+    let mut ok = 0;
+    let mut notes = Vec::new();
+    for h in handles {
+        match h.join() {
+            Ok(Ok(summary)) => {
+                ok += 1;
+                if !summary.trim().is_empty() {
+                    notes.push(summary);
+                }
+            }
+            Ok(Err(e)) if e != "stopped" => notes.push(format!("Couldn't finish: {e}")),
+            _ => {}
+        }
+    }
+    (ok, total, notes)
 }
 
 fn find_or_launch(
@@ -60,6 +69,17 @@ fn find_or_launch(
         return Ok(w);
     }
     let Some(launch) = spec.launch.as_deref().filter(|l| !l.trim().is_empty()) else {
+        // It may have been opened a moment ago ("open Notepad and type hello") and still be
+        // starting, so give it a few seconds to appear.
+        for _ in 0..80 {
+            if shared.cancelled(run_id) {
+                return Err("stopped".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            if let Some(w) = input::find_window(&spec.window) {
+                return Ok(w);
+            }
+        }
         return Err(format!("couldn't find a window called \"{}\"", spec.window));
     };
     open(launch)?;
@@ -184,7 +204,7 @@ fn agent(
     name: &str,
     color: &str,
     spec: &AgentSpec,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let uia = crate::uia::Uia::new()?;
     let mut win = find_or_launch(spec, run_id, shared)?;
     let mut history: Vec<String> = Vec::new();
@@ -288,9 +308,13 @@ fn agent(
             && !goal_lc.contains("undo")
             && !goal_lc.contains("redo");
         if repeated || self_undo {
-            show_window(&win, "done");
-            show_cursor(win.x + win.w - 60, win.y + 50, "done");
-            return Ok(());
+            // It was going in circles. Say so honestly instead of claiming success.
+            show_window(&win, "failed");
+            return Err(if repeated {
+                "it started repeating the same step, so I stopped it".into()
+            } else {
+                "it tried to undo its own work, so I stopped it".into()
+            });
         }
         let target = action.id.and_then(|i| snap.nodes.get(i).cloned());
         if let Some(n) = &target {
@@ -412,7 +436,7 @@ fn agent(
             "done" => {
                 show_window(&win, "done");
                 show_cursor(win.x + win.w - 60, win.y + 50, "done");
-                return Ok(());
+                return Ok(action.text.clone().unwrap_or_default());
             }
             "ask" => {
                 let q = action

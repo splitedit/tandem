@@ -1,0 +1,419 @@
+// Live listening: your voice streams to the speech service while you hold the key, and every
+// command is acted on the moment it is complete, while you keep talking.
+//
+// "Open Notepad and type hello": Notepad opens as soon as "open Notepad and" has been heard,
+// before you have finished the sentence. "Type hello" is handed over the moment it is final.
+// Commands from one sentence run in the order you said them, so the second one can use what the
+// first one opened.
+use crate::state::Shared;
+use crate::{apps, brain, flow, ui, voice};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+
+/// The listening session that is streaming live right now (0 = none).
+static LIVE: AtomicU64 = AtomicU64::new(0);
+
+/// The newest session whose final words someone has taken charge of.
+static CLAIMED: AtomicU64 = AtomicU64::new(0);
+
+/// Whoever claims a listening session first handles what was said in it: the live stream (once it
+/// is connected) or the key release (when the stream never got going). Never both.
+pub fn claim(session: u64) -> bool {
+    CLAIMED.fetch_max(session, Ordering::SeqCst) < session
+}
+
+const URL: &str = "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&endpointing=250&utterance_end_ms=1000&smart_format=true&punctuate=true&vad_events=false";
+
+/// Words that start a new command after "and" / "then".
+const VERBS: [&str; 40] = [
+    "open", "launch", "start", "run", "close", "type", "write", "search", "find", "look", "google",
+    "go", "play", "pause", "click", "scroll", "show", "tell", "send", "make", "create", "download",
+    "copy", "paste", "save", "delete", "read", "summarize", "summarise", "turn", "set", "put",
+    "add", "move", "switch", "export", "check", "what", "who", "when",
+];
+
+/// Tries to stream. Returns false straight away if it can't (no token, no connection), so the
+/// caller falls back to sending each phrase when you pause.
+pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::LiveTap) -> bool {
+    let token = match brain::voice_token(&shared.cfg) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Tandem live voice unavailable: {e}");
+            return false;
+        }
+    };
+    let ws = match connect(&token) {
+        Ok(ws) => ws,
+        Err(e) => {
+            eprintln!("Tandem live voice: {e}");
+            return false;
+        }
+    };
+    if !claim(session) {
+        // You let go before the stream was ready: the recording is sent the usual way.
+        return false;
+    }
+    LIVE.store(session, Ordering::SeqCst);
+    let (tx, rx) = mpsc::channel::<String>();
+    {
+        // Runs the commands of this session in the order they were said.
+        let app = app.clone();
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            while let Ok(cmd) = rx.recv() {
+                flow::job_text(&app, &shared, cmd);
+            }
+        });
+    }
+    let run0 = shared.run_id();
+    let app = app.clone();
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        let mut s = Session {
+            app,
+            shared,
+            session,
+            run0,
+            pending: String::new(),
+            interim: String::new(),
+            opened: Vec::new(),
+            sent: 0,
+            tx,
+        };
+        s.pump(ws, tap);
+        if LIVE.load(Ordering::SeqCst) == session {
+            LIVE.store(0, Ordering::SeqCst);
+        }
+    });
+    true
+}
+
+fn connect(token: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    let mut req = URL.into_client_request().map_err(|e| e.to_string())?;
+    let auth = format!("Bearer {token}")
+        .parse()
+        .map_err(|_| "bad voice token".to_string())?;
+    req.headers_mut().insert("Authorization", auth);
+    let (mut ws, _) = tungstenite::connect(req).map_err(|e| e.to_string())?;
+    // Short read timeouts let one thread both send audio and read words.
+    let t = Some(Duration::from_millis(15));
+    match ws.get_mut() {
+        MaybeTlsStream::Plain(s) => {
+            let _ = s.set_read_timeout(t);
+        }
+        MaybeTlsStream::NativeTls(s) => {
+            let _ = s.get_ref().set_read_timeout(t);
+        }
+        _ => {}
+    }
+    Ok(ws)
+}
+
+struct Session {
+    app: AppHandle,
+    shared: Arc<Shared>,
+    session: u64,
+    /// Stop/Esc changes the run id: everything heard after that is dropped.
+    run0: u64,
+    /// Final words not yet handed over as a command.
+    pending: String,
+    /// The words being heard right now (may still change).
+    interim: String,
+    /// Commands already acted on early ("open notepad"), so the final words don't repeat them.
+    opened: Vec<String>,
+    /// How many commands were handed over or acted on.
+    sent: usize,
+    tx: mpsc::Sender<String>,
+}
+
+impl Session {
+    fn pump(&mut self, mut ws: WebSocket<MaybeTlsStream<TcpStream>>, tap: voice::LiveTap) {
+        let mut closing: Option<Instant> = None;
+        loop {
+            let released = self.shared.listen.load(Ordering::SeqCst) != self.session;
+            let pcm = tap.take_pcm16();
+            if !pcm.is_empty() && ws.send(Message::Binary(pcm.into())).is_err() {
+                break;
+            }
+            if released && closing.is_none() {
+                // Key let go: send the last of the audio, then ask for the final words.
+                std::thread::sleep(Duration::from_millis(60));
+                let rest = tap.take_pcm16();
+                if !rest.is_empty() {
+                    let _ = ws.send(Message::Binary(rest.into()));
+                }
+                let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
+                closing = Some(Instant::now());
+            }
+            match ws.read() {
+                Ok(Message::Text(t)) => self.on_message(t.as_str()),
+                Ok(Message::Close(_)) => break,
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            }
+            if closing.is_some_and(|t| t.elapsed() > Duration::from_millis(2500)) {
+                break;
+            }
+            if self.shared.cancelled(self.run0) {
+                // Esc: drop everything that was heard.
+                self.pending.clear();
+                break;
+            }
+        }
+        // Whatever is left when you stop talking is the last command.
+        let mut rest = std::mem::take(&mut self.pending);
+        if !self.interim.trim().is_empty() {
+            rest.push(' ');
+            rest.push_str(self.interim.trim());
+        }
+        for c in split_commands(&rest) {
+            self.dispatch(c);
+        }
+        let _ = ws.close(None);
+        if self.sent == 0 {
+            flow::settle(&self.app, &self.shared);
+        }
+    }
+
+    fn on_message(&mut self, raw: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return;
+        };
+        match v.get("type").and_then(|t| t.as_str()) {
+            Some("Results") => {}
+            Some("UtteranceEnd") => {
+                self.flush_all();
+                return;
+            }
+            _ => return,
+        }
+        let text = v
+            .pointer("/channel/alternatives/0/transcript")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let is_final = v.get("is_final").and_then(|b| b.as_bool()).unwrap_or(false);
+        let speech_final = v
+            .get("speech_final")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false);
+        if is_final {
+            if !text.is_empty() {
+                if !self.pending.is_empty() {
+                    self.pending.push(' ');
+                }
+                self.pending.push_str(&text);
+            }
+            self.interim.clear();
+        } else {
+            self.interim = text;
+        }
+
+        // Show the words as you say them.
+        let heard = format!("{} {}", self.pending, self.interim).trim().to_string();
+        if !heard.is_empty() && flow::listening(&self.shared) {
+            let tail: String = {
+                let c: Vec<char> = heard.chars().collect();
+                c[c.len().saturating_sub(70)..].iter().collect()
+            };
+            ui::pill(&self.app, "listening", format!("“{tail}”"), 0);
+        }
+
+        // Open an app the moment its name is complete, even mid-sentence.
+        self.open_early(&heard);
+
+        // Hand over every command that is complete: all but the last, or all of them once you pause.
+        let cmds = split_commands(&self.pending);
+        let ready = if speech_final { cmds.len() } else { cmds.len().saturating_sub(1) };
+        if ready > 0 {
+            let rest: Vec<String> = cmds[ready..].to_vec();
+            for c in cmds.into_iter().take(ready) {
+                self.dispatch(c);
+            }
+            self.pending = rest.join(" and ");
+        }
+    }
+
+    fn flush_all(&mut self) {
+        let cmds = split_commands(&std::mem::take(&mut self.pending));
+        for c in cmds {
+            self.dispatch(c);
+        }
+    }
+
+    /// "open notepad" heard and Notepad is an installed app with exactly that name: open it now.
+    fn open_early(&mut self, heard: &str) {
+        for c in split_commands(heard) {
+            let key = norm(&c);
+            if self.opened.contains(&key) {
+                continue;
+            }
+            let Some(name) = open_target(&c) else { continue };
+            // The words may still be growing ("open note" -> "open notepad"), so only an exact,
+            // unambiguous installed app name counts.
+            let Some(found) = apps::find_exact(name) else { continue };
+            if apps::launch(&found).is_ok() {
+                self.opened.push(key);
+                self.sent += 1;
+                self.shared.talk_push(format!("Person: {c}"));
+                self.shared.talk_push(format!("Tandem: Opened {}.", found.name));
+                ui::say(&self.app, "agents", &format!("Opening {}", found.name));
+            }
+        }
+    }
+
+    fn dispatch(&mut self, cmd: String) {
+        let c = cmd.trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
+        if c.split_whitespace().count() == 0 || is_filler(&c) {
+            return;
+        }
+        let key = norm(&c);
+        if let Some(i) = self.opened.iter().position(|k| *k == key) {
+            // Already opened while you were talking.
+            self.opened.remove(i);
+            return;
+        }
+        self.sent += 1;
+        // "Open CapCut" for an installed app needs no planning at all.
+        if let Some(found) = open_target(&c).and_then(apps::find) {
+            if apps::launch(&found).is_ok() {
+                self.shared.talk_push(format!("Person: {c}"));
+                self.shared.talk_push(format!("Tandem: Opened {}.", found.name));
+                ui::say(&self.app, "agents", &format!("Opening {}", found.name));
+                return;
+            }
+        }
+        let _ = self.tx.send(c);
+    }
+}
+
+fn norm(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_filler(c: &str) -> bool {
+    matches!(
+        norm(c).as_str(),
+        "um" | "uh" | "and" | "then" | "okay" | "ok" | "so" | "yeah" | "hmm" | "and then" | "please"
+    )
+}
+
+/// "open notepad", "please launch capcut" -> the app name. None for anything else.
+fn open_target(cmd: &str) -> Option<&str> {
+    let lower = cmd.to_lowercase();
+    let mut start = 0usize;
+    for lead in ["hey tandem ", "tandem ", "please ", "can you ", "could you ", "now "] {
+        if lower[start..].starts_with(lead) {
+            start += lead.len();
+        }
+    }
+    for verb in ["open up ", "open ", "launch ", "start "] {
+        if lower[start..].starts_with(verb) {
+            let name = cmd.get(start + verb.len()..)?.trim();
+            let name = name
+                .trim_end_matches(['.', ',', '!', '?'])
+                .trim_start_matches("the ")
+                .trim_start_matches("The ")
+                .trim_end_matches(" app")
+                .trim();
+            if name.is_empty() || name.split_whitespace().count() > 4 {
+                return None;
+            }
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// Splits what was said into separate commands: "open notepad and type hello" -> two.
+/// Only splits on "and"/"then" when a command word follows, so "type salt and pepper" stays one.
+pub fn split_commands(text: &str) -> Vec<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        let wl = norm(w);
+        let ends_sentence = w.ends_with('.') || w.ends_with('?') || w.ends_with('!');
+        let is_joiner = wl == "and" || wl == "then";
+        if is_joiner && !cur.is_empty() {
+            // Skip "and then", "then", "and also".
+            let mut j = i + 1;
+            while j < words.len() && matches!(norm(words[j]).as_str(), "then" | "also" | "and") {
+                j += 1;
+            }
+            let next = words.get(j).map(|n| norm(n)).unwrap_or_default();
+            let next_first = next.split_whitespace().next().unwrap_or("").to_string();
+            if VERBS.contains(&next_first.as_str()) {
+                out.push(cur.join(" "));
+                cur.clear();
+                i = j;
+                continue;
+            }
+        }
+        cur.push(w);
+        if ends_sentence {
+            out.push(cur.join(" "));
+            cur.clear();
+        }
+        i += 1;
+    }
+    if !cur.is_empty() {
+        out.push(cur.join(" "));
+    }
+    out.into_iter()
+        .map(|s| s.trim().trim_end_matches(',').trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_on_command_words_only() {
+        assert_eq!(
+            split_commands("Open Notepad and type hello"),
+            vec!["Open Notepad", "type hello"]
+        );
+        assert_eq!(
+            split_commands("type salt and pepper"),
+            vec!["type salt and pepper"]
+        );
+        assert_eq!(
+            split_commands("open chrome and then search for cats"),
+            vec!["open chrome", "search for cats"]
+        );
+        assert_eq!(
+            split_commands("Open Notepad. Type hello."),
+            vec!["Open Notepad.", "Type hello."]
+        );
+    }
+
+    #[test]
+    fn finds_open_targets() {
+        assert_eq!(open_target("open Notepad"), Some("Notepad"));
+        assert_eq!(open_target("please launch the CapCut app."), Some("CapCut"));
+        assert_eq!(open_target("type hello"), None);
+    }
+}

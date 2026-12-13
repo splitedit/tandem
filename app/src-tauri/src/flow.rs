@@ -5,7 +5,7 @@
 // while earlier requests are still running (they run side by side).
 use crate::hotkey::Key;
 use crate::state::Shared;
-use crate::{agents, brain, input, screen, ui, voice};
+use crate::{agents, brain, input, live, screen, ui, voice};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,13 +20,16 @@ pub fn on_key(app: &AppHandle, shared: &Arc<Shared>, k: Key) {
         Key::Release => {
             let rec = shared.recorder.lock().ok().and_then(|mut r| r.take());
             if let Some(rec) = rec {
-                // Ends the pause watcher.
-                shared.listen.fetch_add(1, Ordering::SeqCst);
+                // Ends the pause watcher and tells the live stream to wrap up.
+                let session = shared.listen.fetch_add(1, Ordering::SeqCst);
                 let spoke = shared.vad.spoke();
                 shared.vad.clear_spoke();
+                // The live stream already has every word; it hands over the last command itself.
+                let handled_live = !live::claim(session);
                 let app = app.clone();
                 let shared = shared.clone();
                 std::thread::spawn(move || match rec.stop() {
+                    _ if handled_live => {}
                     Ok(w) if spoke && voice::seconds(&w) >= 0.3 => job(&app, &shared, w),
                     _ => settle(&app, &shared),
                 });
@@ -49,7 +52,7 @@ pub fn on_key(app: &AppHandle, shared: &Arc<Shared>, k: Key) {
 }
 
 /// The key is held and the microphone is open.
-fn listening(shared: &Shared) -> bool {
+pub fn listening(shared: &Shared) -> bool {
     shared
         .recorder
         .lock()
@@ -58,7 +61,7 @@ fn listening(shared: &Shared) -> bool {
 }
 
 /// Pill after listening ends: hidden when nothing is running, otherwise "working".
-fn settle(app: &AppHandle, shared: &Shared) {
+pub fn settle(app: &AppHandle, shared: &Shared) {
     let n = shared.jobs.load(Ordering::SeqCst);
     if n == 0 {
         ui::pill(app, "idle", "", 0);
@@ -95,9 +98,21 @@ fn start_listening(app: &AppHandle, shared: &Arc<Shared>) {
                 *slot = Some(r);
             }
             ui::pill(app, "listening", "Listening…", 0);
+            let tap = shared
+                .recorder
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|r| r.live_tap()));
             let app = app.clone();
             let shared = shared.clone();
-            std::thread::spawn(move || pause_watcher(app, shared, session));
+            std::thread::spawn(move || {
+                // Stream your words live and act on each command as soon as it's said. If the
+                // stream can't start, fall back to sending each phrase when you pause.
+                let streaming = tap.is_some_and(|t| live::start(&app, &shared, session, t));
+                if !streaming {
+                    pause_watcher(app, shared, session);
+                }
+            });
         }
         Err(e) => ui::pill(app, "error", format!("Microphone: {e}"), 0),
     }
@@ -131,11 +146,25 @@ fn pause_watcher(app: AppHandle, shared: Arc<Shared>, session: u64) {
     }
 }
 
+enum Said {
+    Audio(Vec<u8>),
+    Words(String),
+}
+
 fn job(app: &AppHandle, shared: &Arc<Shared>, wav: Vec<u8>) {
+    run_job(app, shared, Said::Audio(wav));
+}
+
+/// A command that was already heard live, as words.
+pub fn job_text(app: &AppHandle, shared: &Arc<Shared>, text: String) {
+    run_job(app, shared, Said::Words(text));
+}
+
+fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) {
     let run_id = shared.run_id();
     shared.busy.store(true, Ordering::SeqCst);
     shared.jobs.fetch_add(1, Ordering::SeqCst);
-    let r = job_inner(app, shared, wav, run_id);
+    let r = job_inner(app, shared, said, run_id);
     if shared.cancelled(run_id) {
         // Stop already reset the screen and the counters.
         return;
@@ -185,13 +214,18 @@ fn needs_screen(text: &str) -> bool {
 fn job_inner(
     app: &AppHandle,
     shared: &Arc<Shared>,
-    wav: Vec<u8>,
+    said: Said,
     run_id: u64,
 ) -> Result<Option<String>, String> {
-    if voice::seconds(&wav) < 0.3 {
-        return Ok(None);
-    }
-    let text = brain::transcribe(&shared.cfg, wav)?;
+    let text = match said {
+        Said::Words(t) => t,
+        Said::Audio(wav) => {
+            if voice::seconds(&wav) < 0.3 {
+                return Ok(None);
+            }
+            brain::transcribe(&shared.cfg, wav)?
+        }
+    };
     if text.is_empty() || shared.cancelled(run_id) {
         return Ok(None);
     }
@@ -269,17 +303,23 @@ fn job_inner(
     } else {
         ui::pill(app, "agents", plan.say.clone(), n);
     }
-    let (ok, total) = agents::run(app, shared, run_id, plan.agents);
+    let (ok, total, notes) = agents::run(app, shared, run_id, plan.agents);
     if shared.cancelled(run_id) {
         return Ok(None);
     }
-    Ok(Some(if total == 1 && ok == 1 {
-        "Done.".to_string()
+    // Report what actually happened, in the agents' own words, never a blanket "Done".
+    let msg = if !notes.is_empty() {
+        notes.join(" ")
     } else if ok == total {
-        format!("All {total} agents finished.")
+        if total == 1 { "Done.".to_string() } else { format!("All {total} agents finished.") }
     } else {
         format!("{ok} of {total} agents finished.")
-    }))
+    };
+    if ok < total {
+        return Err(msg);
+    }
+    shared.talk_push(format!("Tandem: {msg}"));
+    Ok(Some(msg))
 }
 
 /// Esc, the Stop button: every agent quits at its next step.
