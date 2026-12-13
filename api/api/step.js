@@ -36,6 +36,9 @@ Never put done, ask, fail, look or anything risky in "then".
   neither). direction up/down/left/right, amount = notches (default 3, at most 15).
 - type: put "text" into the field [id] (replaces what is there).
 - key: press "keys" like "ctrl+s", "enter", "ctrl+a"; give "id" to focus a control first.
+- When a screenshot is shown, use it: it shows canvases, timelines, previews and pictures that are not in
+  the controls list. x,y are then pixels in that picture. Prefer a control [id] when the thing you want is
+  in the controls list; use x,y from the picture for everything else.
 - drag: press at control [id] (or x,y), move to control [to_id] (or x2,y2), let go. Use it to DRAW in a
   paint or design app (a shape, a line, a box), move a slider, or drag a file or clip. x,y are screen
   pixels exactly like the @x,y in the controls list (unless a screenshot is shown this step). To draw in

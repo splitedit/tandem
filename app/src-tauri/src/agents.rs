@@ -297,6 +297,7 @@ fn agent_inner(
     let mut pending_effect = false;
     let mut recent: Vec<String> = Vec::new();
     let mut look_next = false;
+    let mut last_nodes = usize::MAX;
     // How much the last screenshot was shrunk, so clicks on it land on the real screen.
     let mut shot_scale = 1.0_f64;
 
@@ -349,7 +350,12 @@ fn agent_inner(
         show_window(&win, "working");
         // Reading the controls and taking the screenshot happen side by side, not one after the other.
         // (A model that can't see pictures gets none: taking and uploading one would be wasted time.)
-        let want_shot = look_next && brain::vision();
+        // With a model that can see, every step in a normal app comes with a screenshot: canvases,
+        // timelines and custom-drawn screens (Paint, video editors) are not in the controls list at
+        // all. Browsers are read well from the page itself, so they get one on the first step, when
+        // the agent asks to look, or when the page reading came back thin.
+        let browser = input::is_browser_title(&win.title);
+        let want_shot = brain::vision() && (look_next || step_no == 0 || !browser || last_nodes < 40);
         let (snap, shot_result) = std::thread::scope(|sc| {
             let shot_job = want_shot.then(|| sc.spawn(crate::screen::capture_jpeg_scaled));
             let snap = uia.snapshot(win.hwnd);
@@ -357,6 +363,7 @@ fn agent_inner(
             (snap, shot)
         });
         let snap = snap?;
+        last_nodes = snap.nodes.len();
         let fp = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
