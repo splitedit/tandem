@@ -131,6 +131,57 @@ fn click_point(
     Err("needs a control id, or x and y from a screenshot".into())
 }
 
+/// A point picked on a shrunk screenshot is a few pixels off, and a toolbar button is only a few
+/// dozen wide, so clicks near small controls missed. If the point is on, or right beside, a small
+/// button-like control, aim at the middle of that control instead. Big things (a canvas, a page, a
+/// text area) are left alone: there the exact point is what was meant.
+/// Returns the new point and the name of the control it snapped to, if it moved.
+fn snap_to_control(snap: &crate::uia::Snapshot, px: i32, py: i32) -> (i32, i32, Option<String>) {
+    const REACH: i32 = 12;
+    const CLICKABLE: [&str; 9] = [
+        "Button", "MenuItem", "TabItem", "ListItem", "CheckBox", "Hyperlink", "RadioButton",
+        "SplitButton", "ComboBox",
+    ];
+    let mut best: Option<(i64, &crate::uia::Node)> = None;
+    for n in &snap.nodes {
+        if !CLICKABLE.contains(&n.role.as_str()) || n.w <= 0 || n.h <= 0 {
+            continue;
+        }
+        // Only small controls: a long list row or a wide menu bar is not what is being aimed at.
+        if n.w > 260 || n.h > 120 {
+            continue;
+        }
+        // How far the point is outside the control (0 when inside).
+        let dx = (n.x - px).max(px - (n.x + n.w)).max(0);
+        let dy = (n.y - py).max(py - (n.y + n.h)).max(0);
+        if dx > REACH || dy > REACH {
+            continue;
+        }
+        let outside = i64::from(dx * dx + dy * dy);
+        let area = i64::from(n.w) * i64::from(n.h);
+        // Inside beats beside; among those inside, the smallest (the innermost) wins.
+        let score = if outside == 0 { area } else { 1_000_000 + outside * 100 + area };
+        if best.map_or(true, |(b, _)| score < b) {
+            best = Some((score, n));
+        }
+    }
+    match best {
+        Some((_, n)) => {
+            let (cx, cy) = n.center();
+            let label = if n.name.is_empty() { n.role.clone() } else { format!("{} \"{}\"", n.role, n.name) };
+            (cx, cy, Some(label))
+        }
+        None => (px, py, None),
+    }
+}
+
+/// What the click hit, in words the agent can use: ` on Button "Oval" (selected)`.
+fn what_is_at(uia: &crate::uia::Uia, x: i32, y: i32) -> String {
+    uia.describe_at(x, y)
+        .map(|d| format!(" on {d}"))
+        .unwrap_or_default()
+}
+
 /// A real mouse click in the agent's window, after making sure that window is in front.
 fn mouse_click(
     shared: &Shared,
@@ -174,8 +225,39 @@ fn mouse_scroll(
 }
 
 /// Runs one simple follow-up action (key, type, scroll, wait) with no new look at the screen.
-fn quick(shared: &Shared, win: &input::WinInfo, a: &brain::Action) -> Result<String, String> {
+fn quick(
+    shared: &Shared,
+    win: &input::WinInfo,
+    a: &brain::Action,
+    scale: f64,
+    uia: &crate::uia::Uia,
+) -> Result<String, String> {
+    // Points in a follow-up come from the same screenshot as the first action.
+    let pt = |x: Option<i32>, y: Option<i32>| -> Result<(i32, i32), String> {
+        match (x, y) {
+            (Some(x), Some(y)) => Ok(((f64::from(x) * scale) as i32, (f64::from(y) * scale) as i32)),
+            _ => Err("a follow-up click or drag needs x and y from the screenshot".into()),
+        }
+    };
     match a.kind.as_str() {
+        "click" | "double_click" | "right_click" => {
+            let (px, py) = pt(a.x, a.y)?;
+            mouse_click(shared, win, px, py, a.kind == "right_click", a.kind == "double_click")?;
+            Ok(format!("{} at {px},{py}{}", a.kind.replace('_', " "), what_is_at(uia, px, py)))
+        }
+        "drag" => {
+            if !shared.cfg.allow_mouse {
+                return Err("the mouse is turned off".into());
+            }
+            let (x1, y1) = pt(a.x, a.y)?;
+            let (x2, y2) = pt(a.x2, a.y2)?;
+            {
+                let _g = input::INPUT_LOCK.lock();
+                ensure_front(win)?;
+                input::drag(x1, y1, x2, y2);
+            }
+            Ok(format!("dragged from {x1},{y1} to {x2},{y2}"))
+        }
         "key" => {
             let keys = a.keys.clone().unwrap_or_default();
             {
@@ -393,7 +475,10 @@ fn agent_inner(
         };
         if pending_effect {
             if let Some(last) = history.last_mut() {
-                last.push_str(if fp == last_fp {
+                let took = last.contains("(selected") || last.contains("(on");
+                last.push_str(if took {
+                    " (the control now reports it is selected or on, so it worked: move on to the next thing)"
+                } else if fp == last_fp {
                     " (the controls list looked the same after this: fine for picking a tool, colour or option, so treat it as done and do NOT repeat it; for anything else try a different action)"
                 } else {
                     " (the screen changed after this, so it worked)"
@@ -557,14 +642,17 @@ fn agent_inner(
                     let n = target.clone().ok_or("no such control")?;
                     let (cx, cy) = n.center();
                     mouse_click(shared, &win, cx, cy, false, false)
-                        .map(|_| format!("clicked [{i}] with the mouse"))
+                        .map(|_| format!("clicked [{i}] with the mouse{}", what_is_at(&uia, cx, cy)))
                 } else if snap.invoke(i)? {
-                    Ok(format!("pressed [{i}]"))
+                    // Give the app a moment to react, then say what state the control is in now.
+                    std::thread::sleep(Duration::from_millis(150));
+                    let there = target.as_ref().map(|n| n.center()).map(|(cx, cy)| what_is_at(&uia, cx, cy)).unwrap_or_default();
+                    Ok(format!("pressed [{i}]{there}"))
                 } else if shared.cfg.allow_mouse {
                     let n = target.clone().ok_or("no such control")?;
                     let (cx, cy) = n.center();
                     mouse_click(shared, &win, cx, cy, false, false)
-                        .map(|_| format!("clicked [{i}] with the mouse"))
+                        .map(|_| format!("clicked [{i}] with the mouse{}", what_is_at(&uia, cx, cy)))
                 } else {
                     Err(format!(
                         "[{i}] can't be pressed without the mouse (the mouse is turned off)"
@@ -572,11 +660,29 @@ fn agent_inner(
                 }
             }
             "click" | "double_click" | "right_click" => {
-                let (px, py) = click_point(&action, &snap, shot_scale)?;
+                let (mut px, mut py) = click_point(&action, &snap, shot_scale)?;
+                // A point from the screenshot is snapped onto the small control it was aimed at.
+                let mut snapped = String::new();
+                if action.id.is_none() {
+                    let (sx, sy, what) = snap_to_control(&snap, px, py);
+                    if let Some(w) = what {
+                        if (sx, sy) != (px, py) {
+                            snapped = format!(" (aimed at the middle of {w})");
+                        }
+                        px = sx;
+                        py = sy;
+                        show_cursor(px, py, &label);
+                    }
+                }
                 let right = action.kind == "right_click";
                 let double = action.kind == "double_click";
-                mouse_click(shared, &win, px, py, right, double)
-                    .map(|_| format!("{} at {px},{py}", action.kind.replace('_', " ")))
+                mouse_click(shared, &win, px, py, right, double).map(|_| {
+                    format!(
+                        "{} at {px},{py}{}{snapped}",
+                        action.kind.replace('_', " "),
+                        what_is_at(&uia, px, py)
+                    )
+                })
             }
             "scroll" => {
                 let (px, py) = click_point(&action, &snap, shot_scale)
@@ -592,7 +698,7 @@ fn agent_inner(
                 mouse_scroll(shared, &win, px, py, down, right)
                     .map(|_| format!("scrolled {dir} {amount}"))
             }
-            "type" if action.id.is_none() => quick(shared, &win, &action),
+            "type" if action.id.is_none() => quick(shared, &win, &action, shot_scale, &uia),
             "type" => {
                 let i = action.id.ok_or("type needs an id")?;
                 let text = action.text.clone().unwrap_or_default();
@@ -751,7 +857,7 @@ fn agent_inner(
                         show_cursor(cx, cy, &next.label);
                     }
                 }
-                match quick(shared, &win, next) {
+                match quick(shared, &win, next, shot_scale, &uia) {
                     Ok(s) => history.push(s),
                     Err(e) => {
                         history.push(format!("FAILED: {e}"));
@@ -765,8 +871,12 @@ fn agent_inner(
         }
         // After a click, wait for the window to react (a new draft, dialog or page) before the next
         // look, in any app, so the next step sees the result instead of the old screen.
-        if first_ok && matches!(action.kind.as_str(), "invoke" | "click" | "double_click") {
-            for _ in 0..10 {
+        // Not when the click already reported that it took ("selected", "on"), and for at most about a
+        // second otherwise: picking a tool or colour never changes the list, and waiting the full time
+        // for a change that is not coming made every such click stall.
+        let took = history.last().map_or(false, |l| l.contains("(selected") || l.contains("(on"));
+        if first_ok && !took && matches!(action.kind.as_str(), "invoke" | "click" | "double_click") {
+            for _ in 0..6 {
                 std::thread::sleep(Duration::from_millis(150));
                 if let Ok(s) = uia.snapshot(win.hwnd) {
                     if fp_of(&s.text) != last_fp {

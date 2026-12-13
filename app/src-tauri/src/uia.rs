@@ -81,6 +81,58 @@ mod imp {
             Ok(Self { auto, walker, cache })
         }
 
+        /// What is under a screen point right now, like `Button "Oval" (selected)`. Used right after a
+        /// click so the agent is told what it actually hit and whether it took, instead of guessing
+        /// from a list that may not change (picking a tool or colour often leaves it the same).
+        pub fn describe_at(&self, x: i32, y: i32) -> Option<String> {
+            let el = self.auto.element_from_point(uiautomation::types::Point::new(x, y)).ok()?;
+            // The pointer is often over a label inside the button: look at it and up to two parents
+            // for one that has a state, and take the name from whichever has one.
+            let mut cur = el;
+            let mut best: Option<(String, String, Vec<&'static str>)> = None;
+            for _ in 0..3 {
+                let role = cur.get_localized_control_type().unwrap_or_default();
+                let name: String = cur
+                    .get_name()
+                    .unwrap_or_default()
+                    .replace(['\n', '\r'], " ")
+                    .chars()
+                    .take(60)
+                    .collect();
+                let mut state: Vec<&'static str> = Vec::new();
+                if let Ok(p) = cur.get_pattern::<UISelectionItemPattern>() {
+                    if p.is_selected().unwrap_or(false) {
+                        state.push("selected");
+                    }
+                }
+                if let Ok(p) = cur.get_pattern::<UITogglePattern>() {
+                    if matches!(p.get_toggle_state(), Ok(uiautomation::types::ToggleState::On)) {
+                        state.push("on");
+                    }
+                }
+                if best.is_none() {
+                    best = Some((role.clone(), name.clone(), state.clone()));
+                }
+                if !state.is_empty() {
+                    best = Some((role, name, state));
+                    break;
+                }
+                match self.walker.get_parent(&cur) {
+                    Ok(p) => cur = p,
+                    Err(_) => break,
+                }
+            }
+            let (role, name, state) = best?;
+            let mut out = if role.is_empty() { "control".to_string() } else { role };
+            if !name.trim().is_empty() {
+                out.push_str(&format!(" \"{}\"", name.trim()));
+            }
+            if !state.is_empty() {
+                out.push_str(&format!(" ({})", state.join(", ")));
+            }
+            Some(out)
+        }
+
         pub fn snapshot(&self, hwnd: isize) -> Result<Snapshot, String> {
             let root = self
                 .auto
@@ -279,6 +331,9 @@ mod imp {
         }
         pub fn snapshot(&self, _h: isize) -> Result<Snapshot, String> {
             Err("Windows only".into())
+        }
+        pub fn describe_at(&self, _x: i32, _y: i32) -> Option<String> {
+            None
         }
     }
     impl Snapshot {

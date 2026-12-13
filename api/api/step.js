@@ -16,7 +16,8 @@ Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
  "then": [] }
 
 "then" is optional: up to 3 follow-up actions that run straight after this one with no new look at the
-screen, each {"kind": "key|type|scroll|wait", "keys": ..., "text": ..., "direction": ..., "amount": ..., "label": ...}.
+screen, each {"kind": "key|type|scroll|wait|click|double_click|right_click|drag", "keys": ..., "text": ..., "direction": ..., "amount": ..., "x": ..., "y": ..., "x2": ..., "y2": ..., "label": ...}.
+In "then", click and drag take x,y (and x2,y2 for a drag) read from the SAME screenshot you are looking at now, never control ids.
 Use it whenever the next steps are certain, so the job feels fast and fluid like a person who knows
 what they are doing. In "then", "type" has no id: it types wherever the focus is now.
 Examples: to go to a website or search from a browser, answer key "ctrl+l" with then
@@ -24,7 +25,9 @@ Examples: to go to a website or search from a browser, answer key "ctrl+l" with 
 To open a new tab and search in a browser: key ctrl+t, then [{"kind":"type","text":"the search words"},{"kind":"key","keys":"enter"}]. A new tab puts the cursor in the address bar, so typing goes there. Open ONE new tab only: never click the + button or press ctrl+t again, even if the new tab looks empty.
 To fill a field: click it, then [{"kind":"type","text":"hello"},{"kind":"key","keys":"enter"}].
 To move down a page: scroll down 6, then [{"kind":"wait"},{"kind":"scroll","direction":"down","amount":6}].
+To draw a shape in Paint in ONE step: click the tool at its x,y, then [{"kind":"drag","x":..,"y":..,"x2":..,"y2":..}] inside the canvas.
 Never put done, ask, fail, look or anything risky in "then".
+After a click, the history tells you what it hit, like: click at 832,222 on Button "Oval" (selected). If it says selected or on, the click worked: do not click it again, do the next thing. Clicks on a screenshot are aimed at the middle of the small control nearest your point, so point at the control, not beside it.
 
 - invoke: press control [id] quietly through UI Automation (no mouse). Fine for ordinary Windows apps.
 - click: a real left mouse click on control [id], or at x,y. Use it in browsers, for browser toolbar
@@ -117,7 +120,7 @@ module.exports = async (req, res) => {
       y2: num(a.y2),
       vision: visionOn(),
       then: (Array.isArray(a.then) ? a.then : [])
-        .filter((t) => t && ['key', 'type', 'scroll', 'wait'].includes(String(t.kind)))
+        .filter((t) => t && ['key', 'type', 'scroll', 'wait', 'click', 'double_click', 'right_click', 'drag'].includes(String(t.kind)))
         .slice(0, 3)
         .map((t) => ({
           kind: String(t.kind),
@@ -126,6 +129,10 @@ module.exports = async (req, res) => {
           label: noDash(t.label),
           direction: t.direction == null ? null : String(t.direction).toLowerCase(),
           amount: num(t.amount),
+          x: num(t.x),
+          y: num(t.y),
+          x2: num(t.x2),
+          y2: num(t.y2),
         })),
     });
   } catch (e) {

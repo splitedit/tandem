@@ -161,15 +161,86 @@ mod imp {
         click(x, y, false, false);
     }
 
-    /// A real mouse click (left or right, single or double) at a screen point. The mouse goes
-    /// back to where you had it afterwards.
+    /// How a hand moves, in one place. The first numbers are sensible starting values; they are
+    /// replaced with the figures measured from real recordings (Ctrl+Alt+R, see record.rs), so that
+    /// Tandem's mouse behaves like a person's: it travels to the target, rests on it, then presses
+    /// and holds for a real moment instead of tapping for zero milliseconds.
+    mod feel {
+        /// Travel to a target: shortest and longest, and how often the pointer is moved on the way.
+        pub const GLIDE_MIN_MS: u64 = 110;
+        pub const GLIDE_MAX_MS: u64 = 380;
+        pub const GLIDE_PER_PX_MS: f64 = 0.30;
+        pub const GLIDE_STEP_MS: u64 = 8;
+        /// How far a path bows sideways, as a share of its length, and its cap in pixels.
+        pub const ARC: f64 = 0.04;
+        pub const ARC_MAX_PX: f64 = 16.0;
+        /// Rest on the target before pressing, so hover effects and "mouse arrived" events happen.
+        pub const HOVER_MS: u64 = 90;
+        /// How long the button stays down for a click.
+        pub const HOLD_MS: u64 = 65;
+        /// Gap between the two clicks of a double click.
+        pub const DOUBLE_GAP_MS: u64 = 85;
+        /// After letting go, before anything else happens.
+        pub const SETTLE_MS: u64 = 90;
+        /// Drags: pause after pressing before moving, and after arriving before letting go.
+        pub const DRAG_HOLD_MS: u64 = 90;
+        pub const DRAG_END_MS: u64 = 70;
+        pub const DRAG_STEP_MS: u64 = 10;
+    }
+
+    fn sleep_ms(ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    /// Slow at the start and end, quick in the middle, like a hand.
+    fn ease(t: f64) -> f64 {
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Moves the pointer to a point along a gentle curve, in small eased steps, so apps see a real
+    /// stream of mouse moves arrive instead of the pointer teleporting.
+    fn glide_to(x: i32, y: i32) {
+        let Some((sx, sy)) = cursor_pos() else {
+            unsafe {
+                let _ = SetCursorPos(x, y);
+            }
+            return;
+        };
+        let (dx, dy) = (f64::from(x - sx), f64::from(y - sy));
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist < 3.0 {
+            unsafe {
+                let _ = SetCursorPos(x, y);
+            }
+            return;
+        }
+        let ms = (feel::GLIDE_MIN_MS as f64 + dist * feel::GLIDE_PER_PX_MS)
+            .clamp(feel::GLIDE_MIN_MS as f64, feel::GLIDE_MAX_MS as f64);
+        let steps = ((ms / feel::GLIDE_STEP_MS as f64) as i32).max(6);
+        // A sideways bow, strongest in the middle and zero at both ends, so the pointer still
+        // arrives exactly on the target.
+        let bow = (dist * feel::ARC).min(feel::ARC_MAX_PX);
+        let (nx, ny) = (-dy / dist, dx / dist);
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            let e = ease(t);
+            let side = bow * (std::f64::consts::PI * t).sin();
+            let px = f64::from(sx) + dx * e + nx * side;
+            let py = f64::from(sy) + dy * e + ny * side;
+            let (px, py) = if i == steps { (f64::from(x), f64::from(y)) } else { (px, py) };
+            unsafe {
+                let _ = SetCursorPos(px.round() as i32, py.round() as i32);
+            }
+            sleep_ms(feel::GLIDE_STEP_MS);
+        }
+    }
+
+    /// A real mouse click (left or right, single or double) at a screen point: the pointer travels
+    /// there, rests a moment, presses, holds, lets go. The mouse goes back to where you had it afterwards.
     pub fn click(x: i32, y: i32, right: bool, double: bool) {
         let back = cursor_pos();
-        unsafe {
-            let _ = SetCursorPos(x, y);
-        }
-        // Give hover effects, and the "mouse arrived" events some apps wait for, a moment.
-        std::thread::sleep(std::time::Duration::from_millis(70));
+        glide_to(x, y);
+        sleep_ms(feel::HOVER_MS);
         let (down, up) = if right {
             (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
         } else {
@@ -177,12 +248,14 @@ mod imp {
         };
         let times = if double { 2 } else { 1 };
         for i in 0..times {
-            send(&[mouse_input(down, 0), mouse_input(up, 0)]);
+            send(&[mouse_input(down, 0)]);
+            sleep_ms(feel::HOLD_MS);
+            send(&[mouse_input(up, 0)]);
             if i + 1 < times {
-                std::thread::sleep(std::time::Duration::from_millis(70));
+                sleep_ms(feel::DOUBLE_GAP_MS);
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        sleep_ms(feel::SETTLE_MS);
         if let Some((bx, by)) = back {
             unsafe {
                 let _ = SetCursorPos(bx, by);
@@ -190,30 +263,28 @@ mod imp {
         }
     }
 
-    /// Presses the left button at one point, moves to another in small steps like a hand, and lets go.
+    /// Presses the left button at one point, moves to another in small eased steps like a hand, and lets go.
     /// This is how shapes and lines are drawn, sliders moved and things dragged.
     pub fn drag(x1: i32, y1: i32, x2: i32, y2: i32) {
         let back = cursor_pos();
-        unsafe {
-            let _ = SetCursorPos(x1, y1);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        glide_to(x1, y1);
+        sleep_ms(feel::HOVER_MS);
         send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        sleep_ms(feel::DRAG_HOLD_MS);
         let dist = f64::from((x2 - x1).abs().max((y2 - y1).abs()));
-        let steps = ((dist / 12.0) as i32).clamp(8, 60);
+        let steps = ((dist / 8.0) as i32).clamp(12, 90);
         for i in 1..=steps {
-            let t = f64::from(i) / f64::from(steps);
+            let t = ease(f64::from(i) / f64::from(steps));
             let x = x1 + (f64::from(x2 - x1) * t).round() as i32;
             let y = y1 + (f64::from(y2 - y1) * t).round() as i32;
             unsafe {
                 let _ = SetCursorPos(x, y);
             }
-            std::thread::sleep(std::time::Duration::from_millis(12));
+            sleep_ms(feel::DRAG_STEP_MS);
         }
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        sleep_ms(feel::DRAG_END_MS);
         send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        sleep_ms(feel::SETTLE_MS);
         if let Some((bx, by)) = back {
             unsafe {
                 let _ = SetCursorPos(bx, by);
