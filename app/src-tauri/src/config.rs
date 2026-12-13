@@ -9,15 +9,30 @@ use serde::Deserialize;
 const DEFAULT_API: &str = "https://tandem-one-gamma.vercel.app";
 const DEFAULT_KEY: &str = "tandem-5DUw3p7Tjs23UdiuHP2f8ecHrY2Ykg5gIr-_AwCEDf8";
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub api_base: String,
     #[serde(default)]
     pub api_key: String,
-    /// Allow agents to fall back to real mouse clicks when an app offers no accessible control.
-    #[serde(default)]
+    /// Let agents use the real mouse (click, double click, right click, scroll). On by default,
+    /// since many apps (browsers and their extensions, video editors) can't be driven any other way.
+    #[serde(default = "yes")]
     pub allow_mouse: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            api_base: String::new(),
+            api_key: String::new(),
+            allow_mouse: true,
+        }
+    }
 }
 
 pub fn path() -> Option<std::path::PathBuf> {

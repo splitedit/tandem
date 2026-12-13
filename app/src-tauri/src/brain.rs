@@ -144,7 +144,7 @@ pub struct StepRequest<'a> {
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Action {
-    /// invoke | type | key | focus | look | wait | done | ask | fail
+    /// invoke | click | double_click | right_click | scroll | type | key | focus | look | wait | done | ask | fail
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -161,6 +161,17 @@ pub struct Action {
     pub label: String,
     #[serde(default)]
     pub question: Option<String>,
+    /// A point in the screenshot (for clicks and scrolls on things with no control id).
+    #[serde(default)]
+    pub x: Option<i32>,
+    #[serde(default)]
+    pub y: Option<i32>,
+    /// up | down | left | right, for scroll.
+    #[serde(default)]
+    pub direction: Option<String>,
+    /// How many wheel notches to scroll.
+    #[serde(default)]
+    pub amount: Option<i32>,
 }
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {

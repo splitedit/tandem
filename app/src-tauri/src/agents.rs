@@ -93,6 +93,66 @@ fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
     ))
 }
 
+/// Where a click or scroll goes: the control's centre, or the point picked on a screenshot.
+fn click_point(
+    action: &brain::Action,
+    snap: &crate::uia::Snapshot,
+    scale: f64,
+) -> Result<(i32, i32), String> {
+    if let Some(n) = action.id.and_then(|i| snap.nodes.get(i)) {
+        return Ok(n.center());
+    }
+    if let (Some(x), Some(y)) = (action.x, action.y) {
+        return Ok((
+            (f64::from(x) * scale) as i32,
+            (f64::from(y) * scale) as i32,
+        ));
+    }
+    Err("needs a control id, or x and y from a screenshot".into())
+}
+
+/// A real mouse click in the agent's window, after making sure that window is in front.
+fn mouse_click(
+    shared: &Shared,
+    win: &input::WinInfo,
+    x: i32,
+    y: i32,
+    right: bool,
+    double: bool,
+) -> Result<(), String> {
+    if !shared.cfg.allow_mouse {
+        return Err("the mouse is turned off".into());
+    }
+    {
+        let _g = input::INPUT_LOCK.lock();
+        ensure_front(win)?;
+        input::click(x, y, right, double);
+    }
+    // Let a menu, popup or page react before the next look.
+    std::thread::sleep(Duration::from_millis(250));
+    Ok(())
+}
+
+fn mouse_scroll(
+    shared: &Shared,
+    win: &input::WinInfo,
+    x: i32,
+    y: i32,
+    down: i32,
+    right: i32,
+) -> Result<(), String> {
+    if !shared.cfg.allow_mouse {
+        return Err("the mouse is turned off".into());
+    }
+    {
+        let _g = input::INPUT_LOCK.lock();
+        ensure_front(win)?;
+        input::scroll_at(x, y, down, right);
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    Ok(())
+}
+
 pub fn open(target: &str) -> Result<(), String> {
     // The target comes from an AI model, so it never gets to chain commands.
     if target.chars().any(|c| "&|<>^%\"`\r\n".contains(c)) {
@@ -129,6 +189,8 @@ fn agent(
     let mut win = find_or_launch(spec, run_id, shared)?;
     let mut history: Vec<String> = Vec::new();
     let mut look_next = false;
+    // How much the last screenshot was shrunk, so clicks on it land on the real screen.
+    let mut shot_scale = 1.0_f64;
 
     let show_window = |win: &input::WinInfo, status: &str| {
         let (x, y) = ui::to_overlay(app, win.x, win.y);
@@ -178,7 +240,13 @@ fn agent(
         show_window(&win, "working");
         let snap = uia.snapshot(win.hwnd)?;
         let shot = if look_next {
-            crate::screen::capture_jpeg_b64().ok()
+            match crate::screen::capture_jpeg_scaled() {
+                Ok((b64, scale)) => {
+                    shot_scale = scale;
+                    Some(b64)
+                }
+                Err(_) => None,
+            }
         } else {
             None
         };
@@ -209,6 +277,14 @@ fn agent(
             show_cursor(cx, cy, &label);
             // Let the cursor fly there before acting, so you can follow along.
             std::thread::sleep(Duration::from_millis(140));
+        } else if let (Some(x), Some(y)) = (action.x, action.y) {
+            // No control to point at: fly to the spot the AI picked on the screenshot.
+            show_cursor(
+                (f64::from(x) * shot_scale) as i32,
+                (f64::from(y) * shot_scale) as i32,
+                &label,
+            );
+            std::thread::sleep(Duration::from_millis(140));
         }
 
         if action.risky {
@@ -231,23 +307,48 @@ fn agent(
         }
 
         let result: Result<String, String> = match action.kind.as_str() {
-            "invoke" | "click" => {
+            "invoke" => {
                 let i = action.id.ok_or("invoke needs an id")?;
-                if snap.invoke(i)? {
+                if shared.cfg.allow_mouse && input::is_browser_title(&win.title) {
+                    // Browsers, their extensions and Electron apps ignore most UI Automation
+                    // presses, so a real click is what actually works there.
+                    let n = target.clone().ok_or("no such control")?;
+                    let (cx, cy) = n.center();
+                    mouse_click(shared, &win, cx, cy, false, false)
+                        .map(|_| format!("clicked [{i}] with the mouse"))
+                } else if snap.invoke(i)? {
                     Ok(format!("pressed [{i}]"))
                 } else if shared.cfg.allow_mouse {
                     let n = target.clone().ok_or("no such control")?;
                     let (cx, cy) = n.center();
-                    let _g = input::INPUT_LOCK.lock();
-                    ensure_front(&win).map(|_| {
-                        input::click_at(cx, cy);
-                        format!("clicked [{i}] with the mouse")
-                    })
+                    mouse_click(shared, &win, cx, cy, false, false)
+                        .map(|_| format!("clicked [{i}] with the mouse"))
                 } else {
                     Err(format!(
-                        "[{i}] can't be pressed without the mouse (mouse fallback is off)"
+                        "[{i}] can't be pressed without the mouse (the mouse is turned off)"
                     ))
                 }
+            }
+            "click" | "double_click" | "right_click" => {
+                let (px, py) = click_point(&action, &snap, shot_scale)?;
+                let right = action.kind == "right_click";
+                let double = action.kind == "double_click";
+                mouse_click(shared, &win, px, py, right, double)
+                    .map(|_| format!("{} at {px},{py}", action.kind.replace('_', " ")))
+            }
+            "scroll" => {
+                let (px, py) = click_point(&action, &snap, shot_scale)
+                    .unwrap_or((win.x + win.w / 2, win.y + win.h / 2));
+                let amount = action.amount.unwrap_or(3).clamp(1, 15);
+                let dir = action.direction.clone().unwrap_or_else(|| "down".into());
+                let (down, right) = match dir.as_str() {
+                    "up" => (-amount, 0),
+                    "left" => (0, -amount),
+                    "right" => (0, amount),
+                    _ => (amount, 0),
+                };
+                mouse_scroll(shared, &win, px, py, down, right)
+                    .map(|_| format!("scrolled {dir} {amount}"))
             }
             "type" => {
                 let i = action.id.ok_or("type needs an id")?;

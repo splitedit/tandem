@@ -21,7 +21,7 @@ Private. The product name is still to be decided; "Tandem" is a placeholder ever
    an agent asks to look.
 5. **Safety:** Esc or the pill's Stop ends every agent. Anything that sends, posts, pays, deletes,
    installs or closes unsaved work waits for your Yes in the pill. Agents never type passwords.
-   Real mouse clicks are off unless you turn on `allow_mouse`.
+   Agents can use the real mouse (click, double click, right click, scroll); set `allow_mouse` to `false` in the config to turn that off.
 
 ## Layout
 

@@ -24,8 +24,9 @@ mod imp {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-        VIRTUAL_KEY,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+        MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
@@ -160,26 +161,71 @@ mod imp {
         Ok(())
     }
 
-    pub fn click_at(x: i32, y: i32) {
-        let back = cursor_pos();
-        unsafe {
-            let _ = SetCursorPos(x, y);
-        }
-        let m = |flags| INPUT {
+    fn mouse_input(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
+        INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
                     dx: 0,
                     dy: 0,
-                    mouseData: 0,
+                    mouseData: data as _,
                     dwFlags: flags,
                     time: 0,
                     dwExtraInfo: 0,
                 },
             },
+        }
+    }
+
+    pub fn click_at(x: i32, y: i32) {
+        click(x, y, false, false);
+    }
+
+    /// A real mouse click (left or right, single or double) at a screen point. The mouse goes
+    /// back to where you had it afterwards.
+    pub fn click(x: i32, y: i32, right: bool, double: bool) {
+        let back = cursor_pos();
+        unsafe {
+            let _ = SetCursorPos(x, y);
+        }
+        // Give hover effects, and the "mouse arrived" events some apps wait for, a moment.
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        let (down, up) = if right {
+            (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+        } else {
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
         };
-        send(&[m(MOUSEEVENTF_LEFTDOWN), m(MOUSEEVENTF_LEFTUP)]);
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        let times = if double { 2 } else { 1 };
+        for i in 0..times {
+            send(&[mouse_input(down, 0), mouse_input(up, 0)]);
+            if i + 1 < times {
+                std::thread::sleep(std::time::Duration::from_millis(70));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        if let Some((bx, by)) = back {
+            unsafe {
+                let _ = SetCursorPos(bx, by);
+            }
+        }
+    }
+
+    /// Turns the mouse wheel over a screen point: `down` notches down (negative: up) and
+    /// `right` notches right (negative: left).
+    pub fn scroll_at(x: i32, y: i32, down: i32, right: i32) {
+        let back = cursor_pos();
+        unsafe {
+            let _ = SetCursorPos(x, y);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        for _ in 0..down.abs() {
+            send(&[mouse_input(MOUSEEVENTF_WHEEL, if down > 0 { -120 } else { 120 })]);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        for _ in 0..right.abs() {
+            send(&[mouse_input(MOUSEEVENTF_HWHEEL, if right > 0 { 120 } else { -120 })]);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
         if let Some((bx, by)) = back {
             unsafe {
                 let _ = SetCursorPos(bx, by);
@@ -273,6 +319,8 @@ mod imp {
         Err("Windows only".into())
     }
     pub fn click_at(_x: i32, _y: i32) {}
+    pub fn click(_x: i32, _y: i32, _right: bool, _double: bool) {}
+    pub fn scroll_at(_x: i32, _y: i32, _down: i32, _right: i32) {}
     pub fn foreground() -> isize {
         0
     }
@@ -319,4 +367,13 @@ pub fn find_window(hint: &str) -> Option<WinInfo> {
             let is_browser = BROWSERS.iter().any(|b| last.contains(*b));
             rank + if is_browser && !wants_browser { 10 } else { 0 }
         })
+}
+
+/// Browsers and the apps built on them (extensions, Electron) ignore most UI Automation
+/// presses, so a real mouse click is the way that actually works there.
+pub fn is_browser_title(title: &str) -> bool {
+    let t = title.to_lowercase();
+    ["chrome", "edge", "firefox", "brave", "opera", "vivaldi"]
+        .iter()
+        .any(|b| t.contains(*b))
 }

@@ -6,21 +6,35 @@ const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = r
 const SYSTEM = `You are one agent inside Tandem, working inside a single Windows app for the person.
 You see the app's UI Automation controls as lines: [id] Role "Name" value="..." @x,y WxH.
 Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
-{"kind": "invoke|type|key|focus|look|wait|done|ask|fail",
- "id": number or null, "text": string or null, "keys": string or null,
+{"kind": "invoke|click|double_click|right_click|scroll|type|key|focus|look|wait|done|ask|fail",
+ "id": number or null, "x": number or null, "y": number or null,
+ "text": string or null, "keys": string or null,
+ "direction": "up|down|left|right" or null, "amount": number or null,
  "label": "3-5 words shown by your cursor, e.g. 'typing the title'",
  "risky": true/false, "question": string or null}
 
-- invoke: press the control [id] (buttons, menu items, tabs, checkboxes, list items).
+- invoke: press control [id] quietly through UI Automation (no mouse). Fine for ordinary Windows apps.
+- click: a real left mouse click on control [id], or at x,y. Use it in browsers, for browser toolbar
+  buttons and extension icons, on web pages, in apps with custom-drawn screens (video editors),
+  and whenever invoke did nothing. double_click and right_click work the same way.
+- To click something that is not in the controls list, choose look first. The next step shows a
+  screenshot: pick x,y as pixels in that picture (top left is 0,0) and click in that same step.
+- scroll: turn the mouse wheel over control [id] or at x,y (the middle of the window if you give
+  neither). direction up/down/left/right, amount = notches (default 3, at most 15).
 - type: put "text" into the field [id] (replaces what is there).
 - key: press "keys" like "ctrl+s", "enter", "ctrl+a"; give "id" to focus a control first.
 - focus: focus [id]. look: ask for a screenshot next step when the controls are not enough.
 - wait: something is loading. done: the goal is complete. fail: impossible, put why in "text".
 - ask: you need the person (missing info, a choice only they can make): put it in "question".
+After an action that should open or change something, check the new controls on the next step
+before you say done. If it did not work, try another way (click instead of invoke, or look).
 Set "risky": true, with a clear "question", for anything that sends, submits, posts, publishes,
 pays, buys, deletes, installs, or closes unsaved work. Never type passwords or card numbers: ask.
 Look at "history": don't repeat an action that FAILED the same way; try another route.
 Write like a careful person: complete sentences with proper punctuation. Never use em dashes or en dashes (the long dash characters) in anything you write. Use a comma, a full stop, a colon or brackets instead.`;
+
+// A whole number, or null when the model left it out.
+const num = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Math.round(Number(v)) : null);
 
 module.exports = async (req, res) => {
   if (!allowed(req, res)) return;
@@ -47,6 +61,10 @@ module.exports = async (req, res) => {
       label: noDash(a.label),
       risky: a.risky === true,
       question: a.question == null ? null : noDash(a.question),
+      x: num(a.x),
+      y: num(a.y),
+      direction: a.direction == null ? null : String(a.direction).toLowerCase(),
+      amount: num(a.amount),
     });
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });
