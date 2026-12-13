@@ -7,13 +7,18 @@
   const head = document.getElementById('head');
   const text = document.getElementById('text');
   const bars = Array.from(document.querySelectorAll('#bars i'));
+  let shown = false;
+  let arrive = 0;
   const HEADS = { listening: 'Listening', thinking: 'Thinking', agents: 'Agents mode', ask: 'Needs you', done: 'Done', error: 'Something went wrong' };
 
   T.event.listen('pill', (e) => {
     const p = e.payload;
-    pill.className = 'pill ' + p.state;
+    // Slide in when the pill appears, not on every status change.
+    if (p.state === 'idle') shown = false;
+    else if (!shown) { shown = true; arrive = Date.now(); }
+    pill.className = 'pill ' + p.state + (shown && Date.now() - arrive < 600 ? ' in' : '');
     let h = HEADS[p.state] || '';
-    if (p.state === 'agents' && p.count) h = 'Agents mode · ' + p.count + ' working';
+    if (p.state === 'agents' && p.count) h = p.count + (p.count === 1 ? ' agent working' : ' agents working');
     head.textContent = h;
     if (p.text || p.state !== 'agents') text.textContent = p.text || '';
   });

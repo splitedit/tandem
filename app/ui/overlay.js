@@ -1,5 +1,5 @@
-// Draws the buddy cursor by your mouse, each agent's cursor and the coloured "working" frame
-// around the app it controls. Everything here is display only: clicks pass straight through.
+// Draws the buddy cursor by your mouse, each agent's cursor and the gradient glow around the
+// app it is working in. Everything here is display only: clicks pass straight through.
 (function () {
   const T = window.__TAURI__;
   if (!T) return;
@@ -7,19 +7,69 @@
   const buddy = document.getElementById('buddy');
   const cursors = {};
   const wins = {};
-  const arrow = (c) =>
-    '<svg viewBox="0 0 24 24"><path d="M4 2.5l15 9.2-6.4 1.6 3.6 7.1-2.6 1.3-3.6-7.2L4 19.2z" fill="' + c + '" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
   const esc = (s) => String(s || '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
+  // Each agent colour sent by the app maps to a three-stop gradient.
+  const THEMES = {
+    '#3b82f6': ['#22d3ee', '#6d6bff', '#e879f9'],
+    '#a855f7': ['#a855f7', '#ec4899', '#818cf8'],
+    '#f97316': ['#fb923c', '#f43f5e', '#fbbf24'],
+    '#22c55e': ['#34d399', '#06b6d4', '#a3e635'],
+    '#ec4899': ['#f472b6', '#a855f7', '#fb7185'],
+    '#eab308': ['#fbbf24', '#f97316', '#fde68a'],
+  };
+  const theme = (el, color) => {
+    const [a, b, c] = THEMES[color] || [color, color, color];
+    el.style.setProperty('--a', a);
+    el.style.setProperty('--b', b);
+    el.style.setProperty('--c', c);
+    el.style.setProperty('--glow', a + '99');
+    el.style.setProperty('--shade', b + '55');
+  };
+
+  // Cursors move on springs, so they glide and settle instead of sliding in straight steps.
+  const movers = new Set();
+  let last = 0;
+  const frame = (now) => {
+    const dt = Math.min(0.032, (now - last) / 1000 || 0.016);
+    last = now;
+    for (const m of movers) {
+      for (let i = 0; i < 4; i++) {
+        m.vx += ((m.tx - m.x) * m.k - m.vx * m.d) * (dt / 4);
+        m.vy += ((m.ty - m.y) * m.k - m.vy * m.d) * (dt / 4);
+        m.x += m.vx * (dt / 4);
+        m.y += m.vy * (dt / 4);
+      }
+      if (Math.abs(m.tx - m.x) + Math.abs(m.ty - m.y) < 0.3 && Math.abs(m.vx) + Math.abs(m.vy) < 4) {
+        m.x = m.tx; m.y = m.ty; m.vx = m.vy = 0;
+        movers.delete(m);
+      }
+      m.el.style.transform = 'translate(' + m.x + 'px,' + m.y + 'px)';
+      // The arrow leans into the direction it is travelling.
+      m.arrow.style.rotate = Math.max(-16, Math.min(16, m.vx * 0.012)) + 'deg';
+    }
+    if (movers.size) requestAnimationFrame(frame);
+    else last = 0;
+  };
+  const moveTo = (m, x, y) => {
+    m.tx = x; m.ty = y;
+    if (!movers.size) requestAnimationFrame(frame);
+    movers.add(m);
+  };
+  const mover = (el, x, y, k, d) => {
+    el.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+    return { el, arrow: el.querySelector(':scope > svg'), x, y, tx: x, ty: y, vx: 0, vy: 0, k, d };
+  };
+
   const bubble = document.getElementById('bubble');
-  let bx = 0, by = 0, shown = '', target = '', timer = null, hideT = null;
+  const me = mover(buddy, -100, -100, 900, 58);
+  let shown = '', target = '', timer = null, hideT = null, seen = false;
 
   // Keeps the bubble on screen: flips to the left edge of the cursor or slides up when needed.
   const place = () => {
-    const r = bubble.getBoundingClientRect();
-    const w = r.width, h = r.height;
-    bubble.style.left = bx + 24 + w > window.innerWidth - 8 ? -(w + 6) + 'px' : '24px';
-    bubble.style.top = by + 14 + h > window.innerHeight - 8 ? Math.max(-by + 8, window.innerHeight - 8 - by - h) + 'px' : '14px';
+    const bx = me.tx, by = me.ty, w = bubble.offsetWidth, h = bubble.offsetHeight;
+    bubble.style.left = bx + 26 + w > window.innerWidth - 8 ? -(w + 6) + 'px' : '26px';
+    bubble.style.top = by + 18 + h > window.innerHeight - 8 ? Math.max(-by + 8, window.innerHeight - 8 - by - h) + 'px' : '18px';
   };
   const render = (typing) => {
     bubble.textContent = shown;
@@ -44,17 +94,17 @@
   };
 
   T.event.listen('buddy', (e) => {
-    bx = e.payload.x + 14;
-    by = e.payload.y + 16;
-    buddy.style.transform = 'translate(' + bx + 'px,' + by + 'px)';
+    const x = e.payload.x + 14, y = e.payload.y + 16;
+    if (!seen) { seen = true; me.x = x; me.y = y; }
+    moveTo(me, x, y);
     if (bubble.classList.contains('show')) place();
   });
   // Replies use plain punctuation: no em dashes, even if a model slips one in.
   const plain = (s) =>
     String(s || '')
-      .replace(/^\s*\u2014\s*/, '')
-      .replace(/\s*\u2014\s*/g, ', ')
-      .replace(/\s+\u2013\s+/g, ', ')
+      .replace(/^\s*—\s*/, '')
+      .replace(/\s*—\s*/g, ', ')
+      .replace(/\s+–\s+/g, ', ')
       .replace(/,\s*,/g, ',')
       .replace(/,\s*([.!?;:])/g, '$1');
 
@@ -62,54 +112,94 @@
     const s = e.payload.state;
     // The bubble only ever shows Tandem's reply, never what you said.
     if (s === 'thinking' || s === 'listening') return;
-    const kind = s === 'error' ? 'err' : '';
     clearTimeout(hideT);
     target = plain(e.payload.text);
     if (!target.startsWith(shown)) shown = '';
-    bubble.className = 'show ' + kind;
+    bubble.className = 'show ' + (s === 'error' ? 'err' : '');
     if (!timer) timer = setInterval(tick, 14);
   });
   T.event.listen('pill', (e) => {
-    buddy.classList.toggle('listening', e.payload.state === 'listening');
+    buddy.dataset.state = e.payload.state;
   });
+
+  const ripple = (el) => {
+    const r = document.createElement('div');
+    r.className = 'ripple';
+    r.onanimationend = () => r.remove();
+    el.appendChild(r);
+  };
   T.event.listen('cursor', (e) => {
     const c = e.payload;
-    let el = cursors[c.id];
-    if (!el) {
-      el = document.createElement('div');
-      el.className = 'cur';
-      el.innerHTML = arrow(c.color) + '<span class="tag"></span>';
-      el.querySelector('.tag').style.background = c.color;
+    let cur = cursors[c.id];
+    if (!cur) {
+      const el = document.createElement('div');
+      el.className = 'cur agent';
+      theme(el, c.color);
+      el.innerHTML = '<svg viewBox="0 0 24 24"><defs><linearGradient id="g' + c.id + '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--a)"/><stop offset="1" style="stop-color:var(--b)"/></linearGradient></defs><path d="M4.6 3.2 19.3 10.4q1.3.8-.1 1.4l-5.9 1.9-2.7 5.8q-.8 1.3-1.4-.1L3.3 4.5q-.3-1.7 1.3-1.3z" fill="url(#g' + c.id + ')" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="tag"></span>';
       layer.appendChild(el);
-      cursors[c.id] = el;
+      cur = cursors[c.id] = { m: mover(el, c.x, c.y, 380, 33), label: '', t: null };
     }
-    el.querySelector('.tag').textContent = c.name + ' · ' + c.label;
-    el.style.transform = 'translate(' + c.x + 'px,' + c.y + 'px)';
+    const tag = cur.m.el.querySelector('.tag');
+    tag.textContent = c.label;
+    moveTo(cur.m, c.x, c.y);
+    if (c.label !== cur.label && c.label !== 'reading' && c.label !== 'done') {
+      clearTimeout(cur.t);
+      cur.t = setTimeout(() => ripple(cur.m.el), 230);
+    }
+    cur.label = c.label;
   });
+
+  const WORDS = { working: 'Working in ', waiting: 'Waiting for you in ', done: 'Finished in ', failed: 'Stopped in ' };
+  const ICONS = {
+    working: '<i></i><i></i><i></i>',
+    waiting: '<svg viewBox="0 0 16 16"><path d="M6 3.5v9M10 3.5v9"/></svg>',
+    done: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>',
+    failed: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  };
+  // "Untitled - Notepad" reads better as "Notepad".
+  const appName = (title) => String(title || '').split(/ [-–—|] /).pop().trim() || 'your app';
+
   T.event.listen('agentwin', (e) => {
     const w = e.payload;
     let el = wins[w.id];
     if (!el) {
       el = document.createElement('div');
-      el.className = 'win';
-      el.innerHTML = '<div class="bar"></div>';
+      el.innerHTML = '<div class="glow"><div class="band"><div class="flow"></div></div></div><div class="rim"><div class="flow"></div></div><div class="chip"><span class="mono"></span><span class="what"></span><span class="state"></span></div>';
+      theme(el, w.color);
       layer.insertBefore(el, layer.firstChild);
       wins[w.id] = el;
+      requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('on')));
     }
-    el.style.borderColor = w.color;
+    const on = el.classList.contains('on') ? ' on' : '';
+    el.className = 'win ' + w.status + (w.y < 58 ? ' inside' : '') + on;
     el.style.left = w.x + 'px';
     el.style.top = w.y + 'px';
     el.style.width = w.w + 'px';
     el.style.height = w.h + 'px';
-    el.classList.toggle('done', w.status === 'done');
-    const bar = el.querySelector('.bar');
-    bar.style.background = w.color;
-    const what = { working: 'Tandem is working in ', waiting: 'Waiting for you in ', done: 'Finished in ', failed: 'Stopped in ' }[w.status] || '';
-    bar.innerHTML = (w.status === 'working' ? '<span class="spin"></span>' : '') + esc(what + w.app + ' · ' + w.name);
+    // Big enough to cover the window at every angle of the turning gradient.
+    el.style.setProperty('--d', Math.ceil(Math.hypot(w.w + 44, w.h + 44)) + 'px');
+    const app = appName(w.app);
+    el.querySelector('.mono').textContent = app.charAt(0).toUpperCase();
+    el.querySelector('.what').innerHTML = esc((WORDS[w.status] || '') + app);
+    if (el.dataset.status !== w.status) {
+      el.dataset.status = w.status;
+      el.querySelector('.state').innerHTML = ICONS[w.status] || '';
+    }
   });
+  // Fade everything out instead of blinking it away.
   T.event.listen('clear', () => {
-    layer.innerHTML = '';
-    for (const k of Object.keys(cursors)) delete cursors[k];
-    for (const k of Object.keys(wins)) delete wins[k];
+    for (const k of Object.keys(wins)) {
+      const el = wins[k];
+      el.classList.remove('on');
+      setTimeout(() => el.remove(), 550);
+      delete wins[k];
+    }
+    for (const k of Object.keys(cursors)) {
+      const { m, t } = cursors[k];
+      clearTimeout(t);
+      movers.delete(m);
+      m.el.remove();
+      delete cursors[k];
+    }
   });
 })();
