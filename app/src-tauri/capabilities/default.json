@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The overlay and the pill listen for events; the pill can call stop_all and answer.",
-  "windows": ["overlay", "pill"],
+  "description": "The overlay and the pill listen for events; the pill can call stop_all and answer; the type box sends typed requests.",
+  "windows": ["overlay", "pill", "typebox"],
   "permissions": ["core:default"]
 }

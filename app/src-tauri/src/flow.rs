@@ -44,6 +44,10 @@ pub fn on_key(app: &AppHandle, shared: &Arc<Shared>, k: Key) {
             settle(app, shared);
         }
         Key::Escape => {
+            // Esc inside the type box only closes the box; it must not also stop the agents.
+            if ui::typebox_visible(app) {
+                return;
+            }
             if shared.busy.load(Ordering::SeqCst) {
                 stop_all(app, shared);
             }

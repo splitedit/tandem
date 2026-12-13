@@ -35,6 +35,27 @@ fn answer(yes: bool, shared: tauri::State<'_, Arc<state::Shared>>) {
     shared.answer(yes);
 }
 
+/// A request typed into the type box: it goes to the agents exactly like a spoken one.
+#[tauri::command]
+fn submit_text(text: String, app: tauri::AppHandle, shared: tauri::State<'_, Arc<state::Shared>>) {
+    ui::hide_typebox(&app);
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    let shared = shared.inner().clone();
+    std::thread::spawn(move || {
+        // Let the type box disappear first, so it is not in the screenshot the planner looks at.
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        flow::job_text(&app, &shared, text);
+    });
+}
+
+#[tauri::command]
+fn close_typebox(app: tauri::AppHandle) {
+    ui::hide_typebox(&app);
+}
+
 fn main() {
     // Count in real screen pixels everywhere (the mouse, the control positions and the screenshots all
     // agree). Without this, Windows may report some numbers scaled by the display's zoom (125%,
@@ -49,7 +70,7 @@ fn main() {
     let shared = Arc::new(state::Shared::new(config::load()));
     let result = tauri::Builder::default()
         .manage(shared.clone())
-        .invoke_handler(tauri::generate_handler![stop_all, answer])
+        .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox])
         .setup(move |app| {
             ui::place_windows(app.handle());
             ui::tray(app.handle())?;

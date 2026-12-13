@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tandem</title>
+<style>
+html,body{margin:0;height:100%;background:transparent;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden}
+.box{margin:8px auto 0;width:calc(100% - 28px);height:58px;box-sizing:border-box;display:flex;align-items:center;gap:13px;padding:0 18px 0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.28);background:linear-gradient(135deg,rgba(255,255,255,.2),rgba(255,255,255,.05) 42%,rgba(255,255,255,.12)),rgba(16,18,30,.86);color:#f7f8fc;box-shadow:inset 0 1px 0 rgba(255,255,255,.38),0 10px 30px rgba(8,10,24,.4);animation:arrive .35s cubic-bezier(.2,1.35,.35,1) both}
+@keyframes arrive{from{opacity:0;transform:translateY(-10px) scale(.94)}}
+.orb{width:28px;height:28px;flex-shrink:0;border-radius:58% 42% 50% 50%/50% 55% 45% 50%;border:1px solid rgba(255,255,255,.45);background:radial-gradient(circle at 32% 26%,rgba(255,255,255,.85),rgba(255,255,255,.12) 34%,transparent 56%),linear-gradient(135deg,#22d3ee,#7c6cff,#e879f9)}
+input{flex:1;min-width:0;background:transparent;border:0;outline:0;color:#fff;font:500 15.5px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;caret-color:#22d3ee}
+input::placeholder{color:rgba(255,255,255,.55)}
+.hint{font-size:11.5px;color:rgba(255,255,255,.55);white-space:nowrap}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div class="box">
+<span class="orb" aria-hidden="true"></span>
+<input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Type what you want done" aria-label="Type what you want done">
+<span class="hint">Enter to send · Esc to close</span>
+</div>
+<script src="typebox.js"></script>
+</body>
+</html>

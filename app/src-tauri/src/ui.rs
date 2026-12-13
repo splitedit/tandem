@@ -7,6 +7,8 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
 pub const PILL_W: f64 = 420.0;
 pub const PILL_H: f64 = 96.0;
+pub const TYPE_W: f64 = 560.0;
+pub const TYPE_H: f64 = 76.0;
 
 /// The colours agents get, in order.
 pub const COLORS: [&str; 6] = [
@@ -36,6 +38,47 @@ pub fn place_windows(app: &AppHandle) {
         }
         let _ = pill.hide();
     }
+    if let Some(t) = app.get_webview_window("typebox") {
+        let _ = t.hide();
+    }
+}
+
+/// Opens the type box (a bar near the top of the screen) so a request can be typed instead of
+/// said. The one window that takes focus, because it has to receive the keys you type.
+pub fn show_typebox(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("typebox") else {
+        return;
+    };
+    if let Ok(Some(m)) = w.primary_monitor() {
+        let s = m.scale_factor();
+        let tw = (TYPE_W * s) as u32;
+        let th = (TYPE_H * s) as u32;
+        let x = m.position().x + ((m.size().width.saturating_sub(tw)) / 2) as i32;
+        let y = m.position().y + (f64::from(m.size().height) * 0.2) as i32;
+        let _ = w.set_size(PhysicalSize::new(tw, th));
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = w.set_focusable(true);
+    let _ = w.show();
+    // Windows only lets the app that got the last key take focus: take it properly, then ask.
+    #[cfg(windows)]
+    if let Ok(h) = w.hwnd() {
+        let _ = crate::input::bring_to_front(h.0 as isize);
+    }
+    let _ = w.set_focus();
+    let _ = app.emit("typebox-open", ());
+}
+
+pub fn hide_typebox(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("typebox") {
+        let _ = w.hide();
+    }
+}
+
+pub fn typebox_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("typebox")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
 }
 
 pub fn tray(app: &AppHandle) -> tauri::Result<()> {
@@ -47,14 +90,15 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
-    let menu = Menu::with_items(app, &[&hint, &quit])?;
+    let typing = MenuItem::with_id(app, "type", "Type a request   Ctrl+Alt+Space", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&hint, &typing, &quit])?;
     let mut tray = TrayIconBuilder::with_id("tandem")
-        .tooltip("Tandem: hold the Windows key and talk")
+        .tooltip("Tandem: hold the Windows key and talk, or press Ctrl+Alt+Space to type")
         .menu(&menu)
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "quit" {
-                app.exit(0);
-            }
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "quit" => app.exit(0),
+            "type" => show_typebox(app),
+            _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());

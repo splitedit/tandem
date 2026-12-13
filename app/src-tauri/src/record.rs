@@ -32,6 +32,7 @@ mod imp {
     enum Msg {
         Toggle,
         SelfTest,
+        TypeBox,
         Ev(Ev),
     }
 
@@ -51,6 +52,7 @@ mod imp {
     // another press, or recording would start and stop over and over.
     static R_HELD: AtomicBool = AtomicBool::new(false);
     static T_HELD: AtomicBool = AtomicBool::new(false);
+    static SPACE_HELD: AtomicBool = AtomicBool::new(false);
 
     fn send(m: Msg) {
         if let Some(t) = TX.get() {
@@ -117,6 +119,20 @@ mod imp {
             }
             if up && kb.vkCode == 0x54 {
                 T_HELD.store(false, Ordering::SeqCst);
+            }
+            if up && kb.vkCode == 0x20 {
+                SPACE_HELD.store(false, Ordering::SeqCst);
+            }
+            // Ctrl+Alt+Space: open the type box.
+            if down && kb.vkCode == 0x20 && kb.flags.0 & LLKHF_INJECTED.0 == 0 {
+                let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } as u16 & 0x8000 != 0;
+                let alt = unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } as u16 & 0x8000 != 0;
+                if ctrl && alt {
+                    if !SPACE_HELD.swap(true, Ordering::SeqCst) {
+                        send(Msg::TypeBox);
+                    }
+                    return LRESULT(1);
+                }
             }
             if down && (kb.vkCode == 0x52 || kb.vkCode == 0x54) && kb.flags.0 & LLKHF_INJECTED.0 == 0 {
                 let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } as u16 & 0x8000 != 0;
@@ -248,6 +264,7 @@ mod imp {
             while let Ok(m) = rx.recv() {
                 match m {
                     Msg::SelfTest => self_test(&app),
+                    Msg::TypeBox => crate::ui::show_typebox(&app),
                     Msg::Toggle => {
                         if !RECORDING.load(Ordering::SeqCst) {
                             events.clear();
@@ -302,7 +319,7 @@ mod imp {
                 crate::live::note("mouse recorder: could not install the mouse and keyboard hooks");
                 return;
             }
-            crate::live::note("mouse recorder ready: Ctrl+Alt+R records the mouse, Ctrl+Alt+T checks the mouse");
+            crate::live::note("mouse recorder ready: Ctrl+Alt+R records the mouse, Ctrl+Alt+T checks the mouse, Ctrl+Alt+Space opens the type box");
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
