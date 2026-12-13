@@ -20,15 +20,21 @@ impl Node {
 
 pub const MAX_NODES: usize = 250;
 pub const MAX_DEPTH: usize = 16;
+/// Most elements looked at in one reading, however few are kept. Big web pages have thousands.
+pub const MAX_VISIT: usize = 900;
+/// Longest a reading may take, so a huge page never makes every step wait seconds.
+pub const BUDGET_MS: u128 = 450;
 
 #[cfg(windows)]
 mod imp {
-    use super::{Node, MAX_DEPTH, MAX_NODES};
+    use super::{Node, BUDGET_MS, MAX_DEPTH, MAX_NODES, MAX_VISIT};
     use uiautomation::patterns::{
         UIExpandCollapsePattern, UIInvokePattern, UISelectionItemPattern, UITogglePattern,
         UIValuePattern,
     };
-    use uiautomation::types::{ControlType, Handle};
+    use std::time::Instant;
+    use uiautomation::types::{ControlType, Handle, UIProperty};
+    use uiautomation::core::UICacheRequest;
     use uiautomation::{UIAutomation, UIElement, UITreeWalker};
     use windows::Win32::Foundation::HWND;
 
@@ -42,6 +48,17 @@ mod imp {
     pub struct Uia {
         auto: UIAutomation,
         walker: UITreeWalker,
+        /// Name, kind and position are fetched together with each element in ONE call, instead of
+        /// one slow cross-process call per property. This is the big speed-up on browsers.
+        cache: UICacheRequest,
+    }
+
+    /// Where one reading is up to.
+    struct Reading {
+        started: Instant,
+        visited: usize,
+        /// The window's own rectangle (left, top, right, bottom).
+        win: (i32, i32, i32, i32),
     }
 
     impl Uia {
@@ -49,38 +66,75 @@ mod imp {
         pub fn new() -> Result<Self, String> {
             let auto = UIAutomation::new().map_err(|e| e.to_string())?;
             let walker = auto.get_control_view_walker().map_err(|e| e.to_string())?;
-            Ok(Self { auto, walker })
+            let cache = auto.create_cache_request().map_err(|e| e.to_string())?;
+            for p in [
+                UIProperty::Name,
+                UIProperty::ControlType,
+                UIProperty::BoundingRectangle,
+            ] {
+                cache.add_property(p).map_err(|e| e.to_string())?;
+            }
+            Ok(Self { auto, walker, cache })
         }
 
         pub fn snapshot(&self, hwnd: isize) -> Result<Snapshot, String> {
             let root = self
                 .auto
-                .element_from_handle(Handle::from(HWND(hwnd as *mut core::ffi::c_void)))
+                .element_from_handle_build_cache(
+                    Handle::from(HWND(hwnd as *mut core::ffi::c_void)),
+                    &self.cache,
+                )
                 .map_err(|e| e.to_string())?;
             let mut snap = Snapshot {
                 text: String::new(),
                 nodes: Vec::new(),
                 elems: Vec::new(),
             };
-            self.walk(&root, 0, &mut snap);
+            let win = root
+                .get_cached_bounding_rectangle()
+                .map(|r| (r.get_left(), r.get_top(), r.get_right(), r.get_bottom()))
+                .unwrap_or((i32::MIN, i32::MIN, i32::MAX, i32::MAX));
+            let mut rd = Reading {
+                started: Instant::now(),
+                visited: 0,
+                win,
+            };
+            self.walk(&root, 0, &mut snap, &mut rd);
             Ok(snap)
         }
 
-        fn walk(&self, el: &UIElement, depth: usize, snap: &mut Snapshot) {
-            if snap.elems.len() >= MAX_NODES || depth > MAX_DEPTH {
+        fn walk(&self, el: &UIElement, depth: usize, snap: &mut Snapshot, rd: &mut Reading) {
+            if snap.elems.len() >= MAX_NODES
+                || depth > MAX_DEPTH
+                || rd.visited >= MAX_VISIT
+                || rd.started.elapsed().as_millis() > BUDGET_MS
+            {
                 return;
             }
-            if !el.is_offscreen().unwrap_or(false) {
-                let role = el
-                    .get_control_type()
+            rd.visited += 1;
+            let ctype = el.get_cached_control_type().ok();
+            let r = el.get_cached_bounding_rectangle().ok();
+            let (x, y, w, h) = r
+                .map(|r| (r.get_left(), r.get_top(), r.get_width(), r.get_height()))
+                .unwrap_or((0, 0, 0, 0));
+            // Everything scrolled or collapsed out of the window is skipped along with its children.
+            let outside = w > 0
+                && h > 0
+                && (x + w <= rd.win.0 || x >= rd.win.2 || y + h <= rd.win.1 || y >= rd.win.3);
+            if outside {
+                return;
+            }
+            {
+                let role = ctype
                     .map(|c| format!("{c:?}"))
-                    .unwrap_or_else(|_| "Unknown".into());
-                let mut name: String = el.get_name().unwrap_or_default().chars().take(70).collect();
+                    .unwrap_or_else(|| "Unknown".into());
+                let mut name: String = el
+                    .get_cached_name()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(70)
+                    .collect();
                 name = name.replace(['\n', '\r'], " ");
-                let r = el.get_bounding_rectangle().ok();
-                let (x, y, w, h) = r
-                    .map(|r| (r.get_left(), r.get_top(), r.get_width(), r.get_height()))
-                    .unwrap_or((0, 0, 0, 0));
                 let interesting = !name.is_empty()
                     || matches!(
                         role.as_str(),
@@ -97,10 +151,7 @@ mod imp {
                 if interesting && w > 0 && h > 0 {
                     let id = snap.elems.len();
                     let mut line = format!("{}[{id}] {role} \"{name}\"", "  ".repeat(depth.min(8)));
-                    if matches!(
-                        el.get_control_type(),
-                        Ok(ControlType::Edit) | Ok(ControlType::ComboBox)
-                    ) {
+                    if matches!(ctype, Some(ControlType::Edit) | Some(ControlType::ComboBox)) {
                         if let Ok(v) = el
                             .get_pattern::<UIValuePattern>()
                             .and_then(|p| p.get_value())
@@ -109,7 +160,8 @@ mod imp {
                             line.push_str(&format!(" value=\"{v}\""));
                         }
                     }
-                    if !el.is_enabled().unwrap_or(true) {
+                    // Only buttons are checked for "disabled" (one slow call each), and only the first few.
+                    if matches!(ctype, Some(ControlType::Button)) && snap.elems.len() < 60 && !el.is_enabled().unwrap_or(true) {
                         line.push_str(" disabled");
                     }
                     line.push_str(&format!(" @{x},{y} {w}x{h}\n"));
@@ -125,13 +177,16 @@ mod imp {
                     snap.elems.push(el.clone());
                 }
             }
-            let mut child = self.walker.get_first_child(el).ok();
+            let mut child = self.walker.get_first_child_build_cache(el, &self.cache).ok();
             while let Some(c) = child {
-                if snap.elems.len() >= MAX_NODES {
+                if snap.elems.len() >= MAX_NODES
+                    || rd.visited >= MAX_VISIT
+                    || rd.started.elapsed().as_millis() > BUDGET_MS
+                {
                     break;
                 }
-                self.walk(&c, depth + 1, snap);
-                child = self.walker.get_next_sibling(&c).ok();
+                self.walk(&c, depth + 1, snap, rd);
+                child = self.walker.get_next_sibling_build_cache(&c, &self.cache).ok();
             }
         }
     }
