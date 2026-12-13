@@ -217,6 +217,14 @@ fn quick(shared: &Shared, win: &input::WinInfo, a: &brain::Action) -> Result<Str
     }
 }
 
+/// A cheap fingerprint of the controls list, to tell whether the screen changed.
+fn fp_of(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
 pub fn open(target: &str) -> Result<(), String> {
     // A web address goes straight to the default browser, checked first, with no shell involved
     // (so search links with & and % in them work).
@@ -300,6 +308,10 @@ fn agent_inner(
     let mut last_nodes = usize::MAX;
     // How much the last screenshot was shrunk, so clicks on it land on the real screen.
     let mut shot_scale = 1.0_f64;
+    // The last labelled click, so the same button is not clicked again straight after it worked
+    // (a second "Compose" opens a second draft).
+    let mut last_click: Option<(String, usize)> = None;
+    let mut click_warned = false;
 
     let show_window = |win: &input::WinInfo, status: &str| {
         let (x, y) = ui::to_overlay(app, win.x, win.y);
@@ -424,6 +436,25 @@ fn agent_inner(
         } else {
             action.label.clone()
         };
+        if matches!(action.kind.as_str(), "invoke" | "click") && !action.label.trim().is_empty() {
+            let l = action.label.to_lowercase();
+            let mut skip = false;
+            if let Some((pl, ps)) = &last_click {
+                if *pl == l && step_no.saturating_sub(*ps) <= 3 && !click_warned {
+                    skip = true;
+                }
+            }
+            if skip {
+                click_warned = true;
+                history.push(format!(
+                    "SKIPPED: you already clicked \"{}\" a moment ago and it worked. Do the next part of the goal instead. If you really need to click it again, repeat the action.",
+                    action.label
+                ));
+                continue;
+            }
+            click_warned = false;
+            last_click = Some((l, step_no));
+        }
         // Keep it on task: stop instead of looping, repeating itself or undoing its own work.
         let sig = format!(
             "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
@@ -731,6 +762,18 @@ fn agent_inner(
         }
         if history.len() > 60 {
             history.drain(..history.len() - 60);
+        }
+        // After a click, wait for the window to react (a new draft, dialog or page) before the next
+        // look, in any app, so the next step sees the result instead of the old screen.
+        if first_ok && matches!(action.kind.as_str(), "invoke" | "click" | "double_click") {
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(150));
+                if let Ok(s) = uia.snapshot(win.hwnd) {
+                    if fp_of(&s.text) != last_fp {
+                        break;
+                    }
+                }
+            }
         }
         pending_effect = first_ok && !matches!(action.kind.as_str(), "look" | "wait" | "ask");
         std::thread::sleep(Duration::from_millis(60));
