@@ -11,7 +11,18 @@ Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
  "text": string or null, "keys": string or null,
  "direction": "up|down|left|right" or null, "amount": number or null,
  "label": "3-5 words shown by your cursor, e.g. 'typing the title'",
- "risky": true/false, "question": string or null}
+ "risky": true/false, "question": string or null,
+ "then": [] }
+
+"then" is optional: up to 3 follow-up actions that run straight after this one with no new look at the
+screen, each {"kind": "key|type|scroll|wait", "keys": ..., "text": ..., "direction": ..., "amount": ..., "label": ...}.
+Use it whenever the next steps are certain, so the job feels fast and fluid like a person who knows
+what they are doing. In "then", "type" has no id: it types wherever the focus is now.
+Examples: to go to a website or search from a browser, answer key "ctrl+l" with then
+[{"kind":"type","text":"youtube.com/results?search_query=how+to+lose+a+guy"},{"kind":"key","keys":"enter"}].
+To fill a field: click it, then [{"kind":"type","text":"hello"},{"kind":"key","keys":"enter"}].
+To move down a page: scroll down 6, then [{"kind":"wait"},{"kind":"scroll","direction":"down","amount":6}].
+Never put done, ask, fail, look or anything risky in "then".
 
 - invoke: press control [id] quietly through UI Automation (no mouse). Fine for ordinary Windows apps.
 - click: a real left mouse click on control [id], or at x,y. Use it in browsers, for browser toolbar
@@ -31,8 +42,10 @@ Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
   answer done for something you only intended to do. Put one short sentence in "text" saying what
   is now on screen, e.g. "Notepad now says hello."
 - On a web page, a link or button that is not in the controls list: look, then click its x,y.
-  Use ctrl+f with the words you want, or scroll, to bring it into view. Don't scroll more than 3
-  times in a row without looking.
+  Use ctrl+f with the words you want, or scroll, to bring it into view. Scroll 5 to 8 notches at
+  a time. Don't scroll more than 3 times in a row without looking. To search the web or open a
+  site, type the address or the search words straight into the address bar (ctrl+l) in one chained
+  step; do not click through the page's own search box unless the controls show it is needed.
 - ask: you need the person (missing info, a choice only they can make): put it in "question".
 Be fast and literal. Do ONLY what the goal asks, nothing extra: no extra tabs, formatting, saving,
 selecting, testing or tidying. As soon as the goal is visibly done (for example the text you were
@@ -63,7 +76,7 @@ module.exports = async (req, res) => {
         '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
         '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 10000),
     });
-    const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 250 });
+    const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 350 });
     const id = Number.isInteger(a.id) ? a.id : null;
     send(res, 200, {
       kind: String(a.kind || 'fail'),
@@ -77,6 +90,17 @@ module.exports = async (req, res) => {
       y: num(a.y),
       direction: a.direction == null ? null : String(a.direction).toLowerCase(),
       amount: num(a.amount),
+      then: (Array.isArray(a.then) ? a.then : [])
+        .filter((t) => t && ['key', 'type', 'scroll', 'wait'].includes(String(t.kind)))
+        .slice(0, 3)
+        .map((t) => ({
+          kind: String(t.kind),
+          text: t.text == null ? null : String(t.text),
+          keys: t.keys == null ? null : String(t.keys),
+          label: noDash(t.label),
+          direction: t.direction == null ? null : String(t.direction).toLowerCase(),
+          amount: num(t.amount),
+        })),
     });
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });

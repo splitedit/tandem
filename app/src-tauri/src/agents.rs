@@ -173,6 +173,50 @@ fn mouse_scroll(
     Ok(())
 }
 
+/// Runs one simple follow-up action (key, type, scroll, wait) with no new look at the screen.
+fn quick(shared: &Shared, win: &input::WinInfo, a: &brain::Action) -> Result<String, String> {
+    match a.kind.as_str() {
+        "key" => {
+            let keys = a.keys.clone().unwrap_or_default();
+            {
+                let _g = input::INPUT_LOCK.lock();
+                ensure_front(win)?;
+                input::press_keys(&keys)?;
+            }
+            // A new page or the address bar needs a moment before the next keys land.
+            std::thread::sleep(Duration::from_millis(if keys.to_lowercase().contains("enter") { 350 } else { 120 }));
+            Ok(format!("pressed {keys}"))
+        }
+        "type" => {
+            let text = a.text.clone().unwrap_or_default();
+            {
+                let _g = input::INPUT_LOCK.lock();
+                ensure_front(win)?;
+                input::type_text(&text);
+            }
+            std::thread::sleep(Duration::from_millis(80));
+            Ok(format!("typed \"{text}\" where the focus is"))
+        }
+        "scroll" => {
+            let amount = a.amount.unwrap_or(5).clamp(1, 15);
+            let dir = a.direction.clone().unwrap_or_else(|| "down".into());
+            let (down, right) = match dir.as_str() {
+                "up" => (-amount, 0),
+                "left" => (0, -amount),
+                "right" => (0, amount),
+                _ => (amount, 0),
+            };
+            mouse_scroll(shared, win, win.x + win.w / 2, win.y + win.h / 2, down, right)
+                .map(|_| format!("scrolled {dir} {amount}"))
+        }
+        "wait" => {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok("waited".into())
+        }
+        other => Err(format!("{other} can't follow another action")),
+    }
+}
+
 pub fn open(target: &str) -> Result<(), String> {
     // The target comes from an AI model, so it never gets to chain commands.
     if target.chars().any(|c| "&|<>^%\"`\r\n".contains(c)) {
@@ -321,7 +365,7 @@ fn agent(
             let (cx, cy) = n.center();
             show_cursor(cx, cy, &label);
             // Let the cursor fly there before acting, so you can follow along.
-            std::thread::sleep(Duration::from_millis(140));
+            std::thread::sleep(Duration::from_millis(100));
         } else if let (Some(x), Some(y)) = (action.x, action.y) {
             // No control to point at: fly to the spot the AI picked on the screenshot.
             show_cursor(
@@ -329,7 +373,7 @@ fn agent(
                 (f64::from(y) * shot_scale) as i32,
                 &label,
             );
-            std::thread::sleep(Duration::from_millis(140));
+            std::thread::sleep(Duration::from_millis(100));
         }
 
         if action.risky {
@@ -395,6 +439,7 @@ fn agent(
                 mouse_scroll(shared, &win, px, py, down, right)
                     .map(|_| format!("scrolled {dir} {amount}"))
             }
+            "type" if action.id.is_none() => quick(shared, &win, &action),
             "type" => {
                 let i = action.id.ok_or("type needs an id")?;
                 let text = action.text.clone().unwrap_or_default();
@@ -463,10 +508,33 @@ fn agent(
             }
             other => Err(format!("unknown action {other}")),
         };
+        let first_ok = result.is_ok();
         history.push(match result {
             Ok(s) => s,
             Err(e) => format!("FAILED: {e}"),
         });
+        // Follow-up actions the AI was sure about run straight away, with no new look at the screen:
+        // that is what makes it feel like a person who knows what they're doing.
+        if first_ok && !action.risky && !action.then.is_empty() {
+            for next in action.then.iter().take(3) {
+                if shared.cancelled(run_id) {
+                    return Err("stopped".into());
+                }
+                if !next.label.trim().is_empty() {
+                    if let Some(n) = &target {
+                        let (cx, cy) = n.center();
+                        show_cursor(cx, cy, &next.label);
+                    }
+                }
+                match quick(shared, &win, next) {
+                    Ok(s) => history.push(s),
+                    Err(e) => {
+                        history.push(format!("FAILED: {e}"));
+                        break;
+                    }
+                }
+            }
+        }
         if history.len() > 24 {
             history.drain(..history.len() - 24);
         }

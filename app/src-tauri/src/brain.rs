@@ -194,6 +194,10 @@ pub struct Action {
     /// How many wheel notches to scroll.
     #[serde(default)]
     pub amount: Option<i32>,
+    /// Follow-up actions that run straight after this one without looking again (key, type,
+    /// scroll, wait), so a whole "go to the address bar, type it, press enter" is one step.
+    #[serde(default)]
+    pub then: Vec<Action>,
 }
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {

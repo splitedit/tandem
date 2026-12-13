@@ -162,11 +162,16 @@ function noDash(s) {
 }
 
 function extraBody() {
+  let user = {};
   try {
-    return JSON.parse(process.env.LLM_EXTRA_BODY || '{}');
+    user = JSON.parse(process.env.LLM_EXTRA_BODY || '{}');
   } catch (e) {
-    return {};
+    user = {};
   }
+  // DeepSeek models can "think" first, which burns the whole token budget and leaves an empty answer
+  // ("finish: length, 0 chars") and makes every step slow. Thinking is off unless LLM_EXTRA_BODY says otherwise.
+  const base = provider() === 'deepseek' ? { thinking: { type: 'disabled' } } : {};
+  return { ...base, ...user };
 }
 
 // Reasoning models spend tokens thinking before they answer, so a small limit can leave an empty
