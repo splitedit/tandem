@@ -166,7 +166,6 @@
       theme(el, w.color);
       layer.insertBefore(el, layer.firstChild);
       wins[w.id] = el;
-      requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('on')));
     }
     const on = el.classList.contains('on') ? ' on' : '';
     el.className = 'win ' + w.status + (w.y < 58 ? ' inside' : '') + on;
@@ -174,6 +173,18 @@
     el.style.top = w.y + 'px';
     el.style.width = w.w + 'px';
     el.style.height = w.h + 'px';
+    // Wait for the app to finish opening: the glow only appears once the window has kept the
+    // same position and size for a moment, so it always matches the window it surrounds.
+    const key = [w.x, w.y, w.w, w.h].join(',');
+    if (el.dataset.rect !== key) {
+      el.dataset.rect = key;
+      if (!el.classList.contains('on')) {
+        clearTimeout(el._settle);
+        el._settle = setTimeout(() => {
+          if (wins[w.id] === el && el.dataset.rect === key && w.w > 60 && w.h > 60) el.classList.add('on');
+        }, 700);
+      }
+    }
     const app = appName(w.app);
     el.querySelector('.what').innerHTML = esc((WORDS[w.status] || '') + app);
     if (el.dataset.status !== w.status) {
@@ -185,8 +196,9 @@
   T.event.listen('clear', () => {
     for (const k of Object.keys(wins)) {
       const el = wins[k];
+      clearTimeout(el._settle);
       el.classList.remove('on');
-      setTimeout(() => el.remove(), 550);
+      setTimeout(() => el.remove(), 950);
       delete wins[k];
     }
     for (const k of Object.keys(cursors)) {
