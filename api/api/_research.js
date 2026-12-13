@@ -1,9 +1,10 @@
 // Web research for questions and "find me ..." requests: search the web, read the top pages,
 // and answer from what they actually say. Much faster and more reliable than an agent scrolling
 // through pages in the browser.
-//   TAVILY_API_KEY   optional, best results (tavily.com)
-//   BRAVE_API_KEY    optional (Brave Search API)
-//   with neither, DuckDuckGo's plain HTML results are used.
+//   TAVILY_API_KEY     first choice (tavily.com)
+//   FIRECRAWL_API_KEY  backup when Tavily fails or its credits run out; also reads pages that block a plain fetch
+//   BRAVE_API_KEY      optional third choice (Brave Search API)
+//   with none of them working, DuckDuckGo's plain HTML results are used.
 'use strict';
 const { claudeJson, noDash, pickModel } = require('./_lib');
 
@@ -31,29 +32,50 @@ const decode = (s) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-async function search(q) {
-  if (process.env.TAVILY_API_KEY) {
-    const r = await timed('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ api_key: process.env.TAVILY_API_KEY, query: q, max_results: 6, include_answer: true }),
-    }, 8000);
-    const j = await r.json();
-    return {
-      answer: j.answer || '',
-      results: (j.results || []).map((x) => ({ title: x.title, url: x.url, snippet: String(x.content || '').slice(0, 500) })),
-    };
-  }
-  if (process.env.BRAVE_API_KEY) {
-    const r = await timed('https://api.search.brave.com/res/v1/web/search?count=8&q=' + encodeURIComponent(q), {
-      headers: { accept: 'application/json', 'x-subscription-token': process.env.BRAVE_API_KEY },
-    }, 8000);
-    const j = await r.json();
-    return {
-      answer: '',
-      results: (((j.web || {}).results) || []).map((x) => ({ title: decode(x.title), url: x.url, snippet: decode(x.description) })),
-    };
-  }
+const rows = (list) =>
+  (list || [])
+    .filter((x) => x && /^https?:\/\//.test(x.url || ''))
+    .map((x) => ({ title: decode(x.title), url: x.url, snippet: decode(x.content || x.description || x.snippet || '').slice(0, 500) }));
+
+async function tavily(q) {
+  const r = await timed('https://api.tavily.com/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.TAVILY_API_KEY },
+    body: JSON.stringify({ query: q, max_results: 6, include_answer: true }),
+  }, 8000);
+  if (!r.ok) throw new Error('tavily ' + r.status); // 401/429/432/433 = bad key, rate limit or credits used up
+  const j = await r.json();
+  const results = rows(j.results);
+  if (!results.length) throw new Error('tavily empty');
+  return { answer: j.answer || '', results };
+}
+
+async function firecrawlSearch(q) {
+  const r = await timed('https://api.firecrawl.dev/v2/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.FIRECRAWL_API_KEY },
+    body: JSON.stringify({ query: q, limit: 6 }),
+  }, 10000);
+  if (!r.ok) throw new Error('firecrawl ' + r.status);
+  const j = await r.json();
+  const d = j.data || {};
+  const results = rows(Array.isArray(d) ? d : d.web);
+  if (!results.length) throw new Error('firecrawl empty');
+  return { answer: '', results };
+}
+
+async function brave(q) {
+  const r = await timed('https://api.search.brave.com/res/v1/web/search?count=8&q=' + encodeURIComponent(q), {
+    headers: { accept: 'application/json', 'x-subscription-token': process.env.BRAVE_API_KEY },
+  }, 8000);
+  if (!r.ok) throw new Error('brave ' + r.status);
+  const j = await r.json();
+  const results = rows(((j.web || {}).results) || []);
+  if (!results.length) throw new Error('brave empty');
+  return { answer: '', results };
+}
+
+async function duckduckgo(q) {
   const r = await timed('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), { headers: { 'user-agent': UA } }, 8000);
   const html = await r.text();
   const results = [];
@@ -70,8 +92,64 @@ async function search(q) {
   return { answer: '', results };
 }
 
-// The readable text of a page, plus its download-looking links (for "find the download link").
+// Try each search service in order; the next one takes over when one errors, times out,
+// returns nothing, or is out of credits.
+async function search(q) {
+  const chain = [];
+  if (process.env.TAVILY_API_KEY) chain.push(['tavily', tavily]);
+  if (process.env.FIRECRAWL_API_KEY) chain.push(['firecrawl', firecrawlSearch]);
+  if (process.env.BRAVE_API_KEY) chain.push(['brave', brave]);
+  chain.push(['duckduckgo', duckduckgo]);
+  let last = null;
+  for (const [name, fn] of chain) {
+    try {
+      const out = await fn(q);
+      if (out.results.length) {
+        out.via = name;
+        return out;
+      }
+    } catch (e) {
+      last = e;
+      console.error('search via ' + name + ' failed: ' + (e && e.message));
+    }
+  }
+  return { answer: '', results: [], via: 'none', error: last && last.message };
+}
+
+// Firecrawl reads pages that block a plain fetch or are built by scripts.
+async function firecrawlRead(url) {
+  if (!process.env.FIRECRAWL_API_KEY) return null;
+  try {
+    const r = await timed('https://api.firecrawl.dev/v2/scrape', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.FIRECRAWL_API_KEY },
+      body: JSON.stringify({ url, formats: ['markdown', 'links'], onlyMainContent: true }),
+    }, 12000);
+    if (!r.ok) return null;
+    const d = ((await r.json()) || {}).data || {};
+    const text = String(d.markdown || '').replace(/\s+/g, ' ').slice(0, 5000);
+    const links = [];
+    for (const l of d.links || []) {
+      const href = typeof l === 'string' ? l : l && l.url;
+      if (href && /^https?:\/\//.test(href) && /download|\.exe|\.msi|\.dmg|\.zip|\.apk/i.test(href) && links.length < 25) {
+        links.push({ text: '', url: href });
+      }
+    }
+    return text ? { url, text, links } : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function readPage(url) {
+  const plain = await readPlain(url);
+  // Pages that block a plain fetch, or that are built by scripts, come back thin: use Firecrawl for those.
+  if (plain && plain.text.length > 400) return plain;
+  return (await firecrawlRead(url)) || plain;
+}
+
+// The readable text of a page, plus its download-looking links (for "find the download link").
+async function readPlain(url) {
   try {
     const r = await timed(url, { headers: { 'user-agent': UA, accept: 'text/html' }, redirect: 'follow' }, 3500);
     const ct = r.headers.get('content-type') || '';
