@@ -143,7 +143,57 @@ pub fn find_exact(query: &str) -> Option<App> {
     }
 }
 
+const BROWSERS: [&str; 6] = ["chrome", "edge", "firefox", "brave", "opera", "vivaldi"];
+
+fn browser_name(app: &App) -> Option<&'static str> {
+    let n = app.name.to_lowercase();
+    BROWSERS.iter().copied().find(|b| n.contains(b))
+}
+
+/// The profile Chrome used last, read from its own settings file. Starting Chrome on that profile
+/// skips the "Who's using Chrome?" screen, which an agent could not get past.
+#[cfg(windows)]
+fn chrome_last_profile() -> Option<String> {
+    let base = std::env::var("LOCALAPPDATA").ok()?;
+    let text = std::fs::read_to_string(format!("{base}\\Google\\Chrome\\User Data\\Local State")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let p = v.get("profile")?.get("last_used")?.as_str()?.trim().to_string();
+    // It becomes a command line option, so only plain folder names are accepted.
+    let ok = !p.is_empty() && p.len() < 40 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '_' || c == '-');
+    ok.then_some(p)
+}
+
+#[cfg(windows)]
+fn chrome_exe() -> Option<std::path::PathBuf> {
+    ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().find_map(|var| {
+        let p = std::path::PathBuf::from(std::env::var(var).ok()?).join("Google\\Chrome\\Application\\chrome.exe");
+        p.is_file().then_some(p)
+    })
+}
+
 pub fn launch(app: &App) -> Result<(), String> {
+    // A browser that is already open is brought to the front, never opened again as a second window.
+    if let Some(b) = browser_name(app) {
+        let existing = crate::input::windows()
+            .into_iter()
+            .find(|w| crate::input::is_browser_title(&w.title) && w.title.to_lowercase().contains(b));
+        if let Some(w) = existing {
+            crate::input::bring_to_front(w.hwnd);
+            return Ok(());
+        }
+        #[cfg(windows)]
+        if b == "chrome" {
+            if let (Some(exe), Some(profile)) = (chrome_exe(), chrome_last_profile()) {
+                if std::process::Command::new(exe)
+                    .arg(format!("--profile-directory={profile}"))
+                    .spawn()
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
     std::process::Command::new("explorer.exe")
         .arg(format!("shell:AppsFolder\\{}", app.id))
         .spawn()
