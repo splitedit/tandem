@@ -14,6 +14,7 @@ mod flow;
 mod hotkey;
 mod input;
 mod live;
+mod record;
 mod screen;
 mod speak;
 mod state;
@@ -46,6 +47,7 @@ fn main() {
             apps::refresh_in_background();
             brain::keep_warm(shared.cfg.clone());
             hotkey::start(app.handle().clone(), shared.clone());
+            record::start(app.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!());

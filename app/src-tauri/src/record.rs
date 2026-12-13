@@ -1,0 +1,273 @@
+// Mouse recorder. Press Ctrl+Alt+R, use your mouse as you normally would, press it again.
+// Saved to %APPDATA%\Tandem\recordings\mouse-<time>.json:
+//   every move (with its time), every click, drag and scroll, and for each click or scroll the
+//   window and the control under the cursor ("Untitled - Paint", Button "Oval").
+// Only the mouse is recorded. Keys are never stored: the keyboard is watched only to notice the
+// Ctrl+Alt+R shortcut. Moves made by Tandem itself are ignored, so a recording is you, not it.
+use tauri::AppHandle;
+
+pub fn start(app: AppHandle) {
+    imp::start(app);
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Mutex, OnceLock};
+    use tauri::AppHandle;
+    use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetAncestor, GetMessageW, GetSystemMetrics,
+        GetWindowTextW, SetWindowsHookExW, TranslateMessage, WindowFromPoint, GA_ROOT,
+        KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN,
+        WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+        WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SYSKEYDOWN,
+    };
+
+    enum Msg {
+        Toggle,
+        Ev(Ev),
+    }
+
+    struct Ev {
+        kind: &'static str,
+        button: &'static str,
+        x: i32,
+        y: i32,
+        t: u32,
+        delta: i32,
+    }
+
+    static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
+    static RECORDING: AtomicBool = AtomicBool::new(false);
+    static LAST_MOVE: AtomicU32 = AtomicU32::new(0);
+
+    fn send(m: Msg) {
+        if let Some(t) = TX.get() {
+            if let Ok(tx) = t.lock() {
+                let _ = tx.send(m);
+            }
+        }
+    }
+
+    unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam.0 != 0 && RECORDING.load(Ordering::Relaxed) {
+            // SAFETY: for WH_MOUSE_LL, lparam points at an MSLLHOOKSTRUCT for this call.
+            let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            // Bit 0 of flags: the move was sent by a program (Tandem, a script), not a hand.
+            if m.flags & 1 == 0 {
+                let (kind, button): (&'static str, &'static str) = match wparam.0 as u32 {
+                    WM_MOUSEMOVE => ("move", ""),
+                    WM_LBUTTONDOWN => ("down", "left"),
+                    WM_LBUTTONUP => ("up", "left"),
+                    WM_RBUTTONDOWN => ("down", "right"),
+                    WM_RBUTTONUP => ("up", "right"),
+                    WM_MBUTTONDOWN => ("down", "middle"),
+                    WM_MBUTTONUP => ("up", "middle"),
+                    WM_MOUSEWHEEL => ("wheel", ""),
+                    WM_MOUSEHWHEEL => ("hwheel", ""),
+                    _ => ("", ""),
+                };
+                let keep = if kind == "move" {
+                    // About one move every 4 ms is plenty to follow a hand.
+                    let last = LAST_MOVE.load(Ordering::Relaxed);
+                    let ok = m.time.wrapping_sub(last) >= 4;
+                    if ok {
+                        LAST_MOVE.store(m.time, Ordering::Relaxed);
+                    }
+                    ok
+                } else {
+                    !kind.is_empty()
+                };
+                if keep {
+                    send(Msg::Ev(Ev {
+                        kind,
+                        button,
+                        x: m.pt.x,
+                        y: m.pt.y,
+                        t: m.time,
+                        delta: i32::from((m.mouseData >> 16) as u16 as i16),
+                    }));
+                }
+            }
+        }
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam.0 != 0 {
+            // SAFETY: for WH_KEYBOARD_LL, lparam points at a KBDLLHOOKSTRUCT for this call.
+            let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            let msg = wparam.0 as u32;
+            let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            if down && kb.vkCode == 0x52 && kb.flags.0 & LLKHF_INJECTED.0 == 0 {
+                let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } as u16 & 0x8000 != 0;
+                let alt = unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } as u16 & 0x8000 != 0;
+                if ctrl && alt {
+                    send(Msg::Toggle);
+                    // Keep the shortcut from reaching the app in front.
+                    return LRESULT(1);
+                }
+            }
+        }
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    /// The window and the control under a point, for the clicks and scrolls.
+    fn describe(auto: Option<&uiautomation::UIAutomation>, x: i32, y: i32) -> (String, String, String) {
+        let window = unsafe {
+            let h = WindowFromPoint(POINT { x, y });
+            let root = GetAncestor(h, GA_ROOT);
+            let mut buf = [0u16; 200];
+            let n = GetWindowTextW(if root.0.is_null() { h } else { root }, &mut buf);
+            String::from_utf16_lossy(&buf[..n.max(0) as usize])
+        };
+        let (mut name, mut role) = (String::new(), String::new());
+        if let Some(a) = auto {
+            if let Ok(el) = a.element_from_point(uiautomation::types::Point::new(x, y)) {
+                name = el.get_name().unwrap_or_default().chars().take(80).collect();
+                role = el.get_localized_control_type().unwrap_or_default();
+            }
+        }
+        (window, name, role)
+    }
+
+    fn save(events: &[serde_json::Value], first_t: u32) -> Result<std::path::PathBuf, String> {
+        let dir = std::env::var_os("APPDATA")
+            .map(|d| std::path::PathBuf::from(d).join("Tandem").join("recordings"))
+            .ok_or("no APPDATA folder")?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let count = |k: &str| events.iter().filter(|e| e["kind"] == k).count();
+        let last_t = events.last().and_then(|e| e["t"].as_u64()).unwrap_or(0);
+        let doc = serde_json::json!({
+            "recorded_at": secs,
+            "screen": unsafe { [GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)] },
+            "first_tick": first_t,
+            "summary": {
+                "milliseconds": last_t,
+                "moves": count("move"),
+                "mouse_downs": count("down"),
+                "wheel_notches": count("wheel") + count("hwheel"),
+            },
+            "events": events,
+        });
+        let path = dir.join(format!("mouse-{secs}.json"));
+        std::fs::write(&path, serde_json::to_vec(&doc).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
+    pub fn start(app: AppHandle) {
+        let (tx, rx) = channel::<Msg>();
+        let _ = TX.set(Mutex::new(tx));
+        // Collects the events, looks up what was under the cursor, and writes the file.
+        std::thread::spawn(move || {
+            let auto = uiautomation::UIAutomation::new().ok();
+            let mut events: Vec<serde_json::Value> = Vec::new();
+            let mut first: Option<u32> = None;
+            while let Ok(m) = rx.recv() {
+                match m {
+                    Msg::Toggle => {
+                        if !RECORDING.load(Ordering::SeqCst) {
+                            events.clear();
+                            first = None;
+                            RECORDING.store(true, Ordering::SeqCst);
+                            crate::ui::pill(
+                                &app,
+                                "agents",
+                                "Recording your mouse. Press Ctrl+Alt+R to stop.",
+                                1,
+                            );
+                            crate::live::note("mouse recording started");
+                        } else {
+                            RECORDING.store(false, Ordering::SeqCst);
+                            // Anything the hook already queued is still saved.
+                            while let Ok(Msg::Ev(e)) = rx.try_recv() {
+                                push(&mut events, &mut first, auto.as_ref(), e);
+                            }
+                            match save(&events, first.unwrap_or(0)) {
+                                Ok(p) => {
+                                    crate::live::note(&format!(
+                                        "mouse recording saved: {} ({} events)",
+                                        p.display(),
+                                        events.len()
+                                    ));
+                                    crate::ui::pill(&app, "done", "Saved your mouse recording.", 0);
+                                }
+                                Err(e) => {
+                                    crate::live::note(&format!("mouse recording failed: {e}"));
+                                    crate::ui::pill(&app, "error", "Could not save the recording.", 0);
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(1800));
+                            crate::ui::pill(&app, "idle", "", 0);
+                        }
+                    }
+                    Msg::Ev(e) => {
+                        if RECORDING.load(Ordering::SeqCst) {
+                            push(&mut events, &mut first, auto.as_ref(), e);
+                        }
+                    }
+                }
+            }
+        });
+        // The hooks need a thread with a message loop.
+        std::thread::spawn(|| unsafe {
+            let module = GetModuleHandleW(None).ok();
+            let hinst = module.map(|m| windows::Win32::Foundation::HINSTANCE(m.0));
+            if SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), hinst, 0).is_err()
+                || SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), hinst, 0).is_err()
+            {
+                eprintln!("Tandem: could not install the mouse recorder hooks");
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+    }
+
+    fn push(
+        events: &mut Vec<serde_json::Value>,
+        first: &mut Option<u32>,
+        auto: Option<&uiautomation::UIAutomation>,
+        e: Ev,
+    ) {
+        let t0 = *first.get_or_insert(e.t);
+        let mut v = serde_json::json!({
+            "t": e.t.wrapping_sub(t0),
+            "kind": e.kind,
+            "x": e.x,
+            "y": e.y,
+        });
+        if !e.button.is_empty() {
+            v["button"] = e.button.into();
+        }
+        if e.kind == "wheel" || e.kind == "hwheel" {
+            v["delta"] = e.delta.into();
+        }
+        // What was under the cursor, for the moments that matter (not every tiny move).
+        if e.kind != "move" {
+            let (window, name, role) = describe(auto, e.x, e.y);
+            v["window"] = window.into();
+            v["control"] = name.into();
+            v["role"] = role.into();
+        }
+        events.push(v);
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    pub fn start(_app: tauri::AppHandle) {}
+}
