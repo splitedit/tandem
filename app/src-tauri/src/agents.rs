@@ -695,59 +695,62 @@ fn save_as_inner(
     crate::live::note(&format!("save_as: dialog \"{}\" open, saving to {path}", short(&d.title, 40)));
     // 2. The File name box.
     let snap = uia.snapshot(d.hwnd)?;
-    let is_name = |n: &crate::uia::Node| n.name.to_lowercase().starts_with("file name");
-    let name_box = snap
-        .nodes
-        .iter()
-        .position(|n| n.role == "Edit" && is_name(n))
-        .or_else(|| snap.nodes.iter().position(|n| n.role == "ComboBox" && is_name(n)));
-    // Put the path in the box, then READ IT BACK. Some apps (Notepad) take the value silently and
-    // then keep their own auto-made name, so a "worked" answer is not trusted until it is seen.
-    let same = |got: &str| got.trim().eq_ignore_ascii_case(path.trim());
-    let mut filled = false;
-    if let Some(i) = name_box {
-        if snap.set_text(i, &path).unwrap_or(false) {
-            std::thread::sleep(Duration::from_millis(150));
-            filled = snap.value_of(i).map(|v| same(&v)).unwrap_or(false);
+    // Two steps, the way Windows expects: type the FOLDER and press Enter (the box jumps there),
+    // then type only the file NAME. Pasting a whole path into Notepad's box did not stick: the
+    // box kept its own auto-made name and Windows asked to replace some other file.
+    let p = std::path::Path::new(&path);
+    let dir = p.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+    let fname = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+    let box_text = |t: &str, enter: bool| -> Result<(), String> {
+        let _g = input::INPUT_LOCK.lock();
+        ensure_front(win)?;
+        input::press_keys("alt+n")?; // jumps to the File name box
+        std::thread::sleep(Duration::from_millis(150));
+        input::press_keys("ctrl+a")?;
+        input::type_text(t);
+        std::thread::sleep(Duration::from_millis(120));
+        if enter {
+            input::press_keys("enter")?;
+        }
+        Ok(())
+    };
+    if !dir.is_empty() {
+        box_text(&dir, true)?;
+        std::thread::sleep(Duration::from_millis(800));
+        if input::dialog_of(win.hwnd).is_none() {
+            return Err(format!("the Save as box closed while I was moving it to {dir}. Nothing was saved. Look at the screen before trying again"));
         }
     }
+    let same = |got: &str| got.trim().eq_ignore_ascii_case(fname.trim());
     let mut shown = String::new();
-    if !filled {
-        // Keyboard: alt+n jumps to the File name box. Paste first, then type key by key.
-        for typed in [false, true] {
-            {
-                let _g = input::INPUT_LOCK.lock();
-                ensure_front(win)?;
-                input::press_keys("alt+n")?;
-                std::thread::sleep(Duration::from_millis(150));
-                input::press_keys("ctrl+a")?;
-                if typed {
-                    input::type_text(&path);
-                } else {
-                    put_text(&path);
-                }
+    let mut verified = false;
+    let mut ok = false;
+    for _ in 0..2 {
+        box_text(&fname, false)?;
+        std::thread::sleep(Duration::from_millis(300));
+        match uia.focused_text() {
+            Some(got) if same(&got) => {
+                verified = true;
+                ok = true;
+                break;
             }
-            std::thread::sleep(Duration::from_millis(300));
-            match uia.focused_text() {
-                Some(got) if same(&got) => {
-                    filled = true;
-                    break;
-                }
-                Some(got) => shown = got,
-                None => {
-                    filled = true; // cannot read it back, so the disk check decides
-                    break;
-                }
+            Some(got) => shown = got,
+            None => {
+                // The box cannot be read back. Go on, but the "replace?" check below and the
+                // file check on disk still catch a wrong name, and nothing is replaced unasked.
+                ok = true;
+                break;
             }
         }
     }
-    if !filled {
-        crate::live::note(&format!("save_as: the File name box shows \"{}\", not the path. Not pressing Save", short(&shown, 80)));
+    if !ok {
+        crate::live::note(&format!("save_as: the File name box shows \"{}\", not {fname}. Not pressing Save", short(&shown, 80)));
         return Err(format!(
-            "the File name box shows \"{}\" instead of {path}, so I did NOT press Save (it would save under the wrong name or folder). Do not call save_as again. Click the File name box yourself, or tell the person",
+            "the File name box shows \"{}\" instead of {fname}, so I did NOT press Save (it would save under the wrong name). Do not call save_as again. Click the File name box yourself, or tell the person",
             short(&shown, 80)
         ));
     }
+    crate::live::note(&format!("save_as: folder {dir}, name {fname}, read back: {}", if verified { "yes" } else { "not readable" }));
     std::thread::sleep(Duration::from_millis(200));
     // 3. Save.
     let save_btn = snap.nodes.iter().position(|n| n.role == "Button" && n.name.trim().eq_ignore_ascii_case("save"));
@@ -801,7 +804,10 @@ fn save_as_inner(
                         let _ = input::press_keys("esc");
                     }
                 }
-                crate::live::note(&format!("save_as: Windows asked about a different file than {file}; said No"));
+                crate::live::note(&format!(
+                    "save_as: Windows asked about a different file than {file}; said No. Box text: \"{}\"",
+                    short(&qs.text.replace(['\r', '\n'], " "), 240)
+                ));
                 return Err(format!(
                     "Windows asked about replacing a DIFFERENT file than {file}, so the Save as box was not set to {path}. I said No and closed it; nothing was replaced. Do not call save_as again"
                 ));
@@ -1213,6 +1219,20 @@ fn agent_inner(
             });
         }
         let target = action.id.and_then(|i| snap.nodes.get(i).cloned());
+        // In a Save as box, clicking a file in the list copies that file's name into the File
+        // name box (and later asks to replace it). Saving goes through save_as instead.
+        if matches!(action.kind.as_str(), "invoke" | "click") && target.as_ref().map_or(false, |n| n.role == "ListItem") {
+            if let Some(dq) = input::dialog_of(win.hwnd) {
+                if dq.title.to_lowercase().contains("save") {
+                    crate::live::note(&format!("refused click on a file in the \"{}\" list", short(&dq.title, 30)));
+                    history.push(format!(
+                        "REFUSED: clicking \"{}\" in a Save as list would put that file's name in the File name box. Use the save_as action with the full path instead",
+                        label
+                    ));
+                    continue;
+                }
+            }
+        }
         if let Some(n) = &target {
             let (cx, cy) = n.center();
             show_cursor(cx, cy, &label);
