@@ -254,9 +254,47 @@ fn agent(
     color: &str,
     spec: &AgentSpec,
 ) -> Result<String, String> {
+    let mut history: Vec<String> = Vec::new();
+    let r = agent_inner(app, shared, run_id, id, name, color, spec, &mut history);
+    // Every finished job is saved to the memory database (when the server has one), so later jobs
+    // can see what was tried and what happened. A stopped job is left out: the person cancelled it.
+    let (ok, outcome) = match &r {
+        Ok(s) => (true, s.clone()),
+        Err(e) => (false, e.clone()),
+    };
+    if outcome != "stopped" {
+        crate::brain::remember(
+            &shared.cfg,
+            serde_json::json!({
+                "agent": name,
+                "window": spec.window,
+                "goal": spec.goal,
+                "ok": ok,
+                "outcome": outcome,
+                "steps": history,
+            }),
+        );
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn agent_inner(
+    app: &AppHandle,
+    shared: &Arc<Shared>,
+    run_id: u64,
+    id: usize,
+    name: &str,
+    color: &str,
+    spec: &AgentSpec,
+    history: &mut Vec<String>,
+) -> Result<String, String> {
     let uia = crate::uia::Uia::new()?;
     let mut win = find_or_launch(spec, run_id, shared)?;
-    let mut history: Vec<String> = Vec::new();
+    // What the screen looked like after the last step, so the next step can be told whether the last
+    // one actually changed anything (the AI could not tell that a new tab had opened, and kept going).
+    let mut last_fp: u64 = 0;
+    let mut pending_effect = false;
     let mut recent: Vec<String> = Vec::new();
     let mut look_next = false;
     // How much the last screenshot was shrunk, so clicks on it land on the real screen.
@@ -319,6 +357,23 @@ fn agent(
             (snap, shot)
         });
         let snap = snap?;
+        let fp = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            snap.text.hash(&mut h);
+            h.finish()
+        };
+        if pending_effect {
+            if let Some(last) = history.last_mut() {
+                last.push_str(if fp == last_fp {
+                    " (the screen did not change after this)"
+                } else {
+                    " (the screen changed after this, so it worked)"
+                });
+            }
+        }
+        last_fp = fp;
+        pending_effect = false;
         let shot = match shot_result {
             Some(Ok((b64, scale))) => {
                 shot_scale = scale;
@@ -564,9 +619,10 @@ fn agent(
                 }
             }
         }
-        if history.len() > 24 {
-            history.drain(..history.len() - 24);
+        if history.len() > 60 {
+            history.drain(..history.len() - 60);
         }
+        pending_effect = !matches!(action.kind.as_str(), "look" | "wait" | "ask");
         std::thread::sleep(Duration::from_millis(60));
     }
     show_window(&win, "failed");

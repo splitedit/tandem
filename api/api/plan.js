@@ -4,6 +4,7 @@
 'use strict';
 const { visionOn, allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
 const { research } = require('./_research');
+const { recentRuns } = require('./_memory');
 
 const SYSTEM = `You are the planner inside Tandem, a voice assistant that lives on a Windows PC.
 The person held the Windows key and spoke a request. You get what they said, the window they
@@ -56,9 +57,13 @@ module.exports = async (req, res) => {
     const b = await readJson(req);
     const content = [];
     if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));
+    const recent = await recentRuns(6);
     content.push({
       type: 'text',
       text:
+        (recent.length
+          ? 'Recent jobs from memory (newest first). Use them for "do that again" or "like before", and if the same job FAILED, plan a different approach instead of repeating it:\n' + recent.join('\n') + '\n\n'
+          : '') +
         (Array.isArray(b.previous) && b.previous.length ? 'Conversation so far (oldest first):\n' + b.previous.slice(-8).join('\n') + '\n\n' : '') +
         'Request: ' + String(b.transcript || '').slice(0, 2000) +
         '\n\nWindow in front: ' + String(b.foreground || '') +

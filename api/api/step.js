@@ -57,6 +57,7 @@ action did not work, try one other way (click instead of invoke, or look), then 
 Set "risky": true, with a clear "question", for anything that sends, submits, posts, publishes,
 pays, buys, deletes, installs, or closes unsaved work. Never type passwords or card numbers: ask.
 Look at "history": don't repeat an action that FAILED the same way; try another route.
+A past step may end with a note about the screen. "(the screen changed after this, so it worked)" means that step is done: never do it again (for example, a new tab that opened stays open, do not open another). "(the screen did not change after this)" means it did nothing: try a different action.
 Write like a careful person: complete sentences with proper punctuation. Never use em dashes or en dashes (the long dash characters) in anything you write. Use a comma, a full stop, a colon or brackets instead.`;
 
 // A whole number, or null when the model left it out.

@@ -233,6 +233,23 @@ pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
     Ok(a)
 }
 
+/// Saves a finished job to the server's memory database. Fire and forget: if there is no database,
+/// or the server is slow, the person never notices.
+pub fn remember(cfg: &Config, record: serde_json::Value) {
+    let Ok(u) = url(cfg, "/api/memory") else { return };
+    let key = cfg.api_key.clone();
+    std::thread::spawn(move || {
+        if let Ok(c) = client() {
+            let _ = c
+                .post(u)
+                .header("x-tandem-key", key)
+                .timeout(Duration::from_secs(10))
+                .json(&record)
+                .send();
+        }
+    });
+}
+
 /// While the app is open, pings the server every couple of minutes so its functions stay warm and
 /// the first request after a quiet spell doesn't wait for a cold start.
 pub fn keep_warm(cfg: Config) {
