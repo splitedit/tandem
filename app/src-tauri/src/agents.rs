@@ -318,17 +318,82 @@ fn quick(
     }
 }
 
+/// A controls-list line without its number, position and indentation, so the same control compares
+/// equal before and after a click even when the numbering shifted.
+fn norm_line(l: &str) -> String {
+    let t = l.trim();
+    let t = t.split_once("] ").map(|(_, r)| r).unwrap_or(t);
+    t.split(" @").next().unwrap_or(t).to_string()
+}
+
+fn short(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// A plain-words account of what changed after a click: empty means nothing visibly did.
+fn what_changed(old_text: &str, new_text: &str, old_title: &str, hwnd: isize) -> String {
+    use std::collections::HashSet;
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(w) = input::info(hwnd) {
+        if !w.title.is_empty() && w.title != old_title {
+            parts.push(format!("window title is now \"{}\"", short(&w.title, 80)));
+        }
+    }
+    let front = input::foreground();
+    if front != 0 && front != hwnd {
+        if let Some(f) = input::info(front) {
+            if !f.title.is_empty() {
+                parts.push(format!("another window is now in front: \"{}\"", short(&f.title, 80)));
+            }
+        }
+    }
+    if !old_text.is_empty() {
+        let old: HashSet<String> = old_text.lines().map(norm_line).collect();
+        let new: HashSet<String> = new_text.lines().map(norm_line).collect();
+        let added: Vec<&String> = new.iter().filter(|l| !old.contains(*l)).collect();
+        let gone = old.iter().filter(|l| !new.contains(*l)).count();
+        if !added.is_empty() {
+            let mut ex: Vec<String> = added.iter().map(|l| short(l, 60)).collect();
+            ex.sort();
+            parts.push(format!(
+                "{} new controls appeared, e.g. {}",
+                added.len(),
+                ex.iter().take(3).cloned().collect::<Vec<_>>().join(" | ")
+            ));
+        }
+        if gone > 0 {
+            parts.push(format!("{gone} controls went away"));
+        }
+    }
+    parts.join("; ")
+}
+
 /// After a click the agent stops for this long before doing anything else, so a page, tab or
 /// dialog has time to open and the next step looks at the result instead of clicking again.
 const CLICK_WAIT_MS: u64 = 3000;
+/// The shorter pause when the clicked control reported that it took.
+const CLICK_QUICK_MS: u64 = 800;
 
 fn is_click_kind(kind: &str) -> bool {
     matches!(kind, "invoke" | "click" | "double_click" | "right_click")
 }
 
-/// Waits out CLICK_WAIT_MS in small slices, so Stop still works at once.
-fn wait_after_click(shared: &Shared, run_id: u64) {
-    let mut left = CLICK_WAIT_MS;
+/// How long to wait after the click that was just reported: the full time, unless the control itself
+/// said it took ("selected" or "on"), when a short pause is enough.
+fn click_wait_ms(history: &[String]) -> u64 {
+    let took = history
+        .last()
+        .map_or(false, |l| l.contains("(selected") || l.contains("(on"));
+    if took {
+        CLICK_QUICK_MS
+    } else {
+        CLICK_WAIT_MS
+    }
+}
+
+/// Waits in small slices, so Stop still works at once.
+fn wait_after_click(shared: &Shared, run_id: u64, ms: u64) {
+    let mut left = ms;
     while left > 0 && !shared.cancelled(run_id) {
         let d = left.min(100);
         std::thread::sleep(Duration::from_millis(d));
@@ -422,6 +487,8 @@ fn agent_inner(
     // What the screen looked like after the last step, so the next step can be told whether the last
     // one actually changed anything (the AI could not tell that a new tab had opened, and kept going).
     let mut last_fp: u64 = 0;
+    let mut last_text = String::new();
+    let mut last_title = win.title.clone();
     let mut pending_effect = false;
     let mut recent: Vec<String> = Vec::new();
     let mut look_next = false;
@@ -514,18 +581,27 @@ fn agent_inner(
             h.finish()
         };
         if pending_effect {
+            // What actually changed, so the agent knows whether the click did anything: the window
+            // title, another window coming to the front, and which controls appeared or went away.
+            let evidence = what_changed(&last_text, &snap.text, &last_title, win.hwnd);
             if let Some(last) = history.last_mut() {
                 let took = last.contains("(selected") || last.contains("(on");
-                last.push_str(if took {
-                    " (the control now reports it is selected or on, so it worked: move on to the next thing)"
-                } else if fp == last_fp {
-                    " (the controls list looked the same after this: fine for picking a tool, colour or option, so treat it as done and do NOT repeat it; for anything else try a different action)"
+                let changed = fp != last_fp || !evidence.is_empty();
+                if took {
+                    last.push_str(" (the control now reports it is selected or on, so it worked: move on to the next thing)");
+                } else if changed {
+                    last.push_str(" (the screen changed after this, so it worked)");
                 } else {
-                    " (the screen changed after this, so it worked)"
-                });
+                    last.push_str(" (nothing changed on screen after this: same window title, no other window, same controls. Either it picked an option that shows no change, or the click missed. Use a look action to check the screenshot before clicking anything else. Do NOT go and click other tabs or links hoping for a change)");
+                }
+                if !evidence.is_empty() {
+                    last.push_str(&format!(" [after the click: {evidence}]"));
+                }
             }
         }
         last_fp = fp;
+        last_text = snap.text.clone();
+        last_title = input::info(win.hwnd).map(|w| w.title).unwrap_or_else(|| last_title.clone());
         pending_effect = false;
         let shot = match shot_result {
             Some(Ok((b64, scale, origin))) => {
@@ -886,7 +962,7 @@ fn agent_inner(
         // The first click gets its 3 seconds before the follow-ups start.
         let mut waited = false;
         if first_ok && !action.risky && !action.then.is_empty() && is_click_kind(action.kind.as_str()) {
-            wait_after_click(shared, run_id);
+            wait_after_click(shared, run_id, click_wait_ms(history));
             waited = true;
         }
         if first_ok && !action.risky && !action.then.is_empty() {
@@ -905,10 +981,10 @@ fn agent_inner(
                         let clicked = is_click_kind(next.kind.as_str());
                         history.push(s);
                         if clicked {
-                            wait_after_click(shared, run_id);
+                            wait_after_click(shared, run_id, click_wait_ms(history));
                             waited = true;
                             if let Some(l) = history.last_mut() {
-                                l.push_str(" [clicked, then waited 3 seconds for the screen to react]");
+                                l.push_str(" [clicked, then paused for the screen to react]");
                             }
                         }
                     }
@@ -927,14 +1003,14 @@ fn agent_inner(
         // the agent does not click the same thing again or go on to open other tabs.
         if first_ok && is_click_kind(action.kind.as_str()) {
             if !waited {
-                wait_after_click(shared, run_id);
+                wait_after_click(shared, run_id, click_wait_ms(history));
             }
             if shared.cancelled(run_id) {
                 return Err("stopped".into());
             }
             if let Some(l) = history.last_mut() {
-                if !l.contains("waited 3 seconds") {
-                    l.push_str(" [clicked, then waited 3 seconds for the screen to react. Look at the screen now before clicking anything else]");
+                if !l.contains("paused for the screen") {
+                    l.push_str(" [clicked, then paused for the screen to react. Look at the screen now before clicking anything else]");
                 }
             }
         }
