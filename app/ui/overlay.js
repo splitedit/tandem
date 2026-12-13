@@ -23,7 +23,7 @@
     el.style.setProperty('--a', a);
     el.style.setProperty('--b', b);
     el.style.setProperty('--c', c);
-    el.style.setProperty('--glow', a + '99');
+    el.style.setProperty('--glow', a + '55');
     el.style.setProperty('--shade', b + '55');
   };
 

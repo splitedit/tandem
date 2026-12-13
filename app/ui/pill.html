@@ -5,22 +5,22 @@
 <title>Tandem</title>
 <style>
 html,body{margin:0;height:100%;background:transparent;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none;overflow:hidden}
-.pill{--a:#22d3ee;--b:#7c6cff;--c:#e879f9;margin:8px auto 0;width:calc(100% - 28px);height:60px;box-sizing:border-box;display:flex;align-items:center;gap:13px;padding:0 12px 0 14px;border-radius:999px;border:1px solid transparent;background:linear-gradient(#171925,#0f1018) padding-box,linear-gradient(120deg,var(--a),rgba(255,255,255,.12) 35%,rgba(255,255,255,.08) 65%,var(--b)) border-box;color:#f4f5fb;box-shadow:0 8px 20px rgba(8,10,24,.34),0 0 14px color-mix(in srgb,var(--b) 30%,transparent)}
+.pill{--a:#22d3ee;--b:#7c6cff;--c:#e879f9;margin:8px auto 0;width:calc(100% - 28px);height:60px;box-sizing:border-box;display:flex;align-items:center;gap:13px;padding:0 12px 0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:linear-gradient(135deg,rgba(255,255,255,.18),rgba(255,255,255,.04) 42%,rgba(255,255,255,.1)),rgba(16,18,30,.52);color:#f7f8fc;text-shadow:0 1px 2px rgba(8,10,24,.4);box-shadow:inset 0 1px 0 rgba(255,255,255,.38),inset 0 -1px 0 rgba(255,255,255,.07),0 8px 24px rgba(8,10,24,.26)}
 .pill.in{animation:arrive .5s cubic-bezier(.2,1.35,.35,1) both}
 @keyframes arrive{from{opacity:0;transform:translateY(-14px) scale(.88)}}
 .pill.agents{--a:#fb923c;--b:#f43f5e;--c:#fbbf24}
 .pill.ask{--a:#fbbf24;--b:#fb923c;--c:#fde68a}
 .pill.done{--a:#34d399;--b:#2dd4bf;--c:#a7f3d0}
 .pill.error{--a:#fb7185;--b:#f43f5e;--c:#fda4af}
-.orb{position:relative;width:32px;height:32px;flex-shrink:0;background:linear-gradient(135deg,var(--a),var(--b),var(--c));animation:morph 2.4s ease-in-out infinite;box-shadow:0 0 16px color-mix(in srgb,var(--b) 60%,transparent)}
-.orb::after{content:"";position:absolute;inset:0;border-radius:inherit;background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.6),transparent 46%)}
+.orb{position:relative;width:32px;height:32px;flex-shrink:0;border:1px solid rgba(255,255,255,.45);background:radial-gradient(circle at 32% 26%,rgba(255,255,255,.85),rgba(255,255,255,.12) 34%,transparent 56%),linear-gradient(135deg,color-mix(in srgb,var(--a) 55%,transparent),color-mix(in srgb,var(--b) 55%,transparent),color-mix(in srgb,var(--c) 45%,transparent));box-shadow:inset 0 -4px 8px rgba(255,255,255,.12),0 0 10px color-mix(in srgb,var(--b) 35%,transparent);animation:morph 2.4s ease-in-out infinite}
+.orb::after{content:none}
 @keyframes morph{0%,100%{border-radius:58% 42% 50% 50%/50% 55% 45% 50%;scale:1}25%{scale:1.1}50%{border-radius:42% 58% 55% 45%/58% 42% 58% 42%;scale:.95}75%{scale:1.06}}
 @keyframes shim{0%{background-position:150% 0}100%{background-position:-50% 0}}
-.pill.thinking #head{width:fit-content;background:linear-gradient(100deg,#8b90ad 30%,#fff 50%,#8b90ad 70%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shim 1.8s linear infinite}
+.pill.thinking #head{width:fit-content;background:linear-gradient(100deg,rgba(255,255,255,.55) 30%,#fff 50%,rgba(255,255,255,.55) 70%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shim 1.8s linear infinite}
 .pill.listening .orb{animation-duration:1.6s}
 .txt{flex:1;min-width:0;line-height:1.3}
 .txt b{display:block;font-size:13.5px;font-weight:600}
-.txt span{display:block;font-size:12.5px;color:#a6a9bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.txt span{display:block;font-size:12.5px;color:rgba(255,255,255,.75);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .txt span:empty{display:none}
 .bars{display:none;align-items:center;gap:3px;height:26px}
 .pill.listening .bars{display:flex;margin-right:8px}
