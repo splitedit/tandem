@@ -68,7 +68,8 @@ impl Guard {
                 parts.push("you are back on a screen you were on before, so you may be going round in a circle. Try something new instead of repeating the same steps".into());
             } else if n >= 3 {
                 parts.push(format!(
-                    "this is the {n}th time you are back on this same screen. You are stuck in a loop. Stop and think of a completely different way, or finish with fail and say what is blocking you"
+                    "this is the {} time you are back on this same screen. You are stuck in a loop. Stop and think of a completely different way, or finish with fail and say what is blocking you",
+                    ordinal(n)
                 ));
             }
         }
@@ -196,4 +197,16 @@ mod tests {
         }
         assert!(g.take().is_none());
     }
+}
+
+/// 3 -> "3rd", 4 -> "4th", 11 -> "11th", 22 -> "22nd".
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 100, n % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }

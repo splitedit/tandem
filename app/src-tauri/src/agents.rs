@@ -199,7 +199,13 @@ fn snap_to_control(snap: &crate::uia::Snapshot, px: i32, py: i32) -> (i32, i32, 
 /// What the click hit, in words the agent can use: ` on Button "Oval" (selected)`.
 fn what_is_at(uia: &crate::uia::Uia, x: i32, y: i32) -> String {
     uia.describe_at(x, y)
-        .map(|d| format!(" on {d}"))
+        .map(|d| {
+            if d.contains("\"Tandem\"") {
+                " on Tandem's own window, NOT the app (the click did not reach the control; try again or use a keyboard shortcut)".to_string()
+            } else {
+                format!(" on {d}")
+            }
+        })
         .unwrap_or_default()
 }
 
@@ -988,6 +994,10 @@ fn agent_inner(
             "done" => {
                 show_window(&win, "done");
                 show_cursor(win.x + win.w - 60, win.y + 50, "done");
+                crate::live::note(&format!(
+                    "{name}: finished (done): {}",
+                    action.text.clone().unwrap_or_default().chars().take(120).collect::<String>()
+                ));
                 return Ok(action.text.clone().unwrap_or_default());
             }
             "ask" => {
@@ -1008,6 +1018,10 @@ fn agent_inner(
             }
             "fail" => {
                 show_window(&win, "failed");
+                crate::live::note(&format!(
+                    "{name}: gave up (fail): {}",
+                    action.text.clone().unwrap_or_default().chars().take(120).collect::<String>()
+                ));
                 return Err(action
                     .text
                     .clone()

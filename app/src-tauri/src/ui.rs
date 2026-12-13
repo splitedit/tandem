@@ -27,6 +27,7 @@ pub fn place_windows(app: &AppHandle) {
     }
     if let Some(pill) = app.get_webview_window("pill") {
         let _ = pill.set_focusable(false);
+        let _ = pill.set_ignore_cursor_events(true);
         if let Ok(Some(m)) = pill.primary_monitor() {
             let s = m.scale_factor();
             let w = (PILL_W * s) as u32;
@@ -190,6 +191,10 @@ pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count
     }
     let bubble_only = matches!(state, "thinking" | "done");
     if let Some(w) = app.get_webview_window("pill") {
+        // The pill sits at the top of the screen, over toolbars and colour palettes. Only a
+        // question (Yes/No) needs clicks; the rest of the time clicks must pass straight through
+        // to the app underneath, or the agent clicks the pill instead of the control. Esc stops.
+        let _ = w.set_ignore_cursor_events(state != "ask");
         if state == "idle" || bubble_only {
             let _ = w.hide();
         } else {
