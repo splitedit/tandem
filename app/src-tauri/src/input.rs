@@ -514,6 +514,12 @@ mod imp {
         cb.set_text(text).map_err(|e| e.to_string())
     }
 
+    /// The text on the clipboard now, so a copy can be checked before it is pasted.
+    pub fn get_clipboard() -> Result<String, String> {
+        let cb = uiautomation::clipboards::Clipboard::open().map_err(|e| e.to_string())?;
+        cb.get_text().map_err(|e| e.to_string())
+    }
+
     /// Visible, titled top-level windows, front to back, not counting Tandem's own.
     pub fn windows() -> Vec<WinInfo> {
         let mut hs: Vec<isize> = Vec::new();
@@ -567,6 +573,9 @@ mod imp {
         false
     }
     pub fn set_clipboard(_t: &str) -> Result<(), String> {
+        Err("Windows only".into())
+    }
+    pub fn get_clipboard() -> Result<String, String> {
         Err("Windows only".into())
     }
     pub fn class_of(_h: isize) -> String {

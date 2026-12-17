@@ -218,15 +218,31 @@ fn find_or_launch(
         }
         return Err(format!("couldn't find a window called \"{}\"", spec.window));
     };
+    // A web app (Telegram Web) may already be open in a browser tab whose window title says
+    // something else: use that tab instead of opening the site again.
+    let web = launch.trim();
+    let host = if web.contains("://") || web.to_lowercase().starts_with("www.") { host_of(web) } else { None };
+    if let Some(h) = &host {
+        if let Some(w) = browser_with(h, &spec.window, shared) {
+            crate::live::note(&format!("{}: found {h} open in a browser tab", spec.window));
+            return Ok(w);
+        }
+    }
     open(launch)?;
     // Big apps such as video editors can take many seconds to show their window.
-    for _ in 0..300 {
+    for n in 0..300 {
         if shared.cancelled(run_id) {
             return Err("stopped".into());
         }
         std::thread::sleep(Duration::from_millis(100));
         if let Some(w) = input::find_window(&spec.window) {
             return Ok(w);
+        }
+        // The site opened in a tab whose title does not name the app: match it by its address.
+        if n % 15 == 14 {
+            if let Some(w) = host.as_deref().and_then(|h| browser_with(h, &spec.window, shared)) {
+                return Ok(w);
+            }
         }
     }
     Err(format!(
@@ -652,21 +668,21 @@ fn quick(
         }
         "key" => {
             let keys = a.keys.clone().unwrap_or_default();
-            {
+            let done = {
                 let _g = input::INPUT_LOCK.lock();
                 ensure_front(win)?;
-                input::press_keys(&keys)?;
-            }
+                press_agent_keys(uia, win, &keys)?
+            };
             // A new page or the address bar needs a moment before the next keys land.
             std::thread::sleep(Duration::from_millis(if keys.to_lowercase().contains("enter") { 350 } else { 120 }));
-            Ok(format!("pressed {keys}"))
+            Ok(done)
         }
         "type" => {
             let text = a.text.clone().unwrap_or_default();
             let how = {
                 let _g = input::INPUT_LOCK.lock();
                 ensure_front(win)?;
-                put_text(&text)
+                put_text_in(uia, win, &text)
             };
             let check = check_text(uia, &text);
             Ok(format!("{how} \"{}\" where the focus is{check}", short(&text, 200)))
@@ -804,6 +820,339 @@ fn put_text(text: &str) -> &'static str {
     input::type_text(text);
     std::thread::sleep(Duration::from_millis(80));
     "typed"
+}
+
+thread_local! {
+    /// This agent's name and goal, for the checks that run deep inside a step.
+    static AGENT: std::cell::RefCell<(String, String)> = const { std::cell::RefCell::new((String::new(), String::new())) };
+}
+
+fn agent_name() -> String {
+    AGENT.with(|a| a.borrow().0.clone())
+}
+
+fn agent_goal() -> String {
+    AGENT.with(|a| a.borrow().1.to_lowercase())
+}
+
+/// The last long text an agent wrote into Notepad (the research summary), so a later paste can
+/// check it copied the right thing.
+static SUMMARY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// After a long paste into a window that is not Notepad: that window and how the box must start.
+/// Enter is not pressed there while the box shows something else.
+static PASTE_WANT: std::sync::Mutex<Option<(isize, String)>> = std::sync::Mutex::new(None);
+
+/// The file open in a Notepad window, from its title ("tandem.log - Notepad" gives "tandem.log",
+/// an empty string for an untitled tab). None when the window is not Notepad.
+fn notepad_file(title: &str) -> Option<String> {
+    let t = title.trim();
+    if t.eq_ignore_ascii_case("notepad") {
+        return Some(String::new());
+    }
+    let (f, app) = t.rsplit_once(" - ")?;
+    if !app.trim().eq_ignore_ascii_case("notepad") {
+        return None;
+    }
+    Some(f.trim().trim_start_matches('*').trim().to_lowercase())
+}
+
+/// A file that is never where an agent's text goes unless the goal names it: the app's own log
+/// (tandem.log), any other log, and settings files.
+fn not_ours_file(file: &str) -> bool {
+    let f = file.trim().trim_start_matches('*').trim().to_lowercase();
+    let f = f.split(" (").next().unwrap_or(&f).trim().to_string();
+    [".log", ".ini", ".cfg", ".conf", ".json", ".toml", ".yaml", ".yml", ".reg", ".env", ".bat", ".cmd", ".ps1"]
+        .iter()
+        .any(|e| f.ends_with(e))
+}
+
+/// The start of a long text, squashed, used to check that a box or document holds it.
+fn text_start(t: &str) -> String {
+    squash(t).chars().take(60).collect()
+}
+
+/// Notepad sanity check, run just before a long text goes into Notepad (input lock held, Notepad in
+/// front). When the open tab is the app's log, another log or settings file, or holds other text,
+/// it opens a new tab (ctrl+n) so nothing is written into a file that isn't ours.
+fn notepad_new_tab_if_not_ours(uia: &crate::uia::Uia, win: &input::WinInfo, text: &str) -> String {
+    let title = input::info(win.hwnd).map(|i| i.title).unwrap_or_else(|| win.title.clone());
+    let Some(file) = notepad_file(&title) else { return String::new() };
+    let want = text_start(text);
+    if want.chars().count() < 40 {
+        return String::new();
+    }
+    let goal = agent_goal();
+    if !file.is_empty() && goal.contains(&file) {
+        return String::new();
+    }
+    let have = squash(&uia.document_text(win.hwnd).unwrap_or_default());
+    let have_start: String = have.chars().take(60).collect();
+    let reason = if not_ours_file(&file) {
+        "it is not a file of ours"
+    } else if !have.is_empty() && !have.contains(&want) && !want.starts_with(&have_start) && !goal.contains("append") {
+        "it already holds other text"
+    } else {
+        return String::new();
+    };
+    if input::press_keys("ctrl+n").is_err() {
+        return String::new();
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    let shown = if file.is_empty() { "untitled".to_string() } else { file };
+    crate::live::note(&format!("{}: opened a new Notepad tab: the open one ({shown}) {reason}", agent_name()));
+    format!(" (opened a new Notepad tab first: the open one, {shown}, {reason})")
+}
+
+/// Puts a text where the focus is, after the Notepad check. A long text written into Notepad is kept
+/// as the summary; a long text put anywhere else makes Enter wait until the box shows it.
+/// Call with the input lock held and the window in front.
+fn put_text_in(uia: &crate::uia::Uia, win: &input::WinInfo, text: &str) -> String {
+    let title = input::info(win.hwnd).map(|i| i.title).unwrap_or_else(|| win.title.clone());
+    let in_notepad = notepad_file(&title).is_some();
+    let first = if in_notepad { notepad_new_tab_if_not_ours(uia, win, text) } else { String::new() };
+    let how = put_text(text);
+    let start = text_start(text);
+    if start.chars().count() >= 40 {
+        if in_notepad {
+            if let Ok(mut s) = SUMMARY.lock() {
+                *s = Some(text.to_string());
+            }
+        } else if let Ok(mut w) = PASTE_WANT.lock() {
+            *w = Some((win.hwnd, start));
+        }
+    }
+    format!("{how}{first}")
+}
+
+/// Finds the Notepad tab that holds the summary: never a log or settings file, and, when an agent
+/// wrote a summary this session, the tab that holds it (another tab with text when none does).
+/// It may switch Notepad to that tab. Gives the window, the tab's file and its text.
+fn find_notepad_text(uia: &crate::uia::Uia) -> Option<(input::WinInfo, String, String)> {
+    let pads: Vec<input::WinInfo> = input::windows().into_iter().filter(|w| notepad_file(&w.title).is_some()).collect();
+    if pads.is_empty() {
+        return None;
+    }
+    let want = SUMMARY.lock().ok().and_then(|s| s.clone()).map(|s| text_start(&s));
+    let good = |file: &str, text: &str, strict: bool| -> bool {
+        let t = squash(text);
+        if t.chars().count() < 20 || not_ours_file(file) {
+            return false;
+        }
+        match (&want, strict) {
+            (Some(w), true) => t.contains(w.as_str()),
+            _ => true,
+        }
+    };
+    let passes: &[bool] = if want.is_some() { &[true, false] } else { &[false] };
+    for &strict in passes {
+        for p in &pads {
+            let file = notepad_file(&p.title).unwrap_or_default();
+            if let Some(t) = uia.document_text(p.hwnd) {
+                if good(&file, &t, strict) {
+                    return Some((p.clone(), file, t));
+                }
+            }
+            // The summary may be in another tab: look through the tabs that are not logs.
+            let Ok(snap) = uia.snapshot(p.hwnd) else { continue };
+            for (i, n) in snap.nodes.iter().enumerate() {
+                if n.role != "TabItem" {
+                    continue;
+                }
+                let tab = n.name.trim().trim_start_matches('*').trim().to_lowercase();
+                if not_ours_file(&tab) || (!file.is_empty() && tab.starts_with(&file)) {
+                    continue;
+                }
+                if snap.invoke(i).unwrap_or(false) {
+                    std::thread::sleep(Duration::from_millis(400));
+                    if let Some(t) = uia.document_text(p.hwnd) {
+                        if good(&tab, &t, strict) {
+                            let w = input::info(p.hwnd).unwrap_or_else(|| p.clone());
+                            return Some((w, tab, t));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Goes to the Notepad tab that holds the summary, selects all and copies it, and comes back to
+/// `back`, so what gets pasted is a fresh copy and never something left on the clipboard.
+/// Call with the input lock held. Gives the copied text.
+fn recopy_from_notepad(uia: &crate::uia::Uia, back: &input::WinInfo) -> Result<String, String> {
+    let name = agent_name();
+    let Some((pad, file, text)) = find_notepad_text(uia) else {
+        if let Some(s) = SUMMARY.lock().ok().and_then(|s| s.clone()) {
+            input::set_clipboard(&s)?;
+            crate::live::note(&format!("{name}: the summary is not open in Notepad any more, so the copy kept from when it was written was used"));
+            return Ok(s);
+        }
+        return Err("couldn't find the text in Notepad to copy (no open tab holds it; tandem.log and other log or settings files don't count). Nothing was pasted".into());
+    };
+    let mut copied = false;
+    if input::bring_to_front(pad.hwnd) {
+        std::thread::sleep(Duration::from_millis(300));
+        if input::press_keys("ctrl+a").is_ok() {
+            std::thread::sleep(Duration::from_millis(80));
+            if input::press_keys("ctrl+c").is_ok() {
+                std::thread::sleep(Duration::from_millis(250));
+                copied = input::get_clipboard().map(|c| text_start(&c) == text_start(&text)).unwrap_or(false);
+            }
+            let _ = input::press_keys("ctrl+home");
+        }
+    }
+    if !copied {
+        // The keys did not reach the document: put the same text on the clipboard directly.
+        input::set_clipboard(&text)?;
+    }
+    ensure_front(back)?;
+    std::thread::sleep(Duration::from_millis(300));
+    let shown = if file.is_empty() { "untitled".to_string() } else { file };
+    crate::live::note(&format!("{name}: went back to Notepad ({shown}), selected all and copied it again"));
+    Ok(text)
+}
+
+fn is_paste(keys: &str) -> bool {
+    matches!(keys.to_lowercase().replace(' ', "").as_str(), "ctrl+v" | "control+v")
+}
+
+fn is_enter(keys: &str) -> bool {
+    matches!(keys.to_lowercase().trim(), "enter" | "return")
+}
+
+/// Whether a paste here should first copy the text again from Notepad: the goal is about Notepad's
+/// text and this window is not Notepad.
+fn paste_from_notepad(win: &input::WinInfo) -> bool {
+    let title = input::info(win.hwnd).map(|i| i.title).unwrap_or_else(|| win.title.clone());
+    notepad_file(&title).is_none()
+        && agent_goal().contains("notepad")
+        && input::windows().iter().any(|w| notepad_file(&w.title).is_some())
+}
+
+/// Presses an agent's keys (input lock held, window in front), with two guards:
+/// a paste whose text should come from Notepad copies it again from Notepad first, clears the box,
+/// pastes, and checks the box shows it (again up to 3 times); Enter is not pressed in a box that
+/// was pasted into while it shows something else.
+fn press_agent_keys(uia: &crate::uia::Uia, win: &input::WinInfo, keys: &str) -> Result<String, String> {
+    let name = agent_name();
+    if is_paste(keys) && paste_from_notepad(win) {
+        let mut seen = String::new();
+        for attempt in 1..=3 {
+            let text = recopy_from_notepad(uia, win)?;
+            let want = text_start(&text);
+            // Clear the box first, so a saved draft or an old paste is not sent with it.
+            let before = uia.focused_text().map(|b| squash(&b)).unwrap_or_default();
+            if !before.is_empty() {
+                input::press_keys("ctrl+a")?;
+                std::thread::sleep(Duration::from_millis(60));
+                input::press_keys("delete")?;
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            input::press_keys("ctrl+v")?;
+            std::thread::sleep(Duration::from_millis(500));
+            if let Ok(mut w) = PASTE_WANT.lock() {
+                *w = Some((win.hwnd, want.clone()));
+            }
+            match uia.focused_text().map(|b| squash(&b)) {
+                None => {
+                    return Ok("copied the text again from Notepad and pasted it (the box could not be read back to check it)".into());
+                }
+                Some(b) if b.starts_with(&want) => {
+                    return Ok("copied the text again from Notepad and pasted it: the box shows it".into());
+                }
+                Some(b) => {
+                    seen = b.chars().take(80).collect();
+                    crate::live::note(&format!("{name}: after pasting, the box shows \"{seen}\", not the Notepad text (try {attempt}): clearing it and copying again"));
+                    let _ = input::press_keys("ctrl+a");
+                    std::thread::sleep(Duration::from_millis(60));
+                    let _ = input::press_keys("delete");
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            }
+        }
+        return Err(format!(
+            "pasted 3 times, but the box still shows \"{seen}\" and not the Notepad text, so it was cleared. Do not press Enter. Click inside the message box, then press ctrl+v again"
+        ));
+    }
+    if is_enter(keys) {
+        let want = PASTE_WANT.lock().ok().and_then(|w| w.clone());
+        if let Some((h, start)) = want {
+            if h == win.hwnd {
+                if let Some(b) = uia.focused_text().map(|b| squash(&b)) {
+                    if !b.contains(&start) {
+                        let shown: String = b.chars().take(80).collect();
+                        crate::live::note(&format!("{name}: did not press Enter: the box shows \"{shown}\", not the text that was pasted"));
+                        return Err(format!(
+                            "Enter was not pressed: the box shows \"{shown}\" and not the text you meant to send. Press ctrl+v (the text is copied again from Notepad first), then check the box"
+                        ));
+                    }
+                }
+                if let Ok(mut w) = PASTE_WANT.lock() {
+                    *w = None;
+                }
+            }
+        }
+    }
+    input::press_keys(keys).map(|_| format!("pressed {keys}"))
+}
+
+/// The site of a web address, without www ("https://web.telegram.org/k/" gives "web.telegram.org").
+fn host_of(url: &str) -> Option<String> {
+    let u = url.trim();
+    let rest = u.split_once("://").map(|(_, r)| r).unwrap_or(u);
+    if rest.contains(' ') || rest.contains('\\') {
+        return None;
+    }
+    let host = rest.split(['/', '?', '#', ':']).next()?.to_lowercase();
+    let host = host.trim_start_matches("www.").to_string();
+    (host.contains('.')).then_some(host)
+}
+
+/// A browser window that is on `host` already: its address bar shows that site, or one of its tabs is
+/// called like the app (that tab is brought forward). So a site that is open in a tab is used, not
+/// opened again and then looked for by window title.
+fn browser_with(host: &str, hint: &str, shared: &Shared) -> Option<input::WinInfo> {
+    let uia = crate::uia::Uia::new().ok()?;
+    let hint = hint.trim().to_lowercase();
+    let label = host.split('.').rev().nth(1).unwrap_or(host).to_string();
+    let browsers: Vec<input::WinInfo> = input::windows().into_iter().filter(|w| input::is_browser_title(&w.title)).collect();
+    for w in &browsers {
+        let Ok(snap) = uia.snapshot(w.hwnd) else { continue };
+        if address_bar(&snap).and_then(|u| host_of(&u)).is_some_and(|h| h == host || h.ends_with(&format!(".{host}"))) {
+            return Some(w.clone());
+        }
+    }
+    for w in &browsers {
+        let Ok(snap) = uia.snapshot(w.hwnd) else { continue };
+        for (i, n) in snap.nodes.iter().enumerate() {
+            if n.role != "TabItem" {
+                continue;
+            }
+            let nm = n.name.to_lowercase();
+            if !((!hint.is_empty() && nm.contains(&hint)) || nm.contains(&label) || nm.contains(host)) {
+                continue;
+            }
+            let _ = snap.invoke(i);
+            std::thread::sleep(Duration::from_millis(400));
+            let now = input::info(w.hwnd).unwrap_or_else(|| w.clone());
+            if now.title.to_lowercase().contains(&hint) || now.title.to_lowercase().contains(&label) {
+                return Some(now);
+            }
+            if shared.cfg.allow_mouse {
+                let (cx, cy) = n.center();
+                let _g = input::INPUT_LOCK.lock();
+                if input::bring_to_front(w.hwnd) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    input::click(cx, cy, false, false);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+            return Some(input::info(w.hwnd).unwrap_or_else(|| w.clone()));
+        }
+    }
+    None
 }
 
 /// Squashes spaces and line breaks, so "a\r\nb" and "a\nb" compare equal.
@@ -1388,6 +1737,7 @@ fn agent_inner(
     at_step: &mut usize,
     checklist: &mut Vec<(String, bool)>,
 ) -> Result<AgentOut, String> {
+    AGENT.with(|a| *a.borrow_mut() = (name.to_string(), spec.goal.clone()));
     let uia = crate::uia::Uia::new()?;
     let mut win = find_or_launch(spec, run_id, shared)?;
     let _working = WorkingIn::new(win.hwnd);
@@ -1760,6 +2110,34 @@ fn agent_inner(
             for n in action.then.iter_mut() {
                 fill(&mut n.text);
             }
+        } else if action.text.as_deref().is_some_and(|t| t.contains("{{ATTACHED}}"))
+            || action.then.iter().any(|n| n.text.as_deref().is_some_and(|t| t.contains("{{ATTACHED}}")))
+        {
+            // No text was handed to this agent: the text to send is the one in Notepad, copied
+            // fresh, never the words "{{ATTACHED}}" and never whatever is on the clipboard.
+            let fresh = if agent_goal().contains("notepad") {
+                let _g = input::INPUT_LOCK.lock();
+                recopy_from_notepad(&uia, &win).ok()
+            } else {
+                None
+            };
+            match fresh {
+                Some(doc) => {
+                    let fill = |t: &mut Option<String>| {
+                        if let Some(x) = t.as_mut() {
+                            *x = x.replace("{{ATTACHED}}", &doc);
+                        }
+                    };
+                    fill(&mut action.text);
+                    for n in action.then.iter_mut() {
+                        fill(&mut n.text);
+                    }
+                }
+                None => {
+                    history.push("FAILED: there is no attached text in this task, so {{ATTACHED}} means nothing here. Copy the text from where it is (select all, copy), then paste it with ctrl+v".into());
+                    continue;
+                }
+            }
         }
         // The agent's own checklist: set on the first step, ticked off as it goes.
         if checklist.is_empty() && !action.subtasks.is_empty() {
@@ -2074,15 +2452,19 @@ fn agent_inner(
             "type" => {
                 let i = action.id.ok_or("type needs an id")?;
                 let text = action.text.clone().unwrap_or_default();
-                if snap.set_text(i, &text)? {
-                    Ok(format!("set [{i}] to \"{text}\""))
+                // A long text for Notepad goes through the Notepad check (new tab when the open one
+                // is not ours), so it is pasted rather than set straight into the document.
+                let long_into_notepad = text_start(&text).chars().count() >= 40
+                    && notepad_file(&input::info(win.hwnd).map(|w| w.title).unwrap_or_else(|| win.title.clone())).is_some();
+                if !long_into_notepad && snap.set_text(i, &text)? {
+                    Ok(format!("set [{i}] to \"{}\"", short(&text, 200)))
                 } else {
                     let r = {
                         let _g = input::INPUT_LOCK.lock();
                         ensure_front(&win).map(|_| {
                             let _ = snap.focus(i);
                             std::thread::sleep(Duration::from_millis(80));
-                            put_text(&text)
+                            put_text_in(&uia, &win, &text)
                         })
                     };
                     r.map(|how| format!("{how} \"{}\" into [{i}]{}", short(&text, 200), check_text(&uia, &text)))
@@ -2096,7 +2478,7 @@ fn agent_inner(
                         let _ = snap.focus(i);
                     }
                     std::thread::sleep(Duration::from_millis(80));
-                    input::press_keys(&keys).map(|_| format!("pressed {keys}"))
+                    press_agent_keys(&uia, &win, &keys)
                 })
             }
             "drag" => {
