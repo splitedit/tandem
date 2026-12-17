@@ -11,6 +11,7 @@
 //   LLM_EXTRA_BODY     optional JSON merged into the request, e.g. {"thinking":{"type":"disabled"}} to switch off
 //                       a reasoning model's thinking (faster, and no empty answers)
 //   LLM_VISION          true to send screenshots (default: only for anthropic). Leave off for text-only models.
+//   LLM_TIMEOUT_MS      longest wait for one model call before it is tried again (default 25000)
 'use strict';
 
 function allowed(req, res) {
@@ -87,31 +88,89 @@ function extractJson(text) {
   return JSON.parse(text.slice(a, b + 1));
 }
 
+function providerName() {
+  const p = provider();
+  return p === 'anthropic' ? 'Anthropic' : p === 'deepseek' ? 'DeepSeek' : 'the AI model';
+}
+
+// An error that is worth trying again: the connection dropped, the call timed out, the provider is
+// busy (429) or had a server error (5xx), or the model answered in prose instead of JSON.
+class ModelError extends Error {
+  constructor(message, kind, extra) {
+    super(message);
+    this.kind = kind; // network | timeout | busy | server | client | prose | empty
+    Object.assign(this, extra || {});
+  }
+}
+
+const JSON_NUDGE = '\nAnswer with one JSON object only: start with { and end with }. No words before or after it.';
+
+async function post(url, headers, body, ms, model) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  let r;
+  try {
+    r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctl.signal });
+  } catch (e) {
+    const cause = e && e.cause ? ' (' + (e.cause.code || e.cause.message || e.cause) + ')' : '';
+    if (ctl.signal.aborted || (e && e.name === 'AbortError')) {
+      throw new ModelError(`${providerName()} (${model}) did not answer within ${Math.round(ms / 1000)} s`, 'timeout');
+    }
+    throw new ModelError(`${providerName()} (${model}) connection failed: ${(e && e.message) || e}${cause}`, 'network');
+  } finally {
+    clearTimeout(timer);
+  }
+  let j = null;
+  let text = '';
+  try {
+    text = await r.text();
+    j = text ? JSON.parse(text) : {};
+  } catch (e) {
+    j = null;
+  }
+  if (!r.ok) {
+    const kind = r.status === 429 ? 'busy' : r.status >= 500 ? 'server' : 'client';
+    throw new ModelError(`${providerName()} (${model}) error ${r.status}: ${(j ? JSON.stringify(j) : text).slice(0, 300)}`, kind);
+  }
+  if (!j) throw new ModelError(`${providerName()} (${model}) sent back something that is not JSON: ${text.slice(0, 200)}`, 'server');
+  return j;
+}
+
+function parseAnswer(raw, finish, model, alt) {
+  try {
+    return extractJson(raw);
+  } catch (e) {
+    if (alt) {
+      try { return extractJson(String(alt)); } catch (_) { /* fall through */ }
+    }
+    const kind = raw.trim() ? 'prose' : 'empty';
+    if (kind === 'prose') console.log(`${providerName()} (${model}) answered in prose, first 300 characters: ${raw.slice(0, 300)}`);
+    throw new ModelError(`${providerName()} (${model}) did not answer in JSON (finish: ${finish || '?'}, ${raw.length} chars)`, kind, { finish });
+  }
+}
+
 // One model call that must answer with a single JSON object. Works with Anthropic or any
 // OpenAI-style API (DeepSeek by default). Pick the models with PLAN_MODEL and STEP_MODEL.
-async function claudeJsonOnce({ model, system, content, maxTokens }) {
+async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nudge }) {
   const p = provider();
+  const sys = system + (nudge ? JSON_NUDGE : '');
   if (p === 'anthropic') {
-    const r = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'x-api-key': process.env.ANTHROPIC_API_KEY || '',
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: maxTokens || 800,
-        system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
-        messages: [{ role: 'user', content }],
-      }),
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error('model error ' + r.status + ': ' + JSON.stringify(j).slice(0, 300));
-    return extractJson((j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''));
+    const j = await post('https://api.anthropic.com/v1/messages', {
+      'x-api-key': process.env.ANTHROPIC_API_KEY || '',
+      'anthropic-version': '2023-06-01',
+      'content-type': 'application/json',
+    }, {
+      model,
+      max_tokens: maxTokens || 800,
+      system: [{ type: 'text', text: sys, cache_control: { type: 'ephemeral' } }],
+      messages: [{ role: 'user', content }],
+    }, timeoutMs, model);
+    const raw = (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+    return parseAnswer(raw, j.stop_reason, model);
   }
 
-  // OpenAI-style chat completions (DeepSeek and others)
+  // OpenAI-style chat completions (DeepSeek and others). response_format json_object makes DeepSeek
+  // answer with JSON; thinking stays off (see extraBody).
   const base = (process.env.LLM_BASE_URL || (p === 'deepseek' ? 'https://api.deepseek.com' : 'https://api.openai.com')).replace(/\/+$/, '');
   const key = process.env.LLM_API_KEY || (p === 'deepseek' ? process.env.DEEPSEEK_API_KEY : '') || '';
   const vision = String(process.env.LLM_VISION || '').toLowerCase() === 'true';
@@ -122,34 +181,20 @@ async function claudeJsonOnce({ model, system, content, maxTokens }) {
     else if (b.type === 'image' && vision) parts.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b.source.data } });
   }
   const userContent = vision ? parts : parts.map((x) => x.text).join('\n');
-  const r = await fetch(base + '/chat/completions', {
-    method: 'POST',
-    headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens || 800,
-      temperature: 0,
-      response_format: { type: 'json_object' },
-      ...extraBody(),
-      messages: [
-        { role: 'system', content: system + '\nRespond with a single valid JSON object only.' },
-        { role: 'user', content: userContent },
-      ],
-    }),
-  });
-  const j = await r.json();
-  if (!r.ok) throw new Error('model error ' + r.status + ': ' + JSON.stringify(j).slice(0, 300));
+  const j = await post(base + '/chat/completions', { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, {
+    model,
+    max_tokens: maxTokens || 800,
+    temperature: 0,
+    response_format: { type: 'json_object' },
+    ...extraBody(),
+    messages: [
+      { role: 'system', content: sys + '\nRespond with a single valid JSON object only.' },
+      { role: 'user', content: userContent },
+    ],
+  }, timeoutMs, model);
   const ch = (j.choices || [])[0] || {};
   const msg = ch.message || {};
-  const raw = String(msg.content || '');
-  try {
-    return extractJson(raw);
-  } catch (e) {
-    if (msg.reasoning_content) {
-      try { return extractJson(String(msg.reasoning_content)); } catch (_) { /* fall through */ }
-    }
-    throw new Error('model did not answer in JSON (finish: ' + (ch.finish_reason || '?') + ', ' + raw.length + ' chars)');
-  }
+  return parseAnswer(String(msg.content || ''), ch.finish_reason, model, msg.reasoning_content);
 }
 
 // Replies use plain punctuation. Turns any em dash (and a spaced en dash) into a comma.
@@ -175,17 +220,40 @@ function extraBody() {
   return { ...base, ...user };
 }
 
-// Reasoning models spend tokens thinking before they answer, so a small limit can leave an empty
-// reply. Give every call extra room, and if it still comes back empty, retry once with much more.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The model call every endpoint uses. It survives a dropped connection: a network error, a timeout,
+// a busy (429) or failing (5xx) provider is tried again with a short pause, up to 3 tries. An answer
+// in prose instead of JSON is tried once more with a "JSON only" nudge, and an empty or cut-off answer
+// once more with much more room. Everything stays inside Vercel's 60 second limit.
 async function claudeJson(opts) {
   const base = opts.maxTokens || 800;
+  const perCall = Math.max(5000, Number(opts.timeoutMs) || Number(process.env.LLM_TIMEOUT_MS) || 25000);
+  const deadline = Date.now() + (Number(opts.budgetMs) || 52000);
+  let tokens = base * 3;
+  let nudge = false;
+  let formatRetry = false;
   let lastErr;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const left = deadline - Date.now();
+    if (attempt > 0 && left < 4000) break;
     try {
-      return await claudeJsonOnce({ ...opts, maxTokens: base * (attempt === 0 ? 3 : 8) });
+      return await claudeJsonOnce({ ...opts, maxTokens: tokens, nudge, timeoutMs: Math.min(perCall, Math.max(3000, left)) });
     } catch (e) {
       lastErr = e;
-      if (!/did not answer in JSON|model error (5\d\d|429)/.test(String(e.message))) throw e;
+      const kind = e && e.kind;
+      if (kind === 'prose' || kind === 'empty') {
+        if (formatRetry) break;
+        formatRetry = true;
+        nudge = true;
+        if (kind === 'empty' || e.finish === 'length') tokens = base * 8;
+        continue;
+      }
+      if (!['network', 'timeout', 'busy', 'server'].includes(kind)) throw e;
+      const tries = attempt + 1;
+      if (tries >= 3) break;
+      console.log(`model call failed (${e.message}), trying again (${tries + 1} of 3)`);
+      await sleep(kind === 'busy' ? 2500 * tries : 800 * tries);
     }
   }
   throw lastErr;

@@ -185,6 +185,15 @@ revoke all on function public.tandem_rate_playbooks(bigint[], boolean) from publ
 grant execute on function public.tandem_touch_app(text, text, text, text) to service_role;
 grant execute on function public.tandem_rate_playbooks(bigint[], boolean) to service_role;
 
+-- The server's service_role key needs these to read and write the tables (a new project does not always
+-- grant them, and without them every save fails with "permission denied").
+grant usage on schema public to service_role;
+grant select, insert, update, delete on
+  public.tandem_runs, public.tandem_steps, public.tandem_tasks, public.tandem_notes,
+  public.tandem_apps, public.tandem_playbooks, public.tandem_corrections
+  to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
 alter table public.tandem_runs        enable row level security;
 alter table public.tandem_steps       enable row level security;
 alter table public.tandem_tasks       enable row level security;

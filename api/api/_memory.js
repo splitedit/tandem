@@ -26,11 +26,17 @@ async function call(path, init, ms) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   try {
-    const r = await fetch(`${c.base}/rest/v1/${path}`, {
-      ...init,
-      signal: ctl.signal,
-      headers: { apikey: c.key, authorization: `Bearer ${c.key}`, 'content-type': 'application/json', ...(init.headers || {}) },
-    });
+    let r;
+    try {
+      r = await fetch(`${c.base}/rest/v1/${path}`, {
+        ...init,
+        signal: ctl.signal,
+        headers: { apikey: c.key, authorization: `Bearer ${c.key}`, 'content-type': 'application/json', ...(init.headers || {}) },
+      });
+    } catch (e) {
+      if (ctl.signal.aborted) throw new Error(`Supabase did not answer within ${Math.round(ms / 1000)} s`);
+      throw new Error(`Supabase connection failed: ${(e && e.message) || e}${e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : ''}`);
+    }
     if (!r.ok) throw new Error(`Supabase said ${r.status}: ${(await r.text()).slice(0, 200)}`);
     return r;
   } finally {
@@ -157,6 +163,18 @@ async function recentRuns(n = 6) {
 async function runsOfJob(jobUid) {
   if (!jobUid) return [];
   return rows(`tandem_runs?select=id,run_uid,agent,app,goal,ok,status,outcome,failed_step,playbook_ids&job_uid=eq.${enc(jobUid)}&order=id.asc`, 3000);
+}
+
+// The newest run saved, for a correction given with no recent job (later, or after the app restarted).
+// This install's own runs come first.
+async function latestRun(installId) {
+  const cols = 'select=id,run_uid,job_uid,agent,app,goal,ok,status,outcome,failed_step,playbook_ids&order=id.desc&limit=1';
+  if (installId) {
+    const mine = await rows(`tandem_runs?${cols}&install_id=eq.${enc(installId)}`, 3000);
+    if (mine.length) return mine[0];
+  }
+  const any = await rows(`tandem_runs?${cols}`, 3000);
+  return any[0] || null;
 }
 
 // ---- steps, tasks, notes, apps ----
@@ -380,7 +398,7 @@ async function openUnknownCorrection(jobUid) {
 
 module.exports = {
   enabled, short, keywordsOf, appKey, topicKey,
-  saveRun, recentRuns, runsOfJob, patch,
+  saveRun, recentRuns, runsOfJob, latestRun, patch,
   logStep, saveTasks, saveNote, resumeNotes, touchApp,
   findPlaybooks, findCorrections, upsertPlaybook, addPitfall, ratePlaybooks,
   addCorrection, openUnknownCorrection,

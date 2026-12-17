@@ -43,7 +43,7 @@ async function tavily(q) {
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.TAVILY_API_KEY },
     body: JSON.stringify({ query: q, max_results: 6, include_answer: true }),
   }, 8000);
-  if (!r.ok) throw new Error('tavily ' + r.status); // 401/429/432/433 = bad key, rate limit or credits used up
+  if (!r.ok) throw new Error('Tavily search error ' + r.status); // 401/429/432/433 = bad key, rate limit or credits used up
   const j = await r.json();
   const results = rows(j.results);
   if (!results.length) throw new Error('tavily empty');
@@ -56,7 +56,7 @@ async function firecrawlSearch(q) {
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.FIRECRAWL_API_KEY },
     body: JSON.stringify({ query: q, limit: 6 }),
   }, 10000);
-  if (!r.ok) throw new Error('firecrawl ' + r.status);
+  if (!r.ok) throw new Error('Firecrawl search error ' + r.status);
   const j = await r.json();
   const d = j.data || {};
   const results = rows(Array.isArray(d) ? d : d.web);
@@ -68,7 +68,7 @@ async function brave(q) {
   const r = await timed('https://api.search.brave.com/res/v1/web/search?count=8&q=' + encodeURIComponent(q), {
     headers: { accept: 'application/json', 'x-subscription-token': process.env.BRAVE_API_KEY },
   }, 8000);
-  if (!r.ok) throw new Error('brave ' + r.status);
+  if (!r.ok) throw new Error('Brave search error ' + r.status);
   const j = await r.json();
   const results = rows(((j.web || {}).results) || []);
   if (!results.length) throw new Error('brave empty');
@@ -125,7 +125,10 @@ async function firecrawlRead(url, max = 5000) {
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.FIRECRAWL_API_KEY },
       body: JSON.stringify({ url, formats: ['markdown', 'links'], onlyMainContent: true }),
     }, 12000);
-    if (!r.ok) return null;
+    if (!r.ok) {
+      console.log('Firecrawl could not read ' + url + ': error ' + r.status);
+      return null;
+    }
     const d = ((await r.json()) || {}).data || {};
     const text = String(d.markdown || '').replace(/\s+/g, ' ').slice(0, max);
     const links = [];
@@ -137,6 +140,7 @@ async function firecrawlRead(url, max = 5000) {
     }
     return text ? { url, text, links } : null;
   } catch (e) {
+    console.log('Firecrawl could not read ' + url + ': ' + (e && e.name === 'AbortError' ? 'no answer within 12 s' : (e && e.message) || e));
     return null;
   }
 }
@@ -223,4 +227,38 @@ async function research(question, previous) {
   return { say: noDash(a.say || ''), open, found: a.found === true };
 }
 
-module.exports = { research, search, readPage, readPlain, firecrawlRead };
+// Tracking parameters that only say where a click came from. They are taken off source links, so the
+// same page is seen as the same source and the links in a summary stay clean.
+const TRACKING = /^(utm_.*|srsltid|gs_lcrp|gs_lp|gs_ssp|oq|aqs|sourceid|ie|ved|ei|sei|sca_esv|sca_upv|fbclid|gclid|gclsrc|dclid|gbraid|wbraid|msclkid|yclid|mc_cid|mc_eid|_hsenc|_hsmi|mkt_tok|igshid|si|ref_src|ref_url|spm|cmpid|rlz|uact|iflsig)$/i;
+
+function cleanUrl(u) {
+  try {
+    const x = new URL(String(u || '').trim());
+    for (const k of [...x.searchParams.keys()]) if (TRACKING.test(k)) x.searchParams.delete(k);
+    // A text fragment (#:~:text=...) only highlights words on the page.
+    if (/^#:~:/.test(x.hash)) x.hash = '';
+    return x.href;
+  } catch (e) {
+    return String(u || '');
+  }
+}
+
+// A search engine's results page is a list of links, never a source in its own right.
+function isSearchPage(u) {
+  try {
+    const x = new URL(String(u || '').trim());
+    const h = x.hostname.toLowerCase().replace(/^www\./, '');
+    const p = x.pathname.toLowerCase();
+    if (/(^|\.)google\.[a-z.]+$/.test(h) && (p === '/search' || p === '/url' || p === '/webhp' || (p === '/' && x.searchParams.has('q')))) return true;
+    if (h === 'bing.com' && (p === '/search' || p.startsWith('/news/search'))) return true;
+    if (/(^|\.)duckduckgo\.com$/.test(h) && (x.searchParams.has('q') || p.startsWith('/html'))) return true;
+    if (/(^|\.)search\.yahoo\.com$/.test(h) || (h === 'search.brave.com') || (h === 'ecosia.org' && p === '/search')) return true;
+    if (h === 'yandex.com' && p.startsWith('/search')) return true;
+    if (h === 'baidu.com' && p === '/s') return true;
+    return false;
+  } catch (e) {
+    return false;
+  }
+}
+
+module.exports = { research, search, readPage, readPlain, firecrawlRead, cleanUrl, isSearchPage };

@@ -7,7 +7,6 @@
   const buddy = document.getElementById('buddy');
   const cursors = {};
   const wins = {};
-  const esc = (s) => String(s || '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
   // Each agent colour sent by the app maps to a three-stop gradient.
   const THEMES = {
@@ -149,29 +148,18 @@
     cur.label = c.label;
   });
 
-  const WORDS = { working: 'Working in ', waiting: 'Waiting for you in ', done: 'Finished in ', failed: 'Stopped in ', show: '' };
-  const ICONS = {
-    working: '<span class="mk g"><i></i><i></i><i></i></span>',
-    waiting: '<svg viewBox="0 0 16 16"><path d="M6 3.5v9M10 3.5v9"/></svg>',
-    done: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>',
-    failed: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
-    show: '<svg viewBox="0 0 16 16"><path d="M3 3l9 4-4 1.5L6.5 13z"/></svg>',
-  };
-  // "Untitled - Notepad" reads better as "Notepad".
-  const appName = (title) => String(title || '').split(/ [-–—|] /).pop().trim() || 'your app';
-
   T.event.listen('agentwin', (e) => {
     const w = e.payload;
     let el = wins[w.id];
     if (!el) {
       el = document.createElement('div');
-      el.innerHTML = '<div class="halo"><i></i></div><div class="rim"></div><div class="chip"><span class="state"></span><span class="what"></span></div>';
+      el.innerHTML = '<div class="halo"><i></i></div><div class="rim"></div>';
       theme(el, w.color);
       layer.insertBefore(el, layer.firstChild);
       wins[w.id] = el;
     }
     const on = el.classList.contains('on') ? ' on' : '';
-    el.className = 'win ' + w.status + (w.y < 58 ? ' inside' : '') + on;
+    el.className = 'win ' + w.status + on;
     el.style.left = w.x + 'px';
     el.style.top = w.y + 'px';
     el.style.width = w.w + 'px';
@@ -187,12 +175,6 @@
           if (wins[w.id] === el && el.dataset.rect === key && w.w > 60 && w.h > 60) el.classList.add('on');
         }, 700);
       }
-    }
-    const app = appName(w.app);
-    el.querySelector('.what').innerHTML = esc((WORDS[w.status] || '') + app);
-    if (el.dataset.status !== w.status) {
-      el.dataset.status = w.status;
-      el.querySelector('.state').innerHTML = ICONS[w.status] || '';
     }
   });
   // Fade everything out instead of blinking it away.

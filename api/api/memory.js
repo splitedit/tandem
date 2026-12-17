@@ -5,7 +5,9 @@
 //   op "tasks"           a run's task list: {run_uid, job_uid, tasks: [{position, kind, title, status, depends_on, result}]}
 //   op "app"             an app was used: {name, window, kind: browser|native|web}
 //   op "feedback"        the person said "good" right after a job: {job_uid}
-//   op "correction"      the person said what went wrong: {job_uid, text, attach: true when it explains an earlier Esc}
+//   op "correction"      the person said what went wrong: {job_uid, text, attach: true when it explains an earlier Esc}.
+//                        With no job_uid (no job finished recently, or the app restarted), it goes with the newest
+//                        run saved, or with no run when there is none.
 // Saved to Supabase when it is set up; otherwise everything answers {ok: true, stored: false}.
 'use strict';
 const { allowed, readJson, send } = require('./_lib');
@@ -54,14 +56,24 @@ async function onFeedback(b) {
   return { stored: true, runs: runs.length };
 }
 
-async function onCorrection(b) {
+async function onCorrection(input) {
+  let b = input;
   const said = String(b.text || '').trim();
   if (!said) return { stored: false };
-  let runs = await mem.runsOfJob(b.job_uid);
-  if (!runs.length) {
+  let runs = b.job_uid ? await mem.runsOfJob(b.job_uid) : [];
+  if (b.job_uid && !runs.length) {
     // The person can explain faster than the stopped run is saved: give the save a moment.
     await new Promise((r) => setTimeout(r, 4000));
     runs = await mem.runsOfJob(b.job_uid);
+  }
+  if (!runs.length) {
+    // No job to go with: the newest run saved, so the correction still has a goal and an app.
+    const latest = await mem.latestRun(b.install_id).catch(() => null);
+    if (latest) {
+      b = { ...b, job_uid: latest.job_uid || null, attach: false };
+      runs = latest.job_uid ? await mem.runsOfJob(latest.job_uid).catch(() => [latest]) : [latest];
+      if (!runs.length) runs = [latest];
+    }
   }
   // The run that went wrong: the failed or stopped one, else the last one of the job.
   const run = runs.find((r) => r.status !== 'done') || runs[runs.length - 1] || null;
@@ -91,7 +103,7 @@ async function onCorrection(b) {
     playbook_id: playbook,
     install_id: b.install_id,
   });
-  if (runs.length) {
+  if (runs.length && b.job_uid) {
     await mem.patch('tandem_runs', `job_uid=eq.${encodeURIComponent(b.job_uid)}`, { rating: 'corrected', rated_at: new Date().toISOString(), ok: false });
     await mem.ratePlaybooks(runs.flatMap((r) => r.playbook_ids || []), false);
   }

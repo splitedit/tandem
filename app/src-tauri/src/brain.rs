@@ -71,8 +71,55 @@ fn check(r: reqwest::blocking::Response) -> Result<reqwest::blocking::Response, 
         Ok(r)
     } else {
         let code = r.status();
+        let path = r.url().path().to_string();
         let body: String = r.text().unwrap_or_default().chars().take(300).collect();
+        // The server's own words go into tandem.log, so the real cause can be read afterwards.
+        crate::live::note(&format!("server error on {path}: {code}: {body}"));
         Err(format!("server said {code}: {body}"))
+    }
+}
+
+/// A failure worth trying again: the connection dropped or timed out, or the server or its AI had a
+/// passing problem (a 5xx or 429 answer, a dropped model connection, an answer that was not JSON).
+fn transient(e: &str) -> bool {
+    let e = e.to_lowercase();
+    e.starts_with("timed out")
+        || e.starts_with("could not connect")
+        || e.starts_with("request failed")
+        || e.contains("server said 5")
+        || e.contains("server said 429")
+        || e.contains("connection")
+        || e.contains("fetch failed")
+        || e.contains("did not answer")
+        || e.contains("error decoding response body")
+}
+
+/// Runs a server call, and tries it again (up to `tries` times in all, with a short pause) when it
+/// failed for a passing reason, instead of ending the whole run on one dropped connection.
+fn retry<T>(what: &str, tries: usize, mut call: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut n = 0;
+    loop {
+        n += 1;
+        match call() {
+            Ok(v) => {
+                if n > 1 {
+                    crate::live::note(&format!("{what} worked on try {n}"));
+                }
+                return Ok(v);
+            }
+            Err(e) if n < tries && transient(&e) => {
+                crate::live::note(&format!(
+                    "{what} failed ({}), trying again ({} of {tries})",
+                    e.chars().take(200).collect::<String>(),
+                    n + 1
+                ));
+                std::thread::sleep(Duration::from_millis(1200 * n as u64));
+            }
+            Err(e) => {
+                crate::live::note(&format!("{what} failed: {}", e.chars().take(300).collect::<String>()));
+                return Err(e);
+            }
+        }
     }
 }
 
@@ -190,13 +237,15 @@ pub struct Plan {
 }
 
 pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
-    let r = client()?
-        .post(url(cfg, "/api/plan")?)
-        .header("x-tandem-key", &cfg.api_key)
-        .json(req)
-        .send()
-        .map_err(|e| e.to_string())?;
-    let p: Plan = check(r)?.json().map_err(|e| e.to_string())?;
+    let p: Plan = retry("planning", 2, || {
+        let r = client()?
+            .post(url(cfg, "/api/plan")?)
+            .header("x-tandem-key", &cfg.api_key)
+            .json(req)
+            .send()
+            .map_err(|e| why(&e))?;
+        check(r)?.json().map_err(|e| e.to_string())
+    })?;
     if let Some(v) = p.vision {
         VISION.store(v, Ordering::Relaxed);
     }
@@ -280,13 +329,15 @@ pub struct Action {
 }
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
-    let r = client()?
-        .post(url(cfg, "/api/step")?)
-        .header("x-tandem-key", &cfg.api_key)
-        .json(req)
-        .send()
-        .map_err(|e| e.to_string())?;
-    let a: Action = check(r)?.json().map_err(|e| e.to_string())?;
+    let a: Action = retry(&format!("{}: asking the AI for the next step", req.agent), 3, || {
+        let r = client()?
+            .post(url(cfg, "/api/step")?)
+            .header("x-tandem-key", &cfg.api_key)
+            .json(req)
+            .send()
+            .map_err(|e| why(&e))?;
+        check(r)?.json().map_err(|e| e.to_string())
+    })?;
     if let Some(v) = a.vision {
         VISION.store(v, Ordering::Relaxed);
     }
@@ -322,14 +373,24 @@ pub fn log(cfg: &Config, op: &str, mut record: serde_json::Value, secs: u64) {
         o.insert("install_id".into(), serde_json::Value::from(cfg.install_id.clone()));
     }
     let key = cfg.api_key.clone();
+    let op = op.to_string();
     std::thread::spawn(move || {
-        if let Ok(c) = client() {
-            let _ = c
-                .post(u)
-                .header("x-tandem-key", key)
-                .timeout(Duration::from_secs(secs))
-                .json(&record)
-                .send();
+        let Ok(c) = client() else { return };
+        // Still fire and forget, but a save that did not work is written to tandem.log with the
+        // server's reason, so a missing key or a database error is not silent any more.
+        match c.post(u).header("x-tandem-key", key).timeout(Duration::from_secs(secs)).json(&record).send() {
+            Ok(r) if r.status().is_success() => {
+                let body = r.text().unwrap_or_default();
+                if body.contains("\"stored\":false") {
+                    crate::live::note(&format!("memory save ({op}) not stored: {}", body.chars().take(200).collect::<String>()));
+                }
+            }
+            Ok(r) => {
+                let code = r.status();
+                let body: String = r.text().unwrap_or_default().chars().take(300).collect();
+                crate::live::note(&format!("memory save ({op}) failed: server said {code}: {body}"));
+            }
+            Err(e) => crate::live::note(&format!("memory save ({op}) failed: {}", why(&e))),
         }
     });
 }
@@ -346,6 +407,46 @@ pub struct Source {
     /// high | low | none: how much was new compared with the notes already taken.
     #[serde(default)]
     pub new_info: String,
+    /// Set by the server for a page that can never be a source, such as a search results page.
+    #[serde(default, skip_serializing)]
+    pub not_source: bool,
+    /// What to tell the agent about such a page.
+    #[serde(default, skip_serializing)]
+    pub say: String,
+}
+
+/// A page address without tracking parts (utm_*, srsltid, gclid and the like, and #:~:text=), so
+/// the same page reached by two links counts as one source. Mirrors cleanUrl on the server.
+pub fn clean_url(u: &str) -> String {
+    const DROP: &[&str] = &[
+        "srsltid", "gs_lcrp", "gs_lp", "gs_ssp", "oq", "aqs", "sourceid", "ie", "ved", "ei", "sei", "sca_esv",
+        "sca_upv", "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "mc_cid",
+        "mc_eid", "_hsenc", "_hsmi", "mkt_tok", "igshid", "si", "ref_src", "ref_url", "spm", "cmpid", "rlz",
+        "uact", "iflsig",
+    ];
+    let (rest, frag) = match u.split_once('#') {
+        Some((a, f)) if !f.starts_with(":~:") => (a, Some(f)),
+        Some((a, _)) => (a, None),
+        None => (u, None),
+    };
+    let mut out = match rest.split_once('?') {
+        Some((base, q)) => {
+            let keep: Vec<&str> = q
+                .split('&')
+                .filter(|p| {
+                    let k = p.split('=').next().unwrap_or("").to_lowercase();
+                    !k.is_empty() && !k.starts_with("utm_") && !DROP.contains(&k.as_str())
+                })
+                .collect();
+            if keep.is_empty() { base.to_string() } else { format!("{base}?{}", keep.join("&")) }
+        }
+        None => rest.to_string(),
+    };
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
 }
 
 #[derive(Deserialize, Default)]
@@ -371,7 +472,7 @@ pub fn read_page(cfg: &Config, mut body: serde_json::Value) -> Result<Source, St
         o.insert("op".into(), "read".into());
         o.insert("install_id".into(), cfg.install_id.clone().into());
     }
-    post_json(cfg, "/api/read", &body, 45)?.json().map_err(|e| e.to_string())
+    retry("reading the page", 3, || post_json(cfg, "/api/read", &body, 45)?.json().map_err(|e| e.to_string()))
 }
 
 /// Notes from an unfinished research on the same topic in the last day, to carry on from.
@@ -394,7 +495,7 @@ pub struct Summary {
 /// Writes the research summary from the notes.
 pub fn synthesize(cfg: &Config, topic: &str, mode: &str, sources: &[Source]) -> Result<Summary, String> {
     let body = serde_json::json!({ "topic": topic, "mode": mode, "sources": sources });
-    post_json(cfg, "/api/synthesize", &body, 80)?.json().map_err(|e| e.to_string())
+    retry("writing the summary", 2, || post_json(cfg, "/api/synthesize", &body, 80)?.json().map_err(|e| e.to_string()))
 }
 
 #[allow(dead_code)] // kept for logs

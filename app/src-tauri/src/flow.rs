@@ -388,7 +388,8 @@ fn is_correction(text: &str) -> bool {
     let t = words_of(text).join(" ");
     [
         "you failed", "that failed", "it failed", "you got it wrong", "that was wrong", "that's wrong",
-        "wrong step", "you did it wrong", "that's not right", "that is not right",
+        "wrong step", "you did it wrong", "that's not right", "that is not right", "that didn't work",
+        "it didn't work", "you messed up",
     ]
     .iter()
     .any(|p| t.starts_with(p) || t.contains(&format!(" {p}")))
@@ -408,7 +409,11 @@ fn sounds_like_fix(text: &str) -> bool {
 
 /// Feedback on the last job. Returns the short reply, or None when the words are a new request.
 fn feedback(shared: &Shared, text: &str) -> Option<String> {
-    let last = shared.last_job()?;
+    let Some(last) = shared.last_job() else {
+        // No job in this app session (the app was restarted, or the job was a while ago): a
+        // correction is still saved, and the server attaches it to the most recent run it has.
+        return orphan_correction(shared, text);
+    };
     let age = last.ended.elapsed();
     if !last.stopped && age <= Duration::from_secs(5 * 60) && is_good(text) {
         brain::log(&shared.cfg, "feedback", serde_json::json!({ "job_uid": last.job_uid }), 15);
@@ -425,6 +430,9 @@ fn feedback(shared: &Shared, text: &str) -> Option<String> {
         shared.forget_last_job();
         return Some("Got it. I'll remember that for next time.".into());
     }
+    if age > Duration::from_secs(30 * 60) {
+        return orphan_correction(shared, text);
+    }
     if last.awaiting_reason {
         // Only the very next sentence after an Esc can be its reason.
         shared.reason_heard();
@@ -439,4 +447,19 @@ fn feedback(shared: &Shared, text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// A correction with no recent job to go with it: saved with no job id, and the server links it
+/// to the newest run it has stored (or to none).
+fn orphan_correction(shared: &Shared, text: &str) -> Option<String> {
+    if !is_correction(text) {
+        return None;
+    }
+    brain::log(
+        &shared.cfg,
+        "correction",
+        serde_json::json!({ "job_uid": serde_json::Value::Null, "text": text, "attach": false }),
+        30,
+    );
+    Some("Got it. I'll remember that for next time.".into())
 }

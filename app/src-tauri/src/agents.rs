@@ -604,6 +604,26 @@ fn squash(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A long text that was typed or pasted, as a short key, so the same text is not put in twice.
+fn big_text_key(text: &str) -> Option<String> {
+    let t = squash(text);
+    (t.chars().count() >= 40).then(|| t.chars().take(160).collect())
+}
+
+/// Whether the document (or the focused text box) already holds this text.
+fn doc_has(uia: &crate::uia::Uia, win: &input::WinInfo, text: &str) -> bool {
+    let want: String = squash(text).chars().take(80).collect();
+    if want.is_empty() {
+        return false;
+    }
+    [uia.document_text(win.hwnd), uia.focused_text()]
+        .into_iter()
+        .flatten()
+        .any(|got| squash(&got).contains(&want))
+}
+
+const ALREADY_TYPED: &str = "SKIPPED: this text was already typed and the document shows it. Do not type it again: move on (save, or finish).";
+
 /// Reads the focused text box back and says whether the text really arrived, so a garbled or lost
 /// paste is caught at once instead of the agent typing everything again.
 fn check_text(uia: &crate::uia::Uia, text: &str) -> String {
@@ -1230,6 +1250,13 @@ fn agent_inner(
     // (a second "Compose" opens a second draft).
     let mut last_click: Option<(String, usize)> = None;
     let mut click_warned = false;
+    // The same move made again and again with nothing changing on screen: after three it is refused
+    // and the agent must try something else; after six the agent is stopped, even in unlimited mode.
+    let mut stuck_move = String::new();
+    let mut stuck_n: usize = 0;
+    let mut stuck_refused = false;
+    // Long texts already typed or pasted in this window, so a summary is never put in twice.
+    let mut typed_big: Vec<String> = Vec::new();
 
     let show_window = |win: &input::WinInfo, status: &str| {
         let (x, y) = ui::to_overlay(app, win.x, win.y);
@@ -1579,6 +1606,34 @@ fn agent_inner(
         }
         let repeated = (plain && sig == last_sig) || again;
         last_sig = sig;
+        let stuck_key = recent.last().cloned().unwrap_or_default();
+        if plain && stuck_key == stuck_move && (!guard_changed || stuck_refused) {
+            stuck_n += 1;
+        } else {
+            stuck_move = if plain { stuck_key } else { String::new() };
+            stuck_n = usize::from(plain);
+            stuck_refused = false;
+        }
+        if stuck_n >= 6 {
+            show_window(&win, "failed");
+            crate::live::note(&format!(
+                "agent stopped (stuck): made the same move {stuck_n} times with nothing changing: {} {:?} {:?}; steps: {}",
+                action.kind,
+                action.keys,
+                action.text,
+                history.iter().rev().take(10).rev().cloned().collect::<Vec<_>>().join(" | ")
+            ));
+            return Err("it kept making the same move with nothing changing on screen, so I stopped it".into());
+        }
+        if stuck_n >= 4 && !stuck_refused {
+            stuck_refused = true;
+            crate::live::note(&format!("{name}: refused a repeated move ({} {:?}): 3 tries, no change on screen", action.kind, label));
+            history.push(format!(
+                "REFUSED: you made this exact move ({} \"{}\") 3 times and nothing changed on screen. Do something different: look at the screenshot, use another control or a keyboard shortcut, or finish and say what is in the way. Repeating it again will stop the task.",
+                action.kind, label
+            ));
+            continue;
+        }
         let goal_lc = spec.goal.to_lowercase();
         let self_undo = action.kind == "key"
             && action.keys.as_deref().map_or(false, |k| {
@@ -1659,6 +1714,16 @@ fn agent_inner(
             }
         }
 
+        if action.kind == "type" {
+            if let Some(k) = big_text_key(action.text.as_deref().unwrap_or("")) {
+                let times = typed_big.iter().filter(|t| **t == k).count();
+                if times > 0 && (times >= 2 || doc_has(&uia, &win, action.text.as_deref().unwrap_or(""))) {
+                    crate::live::note(&format!("{name}: skipped typing the same text again (typed {times} time(s) already)"));
+                    history.push(ALREADY_TYPED.into());
+                    continue;
+                }
+            }
+        }
         let result: Result<String, String> = match action.kind.as_str() {
             "invoke" => {
                 let i = action.id.ok_or("invoke needs an id")?;
@@ -1834,7 +1899,7 @@ fn agent_inner(
                 // address bar's URL, or falls back to the text on screen). The notes are kept apart
                 // from the history; only one line goes into it.
                 match &page_url {
-                    Some(u) if sources.iter().any(|s| s.url == *u) => {
+                    Some(u) if sources.iter().any(|s| brain::clean_url(&s.url) == brain::clean_url(u)) => {
                         Ok("this page was already read: go back (alt+left) and open another source".into())
                     }
                     _ => {
@@ -1865,6 +1930,11 @@ fn agent_inner(
                             "agent": name,
                         });
                         match brain::read_page(cfg, body) {
+                            Ok(src) if src.not_source => Ok(if src.say.is_empty() {
+                                "this page is not a source (a search results page): open one of the results and read that".into()
+                            } else {
+                                src.say.clone()
+                            }),
                             Ok(src) => {
                                 let n = src.notes.len();
                                 if src.new_info == "high" {
@@ -1955,6 +2025,11 @@ fn agent_inner(
             other => Err(format!("unknown action {other}")),
         };
         let first_ok = result.is_ok();
+        if first_ok && action.kind == "type" {
+            if let Some(k) = big_text_key(action.text.as_deref().unwrap_or("")) {
+                typed_big.push(k);
+            }
+        }
         if let Err(e) = &result {
             if e.contains("the mouse is turned off") {
                 // Nothing the agent tries can work now, so say why instead of letting it loop.
@@ -2024,6 +2099,17 @@ fn agent_inner(
                 if shared.cancelled(run_id) {
                     return Err("stopped".into());
                 }
+                // A follow-up that types a long text already put in (often the same paste listed
+                // twice, or again after the main action typed it) is skipped once the document has it.
+                let then_key = if next.kind == "type" { big_text_key(next.text.as_deref().unwrap_or("")) } else { None };
+                if let Some(k) = &then_key {
+                    let times = typed_big.iter().filter(|t| *t == k).count();
+                    if times > 0 && (times >= 2 || doc_has(&uia, &win, next.text.as_deref().unwrap_or(""))) {
+                        crate::live::note(&format!("{name}: skipped a follow-up that typed the same text again"));
+                        history.push(ALREADY_TYPED.into());
+                        continue;
+                    }
+                }
                 if !next.label.trim().is_empty() {
                     if let Some(n) = &target {
                         let (cx, cy) = n.center();
@@ -2032,6 +2118,9 @@ fn agent_inner(
                 }
                 match quick(shared, &win, next, shot_map, &uia) {
                     Ok(s) => {
+                        if let Some(k) = then_key {
+                            typed_big.push(k);
+                        }
                         let clicked = is_click_kind(next.kind.as_str());
                         history.push(s);
                         if clicked {
