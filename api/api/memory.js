@@ -4,7 +4,8 @@
 //   op "step"            one action: {run_uid, job_uid, agent, step_no, window_title, url, screen_fp, action{}, result, note}
 //   op "tasks"           a run's task list: {run_uid, job_uid, tasks: [{position, kind, title, status, depends_on, result}]}
 //   op "app"             an app was used: {name, window, kind: browser|native|web}
-//   op "feedback"        the person said "good" right after a job: {job_uid}
+//   op "feedback"        the person said "good" right after a job: {job_uid}. Also sent with auto: true when a job
+//                        finished done and no correction came within 2 minutes (counted the same as "good").
 //   op "correction"      the person said what went wrong: {job_uid, text, attach: true when it explains an earlier Esc}.
 //                        With no job_uid (no job finished recently, or the app restarted), it goes with the newest
 //                        run saved, or with no run when there is none.
@@ -50,6 +51,7 @@ async function onRun(b) {
 async function onFeedback(b) {
   const runs = await mem.runsOfJob(b.job_uid);
   if (!runs.length) return { stored: false, reason: 'no such job' };
+  if (b.auto) console.log('auto success: no correction within 2 minutes for job', b.job_uid);
   const now = new Date().toISOString();
   await mem.patch('tandem_runs', `job_uid=eq.${encodeURIComponent(b.job_uid)}`, { rating: 'good', rated_at: now, ok: true, status: 'done' });
   await mem.ratePlaybooks(runs.flatMap((r) => r.playbook_ids || []), true);
@@ -104,7 +106,7 @@ async function onCorrection(input) {
     install_id: b.install_id,
   });
   if (runs.length && b.job_uid) {
-    await mem.patch('tandem_runs', `job_uid=eq.${encodeURIComponent(b.job_uid)}`, { rating: 'corrected', rated_at: new Date().toISOString(), ok: false });
+    await mem.patch('tandem_runs', `job_uid=eq.${encodeURIComponent(b.job_uid)}`, { rating: 'corrected', rated_at: new Date().toISOString(), ok: false, status: 'failed' });
     await mem.ratePlaybooks(runs.flatMap((r) => r.playbook_ids || []), false);
   }
   if (playbook && split.fix) await mem.addPitfall(playbook, split.fix);

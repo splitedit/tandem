@@ -103,6 +103,10 @@ pub struct Shared {
     /// Jobs whose agents are running now (their ids).
     running: Mutex<Vec<String>>,
     last_job: Mutex<Option<LastJob>>,
+    /// Finished jobs waiting out the 2 minutes after which no correction means it worked.
+    awaiting_ok: Mutex<Vec<String>>,
+    /// Jobs already marked as worked that way, so a late "good" doesn't count them twice.
+    auto_ok: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -121,6 +125,8 @@ impl Shared {
             ask: Mutex::new(None),
             running: Mutex::new(Vec::new()),
             last_job: Mutex::new(None),
+            awaiting_ok: Mutex::new(Vec::new()),
+            auto_ok: Mutex::new(Vec::new()),
         }
     }
 
@@ -221,6 +227,42 @@ impl Shared {
         if let Ok(mut l) = self.last_job.lock() {
             *l = None;
         }
+    }
+
+    /// A job ended done: start waiting for a correction.
+    pub fn await_ok(&self, job_uid: &str) {
+        if let Ok(mut a) = self.awaiting_ok.lock() {
+            a.push(job_uid.to_string());
+        }
+    }
+
+    /// "good" or a correction came in: the job no longer waits. True when it was waiting.
+    pub fn stop_awaiting_ok(&self, job_uid: &str) -> bool {
+        self.awaiting_ok.lock().map_or(false, |mut a| {
+            let n = a.len();
+            a.retain(|j| j != job_uid);
+            a.len() != n
+        })
+    }
+
+    /// The 2 minutes are up with no correction: true when it should now count as worked.
+    pub fn take_auto_ok(&self, job_uid: &str) -> bool {
+        if !self.stop_awaiting_ok(job_uid) {
+            return false;
+        }
+        if let Ok(mut d) = self.auto_ok.lock() {
+            d.push(job_uid.to_string());
+            let n = d.len();
+            if n > 20 {
+                d.drain(..n - 20);
+            }
+        }
+        true
+    }
+
+    /// Already marked as worked after 2 minutes with no correction.
+    pub fn was_auto_ok(&self, job_uid: &str) -> bool {
+        self.auto_ok.lock().map_or(false, |d| d.iter().any(|j| j == job_uid))
     }
 
     pub fn answer(&self, yes: bool) {

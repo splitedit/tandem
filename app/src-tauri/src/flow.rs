@@ -347,8 +347,30 @@ fn job_inner(
     if ok < total {
         return Err(msg);
     }
+    // Every agent finished: unless "you failed..." comes within 2 minutes, it counts as a success,
+    // just as if the person had said "good".
+    auto_success(shared, &job_uid);
     shared.talk_push(format!("Tandem: {msg}"));
     Ok(Some(msg))
+}
+
+/// How long a finished job waits for a correction before it counts as having worked.
+const AUTO_OK_AFTER: Duration = Duration::from_secs(2 * 60);
+
+/// Marks a finished job as worked once 2 minutes pass with no "good" and no correction. A correction
+/// that comes later still saves and turns the job's runs to failed on the server.
+fn auto_success(shared: &Arc<Shared>, job_uid: &str) {
+    shared.await_ok(job_uid);
+    let shared = Arc::clone(shared);
+    let job_uid = job_uid.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(AUTO_OK_AFTER);
+        if !shared.take_auto_ok(&job_uid) {
+            return;
+        }
+        brain::log(&shared.cfg, "feedback", serde_json::json!({ "job_uid": job_uid, "auto": true }), 15);
+        crate::live::note("no correction within 2 minutes after the job finished, so it was saved as a success");
+    });
 }
 
 /// Esc, the Stop button: every agent quits at its next step.
@@ -416,11 +438,16 @@ fn feedback(shared: &Shared, text: &str) -> Option<String> {
     };
     let age = last.ended.elapsed();
     if !last.stopped && age <= Duration::from_secs(5 * 60) && is_good(text) {
-        brain::log(&shared.cfg, "feedback", serde_json::json!({ "job_uid": last.job_uid }), 15);
+        shared.stop_awaiting_ok(&last.job_uid);
+        // Already saved as a success when 2 minutes passed with no correction: not counted twice.
+        if !shared.was_auto_ok(&last.job_uid) {
+            brain::log(&shared.cfg, "feedback", serde_json::json!({ "job_uid": last.job_uid }), 15);
+        }
         shared.forget_last_job();
         return Some("Noted, glad it worked.".into());
     }
     if age <= Duration::from_secs(30 * 60) && is_correction(text) {
+        shared.stop_awaiting_ok(&last.job_uid);
         brain::log(
             &shared.cfg,
             "correction",

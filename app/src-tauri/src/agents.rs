@@ -235,6 +235,179 @@ fn find_or_launch(
     ))
 }
 
+/// Errors that start with this stop the agent: a popup is in the way and can't be closed safely.
+const POPUP_STOP: &str = "A popup got in the way";
+
+/// The windows agents are working in right now, so one agent never closes another agent's dialog.
+static AGENT_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// Popups closed recently, by title, with how many times and when last.
+static POPUPS_CLOSED: std::sync::Mutex<Vec<(String, u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// While this lives, its window counts as an agent's window.
+struct WorkingIn(isize);
+
+impl WorkingIn {
+    fn new(h: isize) -> Self {
+        if let Ok(mut v) = AGENT_WINDOWS.lock() {
+            v.push(h);
+        }
+        WorkingIn(h)
+    }
+}
+
+impl Drop for WorkingIn {
+    fn drop(&mut self) {
+        if let Ok(mut v) = AGENT_WINDOWS.lock() {
+            if let Some(i) = v.iter().position(|h| *h == self.0) {
+                v.remove(i);
+            }
+        }
+    }
+}
+
+/// A window that got in the way of the agent's app: a system dialog, a notification or another
+/// app's popup, in front or under the point about to be clicked. Never the app itself, its own
+/// dialogs, Tandem, another agent's app, or an ordinary app window.
+fn intruder(win: &input::WinInfo, at: Option<(i32, i32)>) -> Option<isize> {
+    // The window in front counts only when it sits over the app (a popup elsewhere on the screen,
+    // or a window the person is using beside it, is left alone).
+    let front = input::foreground();
+    let over_app = input::info(front).map_or(false, |f| {
+        f.x < win.x + win.w && win.x < f.x + f.w && f.y < win.y + win.h && win.y < f.y + f.h
+    });
+    let mut seen = if over_app { vec![front] } else { Vec::new() };
+    if let Some((x, y)) = at {
+        seen.push(input::window_at(x, y));
+    }
+    let agents: Vec<isize> = AGENT_WINDOWS.lock().map(|v| v.clone()).unwrap_or_default();
+    let own_pid = input::pid_of(win.hwnd);
+    seen.into_iter().find(|&h| {
+        if h == 0 || h == win.hwnd || input::is_own(h) || input::owned_by(h, win.hwnd) {
+            return false;
+        }
+        let pid = input::pid_of(h);
+        if pid != 0 && pid == own_pid {
+            return false;
+        }
+        if agents.iter().any(|&a| a == h || input::owned_by(h, a) || (pid != 0 && input::pid_of(a) == pid)) {
+            return false;
+        }
+        input::is_popup(h)
+    })
+}
+
+/// The only buttons ever pressed on a popup that got in the way: ones that close it or put it off.
+/// Never OK, Allow, Yes, Install, Restart, Update or anything else that accepts or changes something.
+fn safe_to_press(name: &str) -> bool {
+    let n = name.replace('&', "").trim().trim_end_matches(['.', '\u{2026}']).trim().to_lowercase();
+    matches!(n.as_str(), "close" | "cancel" | "not now" | "later" | "remind me later" | "maybe later" | "dismiss")
+}
+
+/// When a system dialog, a notification or another app's popup is in the way, closes it the safe
+/// way (Esc, then a Close / Cancel / Not now / Later button) and returns true. False when nothing is
+/// in the way. An error starting with POPUP_STOP when there is no safe way, or the same popup came
+/// back after being closed twice: the agent then stops and says what the popup says.
+/// Takes no input lock: callers that don't already hold it take it first.
+fn clear_popup(win: &input::WinInfo, at: Option<(i32, i32)>) -> Result<bool, String> {
+    let Some(h) = intruder(win, at) else { return Ok(false) };
+    let title = input::info(h).map(|i| i.title).unwrap_or_default();
+    let app = short(&win.title, 40);
+    // What it says and which buttons it has, read the same way as any app.
+    let (buttons, says, safe) = match crate::uia::Uia::new().and_then(|u| u.snapshot(h).map(|s| (u, s))) {
+        Ok((u, snap)) => {
+            let mut buttons: Vec<String> = Vec::new();
+            let mut says: Vec<String> = Vec::new();
+            let mut safe: Option<(usize, (i32, i32))> = None;
+            for (i, n) in snap.nodes.iter().enumerate() {
+                let name = n.name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                if n.role == "Button" {
+                    if !buttons.iter().any(|b| b == name) {
+                        buttons.push(name.to_string());
+                    }
+                    if safe.is_none() && safe_to_press(name) {
+                        safe = Some((i, n.center()));
+                    }
+                } else if n.role == "Text" && name != title.trim() && says.len() < 4 {
+                    says.push(short(name, 120));
+                }
+            }
+            (buttons, says, safe.map(|s| (u, snap, s)))
+        }
+        Err(_) => (Vec::new(), Vec::new(), None),
+    };
+    let what = format!(
+        "\"{}\"{}{}",
+        short(&title, 60),
+        if says.is_empty() { String::new() } else { format!(", which says: {}", says.join(" ")) },
+        if buttons.is_empty() { String::new() } else { format!(" (buttons: {})", buttons.join(", ")) }
+    );
+    crate::live::note(&format!("interruption: a popup {what} is over \"{app}\""));
+    let key = title.trim().to_lowercase();
+    let closed_before = POPUPS_CLOSED
+        .lock()
+        .map(|mut v| {
+            v.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(15 * 60));
+            v.iter().find(|(k, _, _)| *k == key).map_or(0, |(_, n, _)| *n)
+        })
+        .unwrap_or(0);
+    if closed_before >= 2 {
+        crate::live::note(&format!("interruption: popup {what} came back after being closed twice, so the agent stopped"));
+        return Err(format!(
+            "{POPUP_STOP}: {what} kept coming back after I closed it twice, so I stopped. Deal with it yourself, then run the task again"
+        ));
+    }
+    // 1. Esc, with the popup itself in front, so the key can't go anywhere else.
+    let mut how = String::new();
+    if input::bring_to_front(h) && input::foreground() == h {
+        let _ = input::press_keys("esc");
+        std::thread::sleep(Duration::from_millis(400));
+        if !input::is_shown(h) {
+            how = "Esc".into();
+        }
+    }
+    // 2. A button that only closes it or puts it off.
+    if how.is_empty() {
+        if let Some((_u, snap, (id, (cx, cy)))) = &safe {
+            let label = snap.nodes.get(*id).map(|n| n.name.trim().to_string()).unwrap_or_default();
+            let pressed = matches!(snap.invoke(*id), Ok(true));
+            if !pressed && input::window_at(*cx, *cy) == h {
+                input::click(*cx, *cy, false, false);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            if !input::is_shown(h) {
+                how = format!("its \"{label}\" button");
+            }
+        }
+    }
+    if how.is_empty() {
+        crate::live::note(&format!("interruption: popup {what} has no safe way to close it, so the agent stopped"));
+        return Err(format!(
+            "{POPUP_STOP}: {what}. I didn't press any of its buttons, because none of them is a safe way to close it (I only use Esc, Close, Cancel, Not now or Later). Close it yourself, then run the task again"
+        ));
+    }
+    if let Ok(mut v) = POPUPS_CLOSED.lock() {
+        match v.iter_mut().find(|(k, _, _)| *k == key) {
+            Some(e) => {
+                e.1 += 1;
+                e.2 = std::time::Instant::now();
+            }
+            None => v.push((key, 1, std::time::Instant::now())),
+        }
+    }
+    let target = input::dialog_of(win.hwnd).map(|d| d.hwnd).unwrap_or(win.hwnd);
+    let back = input::bring_to_front(target);
+    crate::live::note(&format!(
+        "interruption: closed popup \"{}\" with {how}{}",
+        short(&title, 60),
+        if back { format!(", back to \"{app}\"") } else { String::new() }
+    ));
+    Ok(true)
+}
+
 /// Puts the agent's window in front and confirms it, so keystrokes never land in another app.
 fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
     // When the app has a dialog open (Save as, a "replace?" question), that dialog is what has to be
@@ -245,6 +418,8 @@ fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
         if front == target || (input::owned_by(front, win.hwnd) && input::is_dialog(front)) {
             return Ok(());
         }
+        // A system dialog, notification or another app's popup in front: close it safely first.
+        clear_popup(win, None)?;
         if input::bring_to_front(target) {
             return Ok(());
         }
@@ -353,6 +528,10 @@ fn what_is_at(uia: &crate::uia::Uia, x: i32, y: i32) -> String {
 /// Stops a click that would land on a different app (for example a chat window behind the dialog the
 /// agent was aiming for). Those clicks pulled focus away, the dialog vanished, and the agent spiralled.
 fn refuse_other_app(win: &input::WinInfo, x: i32, y: i32) -> Result<(), String> {
+    // A popup covering the spot (a system dialog, a notification) is closed safely, then checked again.
+    if input::click_blocked(win.hwnd, x, y).is_some() && clear_popup(win, Some((x, y)))? {
+        let _ = ensure_front(win);
+    }
     match input::click_blocked(win.hwnd, x, y) {
         None => Ok(()),
         Some(other) => {
@@ -1183,6 +1362,7 @@ fn agent_inner(
 ) -> Result<AgentOut, String> {
     let uia = crate::uia::Uia::new()?;
     let mut win = find_or_launch(spec, run_id, shared)?;
+    let _working = WorkingIn::new(win.hwnd);
     let cfg = &shared.cfg;
     brain::log(
         cfg,
@@ -1330,6 +1510,16 @@ fn agent_inner(
         }
         if let Some(w) = input::info(win.hwnd) {
             win = w;
+        }
+        // A system dialog, notification or another app's popup that came up over the app is closed
+        // safely before the step, or the agent stops and says what it says.
+        let popup = {
+            let _g = input::INPUT_LOCK.lock();
+            clear_popup(&win, None)
+        };
+        if let Err(e) = popup {
+            show_window(&win, "failed");
+            return Err(e);
         }
         show_window(&win, "working");
         // Reading the controls and taking the screenshot happen side by side, not one after the other.
@@ -2031,6 +2221,10 @@ fn agent_inner(
             }
         }
         if let Err(e) = &result {
+            if e.starts_with(POPUP_STOP) {
+                show_window(&win, "failed");
+                return Err(e.clone());
+            }
             if e.contains("the mouse is turned off") {
                 // Nothing the agent tries can work now, so say why instead of letting it loop.
                 show_window(&win, "failed");

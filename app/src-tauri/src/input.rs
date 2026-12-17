@@ -29,9 +29,10 @@ mod imp {
         MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowRect,
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, GW_OWNER, SW_RESTORE,
+        EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindow,
+        GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindow, IsWindowVisible, SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT,
+        GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, WS_EX_TOPMOST, WS_POPUP,
     };
 
     fn hwnd(h: isize) -> HWND {
@@ -445,6 +446,48 @@ mod imp {
         n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "#32770"
     }
 
+    /// The window's class name, like "#32770" for a standard dialog box.
+    pub fn class_of(h: isize) -> String {
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetClassNameW(hwnd(h), &mut buf) };
+        if n > 0 { String::from_utf16_lossy(&buf[..n as usize]) } else { String::new() }
+    }
+
+    /// True while the window still exists and is showing (false once a popup was closed).
+    pub fn is_shown(h: isize) -> bool {
+        h != 0 && unsafe { IsWindow(Some(hwnd(h))).as_bool() && IsWindowVisible(hwnd(h)).as_bool() }
+    }
+
+    /// True for a window that pops up over others rather than being an app's main window: a dialog
+    /// box, a window that always stays on top (system popups, notifications) or a popup window. It has
+    /// a title and covers less than 60% of the screen. The taskbar and the desktop never count.
+    pub fn is_popup(h: isize) -> bool {
+        if h == 0 {
+            return false;
+        }
+        let class = class_of(h);
+        if matches!(
+            class.as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "NotifyIconOverflowWindow" | "TaskListThumbnailWnd"
+        ) {
+            return false;
+        }
+        let Some(i) = info(h) else { return false };
+        if i.title.trim().is_empty() || i.w <= 0 || i.h <= 0 {
+            return false;
+        }
+        let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        if i64::from(i.w) * i64::from(i.h) * 10 > i64::from(sw) * i64::from(sh) * 6 {
+            return false;
+        }
+        if class == "#32770" {
+            return true;
+        }
+        let style = unsafe { GetWindowLongPtrW(hwnd(h), GWL_STYLE) } as u32;
+        let ex = unsafe { GetWindowLongPtrW(hwnd(h), GWL_EXSTYLE) } as u32;
+        ex & WS_EX_TOPMOST.0 != 0 || style & WS_POPUP.0 != 0
+    }
+
     /// Puts text on the clipboard, so long text can be pasted in one go instead of typed key by key.
     pub fn set_clipboard(text: &str) -> Result<(), String> {
         let cb = uiautomation::clipboards::Clipboard::open().map_err(|e| e.to_string())?;
@@ -505,6 +548,15 @@ mod imp {
     }
     pub fn set_clipboard(_t: &str) -> Result<(), String> {
         Err("Windows only".into())
+    }
+    pub fn class_of(_h: isize) -> String {
+        String::new()
+    }
+    pub fn is_shown(_h: isize) -> bool {
+        false
+    }
+    pub fn is_popup(_h: isize) -> bool {
+        false
     }
     pub fn is_dialog(_h: isize) -> bool {
         false
