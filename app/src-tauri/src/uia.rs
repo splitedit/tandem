@@ -235,6 +235,42 @@ mod imp {
             None
         }
 
+        /// The text of the window's main document or big text box (Notepad, WordPad, a text editor),
+        /// so an agent knows what is already written before it types. None when there is no such
+        /// control or it can't be read.
+        pub fn document_text(&self, hwnd: isize) -> Option<String> {
+            let root = self
+                .auto
+                .element_from_handle(Handle::from(HWND(hwnd as *mut core::ffi::c_void)))
+                .ok()?;
+            let big = |e: &UIElement| {
+                e.get_bounding_rectangle()
+                    .map(|r| r.get_width() > 150 && r.get_height() > 100)
+                    .unwrap_or(false)
+            };
+            let mut found = None;
+            for t in [ControlType::Document, ControlType::Edit] {
+                let Ok(c) = self.auto.create_property_condition(UIProperty::ControlType, Variant::from(t as i32), None) else { continue };
+                if let Ok(list) = root.find_all(TreeScope::Descendants, &c) {
+                    if let Some(e) = list.into_iter().filter(|e| big(e)).next() {
+                        found = Some(e);
+                        break;
+                    }
+                }
+            }
+            let el = found?;
+            if let Ok(p) = el.get_pattern::<UIValuePattern>() {
+                if let Ok(v) = p.get_value() {
+                    if !v.is_empty() {
+                        return Some(v);
+                    }
+                }
+            }
+            let p = el.get_pattern::<UITextPattern>().ok()?;
+            let r = p.get_document_range().ok()?;
+            r.get_text(200_000).ok()
+        }
+
         fn walk(&self, el: &UIElement, depth: usize, snap: &mut Snapshot, rd: &mut Reading, cap: usize) {
             if snap.elems.len() >= cap
                 || depth > MAX_DEPTH
@@ -437,6 +473,9 @@ mod imp {
             Err("Windows only".into())
         }
         pub fn focused_text(&self) -> Option<String> {
+            None
+        }
+        pub fn document_text(&self, _h: isize) -> Option<String> {
             None
         }
     }

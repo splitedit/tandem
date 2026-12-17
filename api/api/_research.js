@@ -117,7 +117,7 @@ async function search(q) {
 }
 
 // Firecrawl reads pages that block a plain fetch or are built by scripts.
-async function firecrawlRead(url) {
+async function firecrawlRead(url, max = 5000) {
   if (!process.env.FIRECRAWL_API_KEY) return null;
   try {
     const r = await timed('https://api.firecrawl.dev/v2/scrape', {
@@ -127,7 +127,7 @@ async function firecrawlRead(url) {
     }, 12000);
     if (!r.ok) return null;
     const d = ((await r.json()) || {}).data || {};
-    const text = String(d.markdown || '').replace(/\s+/g, ' ').slice(0, 5000);
+    const text = String(d.markdown || '').replace(/\s+/g, ' ').slice(0, max);
     const links = [];
     for (const l of d.links || []) {
       const href = typeof l === 'string' ? l : l && l.url;
@@ -141,7 +141,14 @@ async function firecrawlRead(url) {
   }
 }
 
-async function readPage(url) {
+// prefer: 'firecrawl' reads with Firecrawl first (for the research agent, which reads pages a person
+// chose to open); the default tries a quick plain fetch first.
+async function readPage(url, prefer, max = 5000) {
+  if (prefer === 'firecrawl') {
+    const fc = await firecrawlRead(url, max);
+    if (fc && fc.text.length > 200) return fc;
+    return (await readPlain(url, max)) || fc;
+  }
   const plain = await readPlain(url);
   // Pages that block a plain fetch, or that are built by scripts, come back thin: use Firecrawl for those.
   if (plain && plain.text.length > 400) return plain;
@@ -149,7 +156,7 @@ async function readPage(url) {
 }
 
 // The readable text of a page, plus its download-looking links (for "find the download link").
-async function readPlain(url) {
+async function readPlain(url, max = 5000) {
   try {
     const r = await timed(url, { headers: { 'user-agent': UA, accept: 'text/html' }, redirect: 'follow' }, 3500);
     const ct = r.headers.get('content-type') || '';
@@ -173,7 +180,7 @@ async function readPlain(url) {
         .replace(/<style[\s\S]*?<\/style>/gi, ' ')
         .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
         .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
-    ).slice(0, 5000);
+    ).slice(0, max);
     return { url: r.url || url, text, links };
   } catch (e) {
     return null;
@@ -216,4 +223,4 @@ async function research(question, previous) {
   return { say: noDash(a.say || ''), open, found: a.found === true };
 }
 
-module.exports = { research, search };
+module.exports = { research, search, readPage, readPlain, firecrawlRead };

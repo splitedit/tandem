@@ -1,10 +1,13 @@
 // POST {transcript, foreground, windows, ui_tree, screenshot_jpeg_b64}
-//   -> {say, agents: [{name, window, launch, goal}]}
+//   -> {say, agents: [{name, window, launch, goal, mode, depends_on, guide, playbook_ids}]}
 // Decides whether the request needs agents at all, and if so splits it into one agent per app.
+// Agents can run in stages: an agent with depends_on waits for that agent and gets its result
+// (for example Notepad waits for the Chrome research and writes its summary).
 'use strict';
 const { visionOn, allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
 const { research } = require('./_research');
-const { recentRuns } = require('./_memory');
+const { recentRuns, enabled } = require('./_memory');
+const { guideFor, plannerExamples } = require('./_learn');
 
 const SYSTEM = `You are the planner inside Tandem, a voice assistant that lives on a Windows PC.
 The person held the Windows key and spoke a request. You get what they said, the window they
@@ -42,6 +45,22 @@ facts that may have changed), or asks for a download link or a website for somet
 "agents": []. The server then searches the web, reads the pages and answers with real sources, which
 is far faster and more reliable than an agent scrolling a browser. Never answer such questions from
 memory, and never plan a browser agent just to search.
+Research-and-write path: when the person asks you to RESEARCH a topic and write it up, put it in a document
+or Notepad, compare several sources, or asks for a deep dive, thorough research or "everything about"
+something, plan a browser research agent plus a writer agent that waits for it:
+ 1. {"name":"Chrome","window":"Chrome","launch":"chrome","mode":"standard","depends_on":null,
+     "goal":"RESEARCH: the topic in a few clear words"}
+ 2. {"name":"Notepad","window":"Notepad","launch":"notepad","mode":null,"depends_on":"Chrome",
+     "goal":"Write the research summary about the topic into this document. {{RESEARCH}}"}
+ The research agent searches, opens the sources it chooses, reads each page and keeps notes; Tandem then
+ writes the summary and hands it to the writer, which replaces {{RESEARCH}}. Use the writing app the person
+ named (Notepad, Word, a Google Doc in the browser...); if they named none, use Notepad. "mode" is
+ "quick" when they ask for something quick or brief (about 3 sources), "deep" for a deep dive, thorough or
+ comprehensive research or "everything about" (15 to 20 sources), and "standard" otherwise (6 to 8 sources,
+ the usual for "research X and write it up"). A plain factual question still uses the web path above.
+Staged agents in general: when one agent needs another agent's result, give it "depends_on" with that
+agent's name; it starts only after that agent has finished. Otherwise "depends_on" is null and agents run
+side by side.
 Use the conversation so far to understand follow-ups such as "now do the same in the other one".
 Keep "say" very short (at most 8 words) when you act, and a short spoken-style answer to a question.
 When you plan agents or open something, "say" describes what is about to happen ("Opening Notepad",
@@ -56,6 +75,8 @@ Answer with ONLY this JSON:
  "research": "a web search query, or null",
  "agents": [{"name": "short role, e.g. Writer", "window": "a distinctive part of the window title to work in",
              "launch": "program, file or URL to open if that window is not open, else null",
+             "mode": "quick|standard|deep for a RESEARCH agent, else null",
+             "depends_on": "the name of the agent this one waits for, else null",
              "goal": "a complete, standalone instruction for this agent, including any text it must type"}]}
 
 Rules: never plan anything that sends money, enters passwords, or deletes the person's files
@@ -64,26 +85,57 @@ publishing or installing. Prefer windows that are already open.
 
 Write like a careful person: complete sentences with proper punctuation. Never use em dashes or en dashes (the long dash characters) in anything you write. Use a comma, a full stop, a colon or brackets instead.`;
 
+
+const MODES = ['quick', 'standard', 'deep'];
+const nul = (v) => (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null' ? v.trim() : null);
+
+// Cleans the planned agents: a research agent always has a mode, and depends_on must name another agent
+// that does not itself wait (one level of stages, so a mistake can never make two agents wait on each other).
+function tidyAgents(agents) {
+  const out = agents
+    .filter((a) => a && typeof a === 'object')
+    .map((a) => {
+      const goal = noDash(a.goal);
+      let mode = nul(a.mode);
+      mode = mode && MODES.includes(mode.toLowerCase()) ? mode.toLowerCase() : null;
+      if (!mode && /^\s*research:/i.test(goal)) mode = 'standard';
+      return { name: noDash(a.name), window: a.window, launch: nul(a.launch), goal, mode, depends_on: nul(a.depends_on) };
+    });
+  const names = out.map((a) => String(a.name || '').toLowerCase());
+  for (const a of out) {
+    if (!a.depends_on) continue;
+    const j = names.indexOf(a.depends_on.toLowerCase());
+    if (j < 0 || out[j] === a || out[j].depends_on) a.depends_on = null;
+    else a.depends_on = out[j].name;
+  }
+  return out;
+}
+
 module.exports = async (req, res) => {
   if (!allowed(req, res)) return;
   try {
     const b = await readJson(req);
     const content = [];
     if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));
-    const recent = await recentRuns(6);
+    const transcript = String(b.transcript || '').slice(0, 2000);
+    const [recent, examples] = await Promise.all([
+      recentRuns(6),
+      enabled() ? plannerExamples(transcript).catch(() => '') : '',
+    ]);
     content.push({
       type: 'text',
       text:
+        examples +
         (recent.length
           ? 'Recent jobs from memory (newest first). Use them for "do that again" or "like before", and if the same job FAILED, plan a different approach instead of repeating it:\n' + recent.join('\n') + '\n\n'
           : '') +
         (Array.isArray(b.previous) && b.previous.length ? 'Conversation so far (oldest first):\n' + b.previous.slice(-8).join('\n') + '\n\n' : '') +
-        'Request: ' + String(b.transcript || '').slice(0, 2000) +
+        'Request: ' + transcript +
         '\n\nWindow in front: ' + String(b.foreground || '') +
         '\n\nOpen windows:\n- ' + (Array.isArray(b.windows) ? b.windows.slice(0, 30).join('\n- ') : '') +
         '\n\nControls of the window in front:\n' + String(b.ui_tree || '').slice(0, 20000),
     });
-    const plan = await claudeJson({ model: pickModel('plan'), system: SYSTEM, content, maxTokens: 700 });
+    const plan = await claudeJson({ model: pickModel('plan'), system: SYSTEM, content, maxTokens: 900 });
     const q = typeof plan.research === 'string' && plan.research.trim() && plan.research.trim().toLowerCase() !== 'null' ? plan.research.trim() : null;
     if (q) {
       const r = await research(q, Array.isArray(b.previous) ? b.previous : []);
@@ -91,7 +143,15 @@ module.exports = async (req, res) => {
     }
     const agents = Array.isArray(plan.agents) ? plan.agents.slice(0, 4) : [];
     const open = typeof plan.open === 'string' && plan.open.trim() && plan.open.trim().toLowerCase() !== 'null' ? plan.open.trim() : null;
-    const clean = agents.map((a) => (a && typeof a === 'object' ? { ...a, name: noDash(a.name), goal: noDash(a.goal) } : a));
+    const clean = tidyAgents(agents);
+    // Each agent gets the person's corrections and the playbooks that match its job (best first).
+    if (enabled() && clean.length) {
+      const guides = await Promise.all(clean.map((a) => guideFor(a).catch(() => ({ guide: '', playbook_ids: [] }))));
+      clean.forEach((a, i) => {
+        a.guide = guides[i].guide || null;
+        a.playbook_ids = guides[i].playbook_ids || [];
+      });
+    }
     send(res, 200, { say: noDash(plan.say), open, agents: clean, vision: visionOn() });
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });

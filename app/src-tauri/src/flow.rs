@@ -245,6 +245,13 @@ fn job_inner(
     let previous = shared.talk_snapshot();
     shared.talk_push(format!("Person: {text}"));
 
+    // "good", "you failed at this step because ...", or the reason after an Esc: that is feedback on
+    // the last job, saved for learning, not a new request.
+    if let Some(reply) = feedback(shared, &text) {
+        shared.talk_push(format!("Tandem: {reply}"));
+        return Ok(Some(reply));
+    }
+
     // "Search YouTube for X", "open github.com": just an address. No AI, no agent, no screen reading.
     if let Some(hit) = crate::web::url_for(&text) {
         if crate::web::open_url(&hit.url).is_ok() {
@@ -321,10 +328,14 @@ fn job_inner(
     } else {
         ui::pill(app, "agents", plan.say.clone(), n);
     }
-    let (ok, total, notes) = agents::run(app, shared, run_id, plan.agents);
+    // Every job gets its own id, so "good", Esc and corrections can be tied to its runs.
+    let job_uid = crate::state::new_uid();
+    shared.job_started(&job_uid);
+    let (ok, total, notes) = agents::run(app, shared, run_id, &job_uid, plan.agents);
     if shared.cancelled(run_id) {
         return Ok(None);
     }
+    shared.job_finished(&job_uid);
     // Report what actually happened, in the agents' own words, never a blanket "Done".
     let msg = if !notes.is_empty() {
         notes.join(" ")
@@ -342,10 +353,90 @@ fn job_inner(
 
 /// Esc, the Stop button: every agent quits at its next step.
 pub fn stop_all(app: &AppHandle, shared: &Shared) {
+    // The jobs that were running are saved as failed (each agent saves its own run with the step it
+    // was on), and the next sentence, if it explains what went wrong, is attached to the newest.
+    shared.jobs_stopped();
     shared.run.fetch_add(1, Ordering::SeqCst);
     shared.answer(false);
     shared.busy.store(false, Ordering::SeqCst);
     shared.jobs.store(0, Ordering::SeqCst);
     ui::clear_agents(app);
     ui::pill(app, "idle", "", 0);
+}
+
+/// The words with punctuation taken off, lower case.
+fn words_of(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// "good", "good job", "good, thanks": the job that just finished worked. Only this raises
+/// confidence in what was learned. "Good morning" is a greeting, not a rating.
+fn is_good(text: &str) -> bool {
+    let w = words_of(text);
+    !w.is_empty()
+        && w.len() <= 5
+        && w[0] == "good"
+        && !w.get(1).map_or(false, |x| matches!(x.as_str(), "morning" | "afternoon" | "evening" | "night" | "bye" | "day"))
+}
+
+/// "you failed at this step", "that was wrong": the person says the last job went wrong.
+fn is_correction(text: &str) -> bool {
+    let t = words_of(text).join(" ");
+    [
+        "you failed", "that failed", "it failed", "you got it wrong", "that was wrong", "that's wrong",
+        "wrong step", "you did it wrong", "that's not right", "that is not right",
+    ]
+    .iter()
+    .any(|p| t.starts_with(p) || t.contains(&format!(" {p}")))
+}
+
+/// After an Esc: does the next sentence sound like an explanation or a fix, rather than a new request?
+fn sounds_like_fix(text: &str) -> bool {
+    let t = format!(" {} ", words_of(text).join(" "));
+    [
+        " should ", " should've ", " shouldn't ", " next time ", " instead ", " you need to ", " you have to ",
+        " you were supposed ", " it's in ", " it is in ", " it's under ", " it is under ", " because ",
+        " wrong ", " didn't ", " don't ", " not that ", " the wrong ", " you missed ", " you forgot ",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
+}
+
+/// Feedback on the last job. Returns the short reply, or None when the words are a new request.
+fn feedback(shared: &Shared, text: &str) -> Option<String> {
+    let last = shared.last_job()?;
+    let age = last.ended.elapsed();
+    if !last.stopped && age <= Duration::from_secs(5 * 60) && is_good(text) {
+        brain::log(&shared.cfg, "feedback", serde_json::json!({ "job_uid": last.job_uid }), 15);
+        shared.forget_last_job();
+        return Some("Noted, glad it worked.".into());
+    }
+    if age <= Duration::from_secs(30 * 60) && is_correction(text) {
+        brain::log(
+            &shared.cfg,
+            "correction",
+            serde_json::json!({ "job_uid": last.job_uid, "text": text, "attach": last.awaiting_reason }),
+            30,
+        );
+        shared.forget_last_job();
+        return Some("Got it. I'll remember that for next time.".into());
+    }
+    if last.awaiting_reason {
+        // Only the very next sentence after an Esc can be its reason.
+        shared.reason_heard();
+        if age <= Duration::from_secs(10 * 60) && sounds_like_fix(text) {
+            brain::log(
+                &shared.cfg,
+                "correction",
+                serde_json::json!({ "job_uid": last.job_uid, "text": text, "attach": true }),
+                30,
+            );
+            return Some("Thanks, I'll remember that.".into());
+        }
+    }
+    None
 }

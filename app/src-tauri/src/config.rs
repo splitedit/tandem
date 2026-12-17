@@ -31,6 +31,10 @@ pub struct Config {
     /// Read Tandem's answers aloud. Set "speak": false in config.json to turn it off.
     #[serde(default = "yes")]
     pub speak: bool,
+    /// A random id for this install, kept in %APPDATA%\Tandem\install_id. Sent with what Tandem saves,
+    /// so memory can later be told apart per install. It names no person.
+    #[serde(skip_deserializing)]
+    pub install_id: String,
 }
 
 fn yes() -> bool {
@@ -46,6 +50,7 @@ impl Default for Config {
             allow_mouse: true,
             unlimited: true,
             speak: true,
+            install_id: String::new(),
         }
     }
 }
@@ -77,5 +82,27 @@ pub fn load() -> Config {
     }
     cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
     cfg.allow_mouse = !cfg.mouse_off;
+    cfg.install_id = install_id();
     cfg
+}
+
+/// Reads this install's id, or makes and saves one the first time.
+fn install_id() -> String {
+    let file = path().map(|p| p.with_file_name("install_id"));
+    if let Some(f) = &file {
+        if let Ok(s) = std::fs::read_to_string(f) {
+            let s = s.trim().to_string();
+            if s.len() >= 8 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return s;
+            }
+        }
+    }
+    let id = crate::state::new_uid();
+    if let Some(f) = &file {
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(f, &id);
+    }
+    id
 }

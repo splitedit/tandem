@@ -53,6 +53,33 @@ impl Vad {
     }
 }
 
+/// A short random id: time plus a counter, mixed. Used for jobs, agent runs and the install.
+pub fn new_uid() -> String {
+    use std::hash::{Hash, Hasher};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    now.hash(&mut h);
+    std::process::id().hash(&mut h);
+    N.fetch_add(1, Ordering::SeqCst).hash(&mut h);
+    format!("{:x}-{:08x}", (now / 1_000_000) as u64, h.finish() as u32)
+}
+
+/// The job that finished most recently, so "good", "you failed at this step..." and an explanation after
+/// Esc are linked to the right run.
+#[derive(Clone, Debug)]
+pub struct LastJob {
+    pub job_uid: String,
+    pub ended: std::time::Instant,
+    /// Stopped with Esc.
+    pub stopped: bool,
+    /// Stopped with no reason given yet: the next sentence that sounds like a fix is attached to it.
+    pub awaiting_reason: bool,
+}
+
 pub struct Shared {
     pub cfg: Config,
     /// Bumped by Stop/Esc; every running job compares its own id against it and quits.
@@ -73,6 +100,9 @@ pub struct Shared {
     /// The last few things said by you and by Tandem, so "do that again" makes sense.
     talk: Mutex<Vec<String>>,
     ask: Mutex<Option<mpsc::Sender<bool>>>,
+    /// Jobs whose agents are running now (their ids).
+    running: Mutex<Vec<String>>,
+    last_job: Mutex<Option<LastJob>>,
 }
 
 impl Shared {
@@ -89,6 +119,8 @@ impl Shared {
             recorder: Mutex::new(None),
             talk: Mutex::new(Vec::new()),
             ask: Mutex::new(None),
+            running: Mutex::new(Vec::new()),
+            last_job: Mutex::new(None),
         }
     }
 
@@ -130,6 +162,65 @@ impl Shared {
             }
         }
         None
+    }
+
+    /// A job's agents have started.
+    pub fn job_started(&self, job_uid: &str) {
+        if let Ok(mut r) = self.running.lock() {
+            r.push(job_uid.to_string());
+        }
+    }
+
+    /// A job's agents have all finished (not stopped).
+    pub fn job_finished(&self, job_uid: &str) {
+        if let Ok(mut r) = self.running.lock() {
+            r.retain(|j| j != job_uid);
+        }
+        if let Ok(mut l) = self.last_job.lock() {
+            *l = Some(LastJob {
+                job_uid: job_uid.to_string(),
+                ended: std::time::Instant::now(),
+                stopped: false,
+                awaiting_reason: false,
+            });
+        }
+    }
+
+    /// Esc: every running job counts as failed, and the newest waits for a reason.
+    pub fn jobs_stopped(&self) {
+        let newest = self.running.lock().ok().and_then(|mut r| {
+            let last = r.last().cloned();
+            r.clear();
+            last
+        });
+        if let (Some(job_uid), Ok(mut l)) = (newest, self.last_job.lock()) {
+            *l = Some(LastJob {
+                job_uid,
+                ended: std::time::Instant::now(),
+                stopped: true,
+                awaiting_reason: true,
+            });
+        }
+    }
+
+    pub fn last_job(&self) -> Option<LastJob> {
+        self.last_job.lock().ok().and_then(|l| l.clone())
+    }
+
+    /// Something was said after the last job, so it is no longer waiting for a reason.
+    pub fn reason_heard(&self) {
+        if let Ok(mut l) = self.last_job.lock() {
+            if let Some(j) = l.as_mut() {
+                j.awaiting_reason = false;
+            }
+        }
+    }
+
+    /// Feedback was recorded for the last job; later sentences don't apply to it again.
+    pub fn forget_last_job(&self) {
+        if let Ok(mut l) = self.last_job.lock() {
+            *l = None;
+        }
     }
 
     pub fn answer(&self, yes: bool) {

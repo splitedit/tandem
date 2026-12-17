@@ -13,53 +13,187 @@ pub const MAX_STEPS: usize = 20;
 /// How many of the screenshot's areas must look different before it counts as the screen having changed.
 const PIX_CHANGED: usize = 4;
 
+/// What an agent hands back: what it says it did, and for a research agent the written summary,
+/// which is passed on to the agent that waits for it (Notepad types it).
+#[derive(Clone, Debug, Default)]
+pub struct AgentOut {
+    pub said: String,
+    pub doc: Option<String>,
+}
+
 /// Runs every agent and returns when all have finished (or Stop was pressed).
+/// Agents with no `depends_on` start at once, side by side. An agent that waits for another starts
+/// as soon as that one has finished, and gets its result (the research summary) as its attached text.
+/// If the one it waits for fails, it is skipped.
 pub fn run(
     app: &AppHandle,
     shared: &Arc<Shared>,
     run_id: u64,
+    job_uid: &str,
     specs: Vec<AgentSpec>,
 ) -> (usize, usize, Vec<String>) {
-    let mut handles = Vec::new();
     let specs: Vec<AgentSpec> = specs.into_iter().take(COLORS.len()).collect();
+    let total = specs.len();
     // Every agent in every running job gets its own number, so cursors never collide.
     let base = shared
         .next_agent
-        .fetch_add(specs.len(), std::sync::atomic::Ordering::SeqCst);
-    for (i, spec) in specs.into_iter().enumerate() {
-        let id = base + i;
-        let app = app.clone();
-        let shared = shared.clone();
-        handles.push(std::thread::spawn(move || {
-            let color = COLORS[id % COLORS.len()].to_string();
-            let name = if spec.name.trim().is_empty() {
-                format!("Agent {}", id + 1)
+        .fetch_add(total, std::sync::atomic::Ordering::SeqCst);
+    let names: Vec<String> = specs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if s.name.trim().is_empty() {
+                format!("Agent {}", base + i + 1)
             } else {
-                spec.name.clone()
-            };
-            let r = agent(&app, &shared, run_id, id, &name, &color, &spec);
-            if let Err(e) = &r {
-                eprintln!("Tandem agent {name}: {e}");
+                s.name.clone()
             }
-            r
-        }));
+        })
+        .collect();
+    // Which agent each one waits for (by name), if any.
+    let dep: Vec<Option<usize>> = specs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let want = s.depends_on.as_deref().map(str::trim).filter(|d| !d.is_empty())?.to_lowercase();
+            names
+                .iter()
+                .position(|n| n.to_lowercase() == want)
+                .or_else(|| specs.iter().position(|o| o.window.to_lowercase() == want))
+                .filter(|&d| d != i)
+        })
+        .collect();
+    // Each agent's own row in the memory's task list, so a stopped job can be picked up later.
+    for (i, s) in specs.iter().enumerate() {
+        log_tasks(shared, job_uid, &run_uid_of(job_uid, i), &names[i], &s.goal, dep[i].map(|d| names[d].as_str()), "pending", "", &[]);
     }
-    let total = handles.len();
-    let mut ok = 0;
-    let mut notes = Vec::new();
-    for h in handles {
-        match h.join() {
-            Ok(Ok(summary)) => {
-                ok += 1;
-                if !summary.trim().is_empty() {
-                    notes.push(summary);
+
+    let mut results: Vec<Option<Result<AgentOut, String>>> = vec![None; total];
+    let mut started = vec![false; total];
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<AgentOut, String>)>();
+    let mut running = 0usize;
+    loop {
+        // Start everything that can start now.
+        let mut progress = true;
+        while progress {
+            progress = false;
+            for i in 0..total {
+                if started[i] || shared.cancelled(run_id) {
+                    continue;
+                }
+                let mut spec = specs[i].clone();
+                match dep[i] {
+                    Some(d) => match &results[d] {
+                        None => continue,
+                        Some(Err(_)) => {
+                            started[i] = true;
+                            let why = format!("skipped because {} did not finish", names[d]);
+                            log_tasks(shared, job_uid, &run_uid_of(job_uid, i), &names[i], &spec.goal, Some(&names[d]), "skipped", &why, &[]);
+                            results[i] = Some(Err(why));
+                            progress = true;
+                            continue;
+                        }
+                        Some(Ok(out)) => {
+                            let handed = out.doc.clone().unwrap_or_else(|| out.said.clone());
+                            if !handed.trim().is_empty() {
+                                spec.goal = spec.goal.replace("{{RESEARCH}}", "the ATTACHED TEXT");
+                                spec.attached = Some(handed);
+                            } else {
+                                spec.goal = spec.goal.replace("{{RESEARCH}}", "what the other agent found");
+                            }
+                        }
+                    },
+                    None => {}
+                }
+                started[i] = true;
+                running += 1;
+                progress = true;
+                let id = base + i;
+                let app = app.clone();
+                let shared = shared.clone();
+                let tx = tx.clone();
+                let name = names[i].clone();
+                let job_uid = job_uid.to_string();
+                std::thread::spawn(move || {
+                    let color = COLORS[id % COLORS.len()].to_string();
+                    let r = agent(&app, &shared, run_id, id, &name, &color, &spec, &job_uid, i);
+                    if let Err(e) = &r {
+                        eprintln!("Tandem agent {name}: {e}");
+                    }
+                    let _ = tx.send((i, r));
+                });
+            }
+        }
+        if running == 0 {
+            // Nothing running and nothing could start: either all are done, Stop was pressed, or two
+            // agents wait for each other. Then the rest simply start without waiting.
+            let left: Vec<usize> = (0..total).filter(|&i| !started[i]).collect();
+            if left.is_empty() || shared.cancelled(run_id) {
+                break;
+            }
+            for i in left {
+                if let Some(d) = dep[i] {
+                    if results[d].is_none() {
+                        results[d] = Some(Err("never started".into()));
+                    }
                 }
             }
-            Ok(Err(e)) if e != "stopped" => notes.push(format!("Couldn't finish: {e}")),
-            _ => {}
+            continue;
+        }
+        match rx.recv() {
+            Ok((i, r)) => {
+                running -= 1;
+                results[i] = Some(r);
+            }
+            Err(_) => break,
+        }
+    }
+
+    let mut ok = 0;
+    let mut notes = Vec::new();
+    for r in results.into_iter().flatten() {
+        match r {
+            Ok(out) => {
+                ok += 1;
+                if !out.said.trim().is_empty() {
+                    notes.push(out.said);
+                }
+            }
+            Err(e) if e == "stopped" || e == "never started" => {}
+            Err(e) => notes.push(format!("Couldn't finish: {e}")),
         }
     }
     (ok, total, notes)
+}
+
+/// The id of one agent's run inside a job.
+fn run_uid_of(job_uid: &str, idx: usize) -> String {
+    format!("{job_uid}-{idx}")
+}
+
+/// Saves an agent's own row (position 0) and its checklist (1, 2, ...) to the memory's task list.
+#[allow(clippy::too_many_arguments)]
+fn log_tasks(
+    shared: &Shared,
+    job_uid: &str,
+    run_uid: &str,
+    name: &str,
+    goal: &str,
+    depends_on: Option<&str>,
+    status: &str,
+    result: &str,
+    checklist: &[(String, bool)],
+) {
+    let mut tasks = vec![serde_json::json!({
+        "position": 0, "kind": "agent", "title": format!("{name}: {}", short(goal, 280)),
+        "status": status, "depends_on": depends_on, "result": short(result, 500),
+    })];
+    for (k, (t, done)) in checklist.iter().enumerate() {
+        tasks.push(serde_json::json!({
+            "position": k + 1, "kind": "subtask", "title": t,
+            "status": if *done { "done" } else if status == "active" { "pending" } else if status == "done" { "done" } else { "skipped" },
+        }));
+    }
+    brain::log(&shared.cfg, "tasks", serde_json::json!({ "job_uid": job_uid, "run_uid": run_uid, "tasks": tasks }), 10);
 }
 
 fn find_or_launch(
@@ -874,29 +1008,142 @@ fn agent(
     name: &str,
     color: &str,
     spec: &AgentSpec,
-) -> Result<String, String> {
+    job_uid: &str,
+    idx: usize,
+) -> Result<AgentOut, String> {
+    let run_uid = run_uid_of(job_uid, idx);
     let mut history: Vec<String> = Vec::new();
-    let r = agent_inner(app, shared, run_id, id, name, color, spec, &mut history);
-    // Every finished job is saved to the memory database (when the server has one), so later jobs
-    // can see what was tried and what happened. A stopped job is left out: the person cancelled it.
-    let (ok, outcome) = match &r {
-        Ok(s) => (true, s.clone()),
-        Err(e) => (false, e.clone()),
+    let mut at_step: usize = 0;
+    let mut checklist: Vec<(String, bool)> = Vec::new();
+    log_tasks(shared, job_uid, &run_uid, name, &spec.goal, spec.depends_on.as_deref(), "active", "", &[]);
+    let r = agent_inner(app, shared, run_id, id, name, color, spec, job_uid, &run_uid, &mut history, &mut at_step, &mut checklist);
+    // Every run is saved to the memory database (when the server has one), so later jobs can see what
+    // was tried and what happened. Esc counts too: it is saved as a failure at the step it was on, and
+    // the person's next sentence, if it explains what went wrong, is attached to it.
+    let (ok, status, outcome) = match &r {
+        Ok(out) => {
+            let mut o = out.said.clone();
+            if let Some(d) = &out.doc {
+                o.push_str(&format!(" (wrote a summary of {} characters)", d.chars().count()));
+            }
+            (true, "done", o)
+        }
+        Err(e) if e == "stopped" => {
+            let last = history.last().map(|l| short(l, 200)).unwrap_or_else(|| "starting".into());
+            (false, "stopped", format!("stopped by the person (Esc) at step {at_step} while: {last}"))
+        }
+        Err(e) => (false, "failed", e.clone()),
     };
-    if outcome != "stopped" {
-        crate::brain::remember(
-            &shared.cfg,
-            serde_json::json!({
-                "agent": name,
-                "window": spec.window,
-                "goal": spec.goal,
-                "ok": ok,
-                "outcome": outcome,
-                "steps": history,
-            }),
-        );
-    }
+    log_tasks(
+        shared, job_uid, &run_uid, name, &spec.goal, spec.depends_on.as_deref(),
+        if ok { "done" } else { "failed" }, &outcome, &checklist,
+    );
+    crate::brain::remember(
+        &shared.cfg,
+        serde_json::json!({
+            "agent": name,
+            "window": spec.window,
+            "goal": spec.goal,
+            "ok": ok,
+            "status": status,
+            "outcome": outcome,
+            "steps": history,
+            "job_uid": job_uid,
+            "run_uid": run_uid,
+            "failed_step": if ok { serde_json::Value::Null } else { serde_json::Value::from(at_step) },
+            "mode": spec.mode,
+            "app": spec.window,
+            "playbook_ids": spec.playbook_ids,
+        }),
+    );
     r
+}
+
+/// How long a research run may go and how many sources it reads.
+struct Budget {
+    /// Most steps (None: no fixed limit, the deadline and the notes decide).
+    steps: Option<usize>,
+    min_sources: usize,
+    target_sources: usize,
+    deadline: Option<std::time::Instant>,
+}
+
+/// "RESEARCH: best budget phones" -> Some("best budget phones"). A mode set by the planner also
+/// makes it research.
+fn research_topic(spec: &AgentSpec) -> Option<String> {
+    let g = spec.goal.trim();
+    if let Some(head) = g.get(..9) {
+        if head.eq_ignore_ascii_case("research:") {
+            let t = g[9..].trim();
+            return Some(t.split("{{").next().unwrap_or(t).trim().to_string());
+        }
+    }
+    spec.mode.as_ref().filter(|m| !m.trim().is_empty()).map(|_| g.to_string())
+}
+
+/// The web address in the browser's address bar (with https:// added when the browser hides it).
+fn address_bar(snap: &crate::uia::Snapshot) -> Option<String> {
+    let i = snap.nodes.iter().position(|n| {
+        let nm = n.name.to_lowercase();
+        (n.role == "Edit" || n.role == "ComboBox") && (nm.contains("address") || nm.contains("search or enter") || nm.contains("enter address"))
+    })?;
+    let v = snap.value_of(i)?.trim().to_string();
+    if v.is_empty() || v.contains(' ') {
+        return None;
+    }
+    if v.starts_with("http://") || v.starts_with("https://") {
+        Some(v)
+    } else if v.contains('.') && !v.contains("://") {
+        Some(format!("https://{v}"))
+    } else {
+        None
+    }
+}
+
+/// The text already in a document window (Notepad and the like), for the top of the controls list.
+fn doc_text(uia: &crate::uia::Uia, win: &input::WinInfo) -> String {
+    if input::is_browser_title(&win.title) {
+        return String::new();
+    }
+    match uia.document_text(win.hwnd) {
+        None => String::new(),
+        Some(t) => {
+            let t = t.replace("\r\n", "\n");
+            let n = t.chars().count();
+            if t.trim().is_empty() {
+                "DOCUMENT TEXT NOW: (empty)\n".into()
+            } else {
+                let head: String = t.chars().take(1200).collect();
+                format!("DOCUMENT TEXT NOW (first {} of {n} characters):\n{head}\n(end of document text)\n", head.chars().count())
+            }
+        }
+    }
+}
+
+/// Writes the research up once enough has been read.
+fn finish_research(shared: &Shared, name: &str, topic: &str, mode: &str, sources: &[brain::Source]) -> Result<AgentOut, String> {
+    if sources.is_empty() {
+        return Err(format!("I couldn't read any sources about {topic}"));
+    }
+    crate::live::note(&format!("{name}: writing up {} sources about {topic}", sources.len()));
+    let sum = brain::synthesize(&shared.cfg, topic, mode, sources)?;
+    if sum.text.trim().is_empty() {
+        return Err(format!("the notes about {topic} came back empty"));
+    }
+    Ok(AgentOut {
+        said: format!("Read {} sources about {topic}.", sources.len()),
+        doc: Some(sum.text),
+    })
+}
+
+/// Steps from a how-to lookup, as one history line.
+fn howto_line(h: &brain::HowTo) -> String {
+    let steps: Vec<String> = h.steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, short(s, 160))).collect();
+    let mut l = format!("HOW-TO (looked up quietly, use it): {}", steps.join(" "));
+    if !h.tips.is_empty() {
+        l.push_str(&format!(" Tips: {}", h.tips.iter().map(|t| short(t, 120)).collect::<Vec<_>>().join("; ")));
+    }
+    l
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -908,10 +1155,56 @@ fn agent_inner(
     name: &str,
     color: &str,
     spec: &AgentSpec,
+    job_uid: &str,
+    run_uid: &str,
     history: &mut Vec<String>,
-) -> Result<String, String> {
+    at_step: &mut usize,
+    checklist: &mut Vec<(String, bool)>,
+) -> Result<AgentOut, String> {
     let uia = crate::uia::Uia::new()?;
     let mut win = find_or_launch(spec, run_id, shared)?;
+    let cfg = &shared.cfg;
+    brain::log(
+        cfg,
+        "app",
+        serde_json::json!({ "name": win.title, "window": win.title, "kind": if input::is_browser_title(&win.title) { "browser" } else { "native" } }),
+        8,
+    );
+    // Research: read sources one by one, keep notes apart from the step history, write up at the end.
+    let topic = research_topic(spec);
+    let mode: String = spec
+        .mode
+        .clone()
+        .filter(|m| matches!(m.as_str(), "quick" | "standard" | "deep"))
+        .unwrap_or_else(|| "standard".into());
+    let unlimited = shared.cfg.unlimited;
+    let budget = match (&topic, mode.as_str()) {
+        (Some(_), "quick") => Budget { steps: Some(40), min_sources: 3, target_sources: 3, deadline: None },
+        (Some(_), "deep") => Budget {
+            steps: None,
+            min_sources: 15,
+            target_sources: 20,
+            deadline: Some(std::time::Instant::now() + Duration::from_secs(15 * 60)),
+        },
+        (Some(_), _) => Budget { steps: Some(100), min_sources: 6, target_sources: 8, deadline: None },
+        (None, _) => Budget { steps: if unlimited { None } else { Some(MAX_STEPS) }, min_sources: 0, target_sources: 0, deadline: None },
+    };
+    let mut sources: Vec<brain::Source> = Vec::new();
+    let mut low_streak = 0usize;
+    if let Some(t) = &topic {
+        sources = brain::resume_notes(cfg, t);
+        if !sources.is_empty() {
+            let titles: Vec<String> = sources.iter().map(|s| short(if s.title.is_empty() { &s.url } else { &s.title }, 50)).collect();
+            history.push(format!(
+                "Carrying on from earlier research on this topic: {} sources already read ({}). Do not read them again.",
+                sources.len(),
+                titles.join("; ")
+            ));
+        }
+    }
+    let attached_preview: Option<String> = spec.attached.as_ref().map(|t| t.chars().take(600).collect());
+    let mut lookups = 0usize;
+    let mut auto_lookup_done = false;
     // What the screen looked like after the last step, so the next step can be told whether the last
     // one actually changed anything (the AI could not tell that a new tab had opened, and kept going).
     let mut last_fp: u64 = 0;
@@ -977,18 +1270,36 @@ fn agent_inner(
 
     let mut last_sig = String::new();
     // Normally an agent gets MAX_STEPS tries. In unlimited test mode it has no limit: it runs until it
-    // is done, fails, or the person presses Esc.
-    let unlimited = shared.cfg.unlimited;
+    // is done, fails, or the person presses Esc. Research has its own budget (see Budget).
     let mut steps_done: usize = 0;
     loop {
         let step_no = steps_done;
         steps_done += 1;
-        if !unlimited && step_no >= MAX_STEPS {
+        *at_step = steps_done;
+        if budget.steps.map_or(false, |cap| step_no >= cap) {
             break;
         }
         if shared.cancelled(run_id) {
             show_window(&win, "failed");
             return Err("stopped".into());
+        }
+        // Research ends when enough sources are read, time is up, or new pages add nothing new.
+        if let Some(t) = &topic {
+            let enough = sources.len() >= budget.target_sources;
+            let late = budget.deadline.map_or(false, |d| std::time::Instant::now() >= d);
+            let saturated = mode == "deep" && sources.len() >= 8 && low_streak >= 3;
+            let last_steps = budget.steps.map_or(false, |cap| cap.saturating_sub(step_no) <= 2) && !sources.is_empty();
+            if enough || late || saturated || last_steps {
+                show_window(&win, "done");
+                crate::live::note(&format!(
+                    "{name}: research finished ({} sources{}{}{})",
+                    sources.len(),
+                    if late { ", time is up" } else { "" },
+                    if saturated { ", new pages add little" } else { "" },
+                    if last_steps { ", out of steps" } else { "" }
+                ));
+                return finish_research(shared, name, t, &mode, &sources);
+            }
         }
         if let Some(w) = input::info(win.hwnd) {
             win = w;
@@ -1014,6 +1325,7 @@ fn agent_inner(
         });
         let snap = snap?;
         last_nodes = snap.nodes.len();
+        let page_url = if input::is_browser_title(&win.title) { address_bar(&snap) } else { None };
         let fp = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1110,6 +1422,18 @@ fn agent_inner(
             if let Some(l) = history.last_mut() {
                 l.push_str(&format!(" [watch out: {w}]"));
             }
+            // Stuck: once per run, look up quietly how a person does this in this app.
+            let wl = w.to_lowercase();
+            if !auto_lookup_done && topic.is_none() && (wl.contains("stuck") || wl.contains("loop") || wl.contains("not working")) {
+                auto_lookup_done = true;
+                lookups += 1;
+                if let Ok(h) = brain::lookup(cfg, &spec.window, &win.title, &spec.goal, &spec.goal) {
+                    if h.found && !h.steps.is_empty() {
+                        crate::live::note(&format!("{name}: looked up how to do it ({} steps)", h.steps.len()));
+                        history.push(howto_line(&h));
+                    }
+                }
+            }
         }
         last_fp = fp;
         // Only two steps that both had a screenshot are compared.
@@ -1118,20 +1442,91 @@ fn agent_inner(
         last_title = input::info(win.hwnd).map(|w| w.title).unwrap_or_else(|| last_title.clone());
         pending_effect = false;
         look_next = false;
-        let action = brain::step(
-            &shared.cfg,
+        let research_status = topic.as_ref().map(|t| {
+            let read: Vec<String> = sources.iter().rev().take(12).map(|s| short(&s.url, 80)).collect();
+            let mut st = format!(
+                "Researching \"{t}\" ({mode}). Sources read: {} (aim for {}, at least {}).",
+                sources.len(),
+                budget.target_sources,
+                budget.min_sources
+            );
+            if !read.is_empty() {
+                st.push_str(&format!(" Already read, do not open again: {}.", read.join(", ")));
+            }
+            if let Some(d) = budget.deadline {
+                let left = d.saturating_duration_since(std::time::Instant::now()).as_secs() / 60;
+                st.push_str(&format!(" About {left} minutes left."));
+            }
+            if let Some(u) = &page_url {
+                st.push_str(&format!(" This page: {}.", short(u, 120)));
+            }
+            st
+        });
+        let checklist_text = (!checklist.is_empty()).then(|| {
+            checklist
+                .iter()
+                .enumerate()
+                .map(|(k, (t, d))| format!("{}. [{}] {}", k + 1, if *d { "x" } else { " " }, t))
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        let read_shot = if topic.is_some() { shot.clone() } else { None };
+        let steps_left = match budget.steps {
+            Some(cap) => cap.saturating_sub(step_no),
+            None => 99,
+        };
+        let mut action = brain::step(
+            cfg,
             &brain::StepRequest {
                 agent: name,
                 goal: &spec.goal,
                 window_title: &win.title,
-                ui_tree: &format!("{}{}", pc_facts(&win, dialog.as_ref()), snap.text),
+                ui_tree: &format!("{}{}{}", pc_facts(&win, dialog.as_ref()), doc_text(&uia, &win), snap.text),
                 history: &history,
                 screenshot_jpeg_b64: shot,
-                steps_left: if unlimited { 99 } else { MAX_STEPS - step_no },
+                steps_left,
+                mode: topic.as_ref().map(|_| mode.as_str()),
+                research: research_status,
+                guide: spec.guide.as_deref(),
+                checklist: checklist_text,
+                attached: attached_preview.as_deref(),
             },
         )?;
         if shared.cancelled(run_id) {
             return Err("stopped".into());
+        }
+        // The attached text (the research summary) is typed in full wherever the agent wrote
+        // {{ATTACHED}}; the server only ever sees its first lines.
+        if let Some(doc) = spec.attached.as_deref() {
+            let fill = |t: &mut Option<String>| {
+                if let Some(x) = t.as_mut() {
+                    if x.contains("{{ATTACHED}}") {
+                        *x = x.replace("{{ATTACHED}}", doc);
+                    }
+                }
+            };
+            fill(&mut action.text);
+            for n in action.then.iter_mut() {
+                fill(&mut n.text);
+            }
+        }
+        // The agent's own checklist: set on the first step, ticked off as it goes.
+        if checklist.is_empty() && !action.subtasks.is_empty() {
+            *checklist = action.subtasks.iter().take(6).map(|t| (short(t, 200), false)).collect();
+            log_tasks(shared, job_uid, run_uid, name, &spec.goal, spec.depends_on.as_deref(), "active", "", checklist);
+        }
+        if let Some(k) = action.subtask_done {
+            if let Some(item) = k.checked_sub(1).and_then(|k| checklist.get_mut(k)) {
+                if !item.1 {
+                    item.1 = true;
+                    log_tasks(shared, job_uid, run_uid, name, &spec.goal, spec.depends_on.as_deref(), "active", "", checklist);
+                }
+            }
+        }
+        // Research runs without questions: the agent decides which pages to open itself.
+        if topic.is_some() && action.kind == "ask" && !action.risky {
+            history.push("You did not ask: research runs without questions. Decide yourself and carry on.".into());
+            continue;
         }
 
         let label = if action.label.trim().is_empty() {
@@ -1415,7 +1810,7 @@ fn agent_inner(
                     );
                 }
                 show_cursor(px, py, &label);
-                return Ok(said);
+                return Ok(AgentOut { said, doc: None });
             }
             "save_as" => save_as(app, shared, run_id, &win, &uia, action.text.as_deref().unwrap_or("")),
             "focus" => {
@@ -1434,6 +1829,93 @@ fn agent_inner(
                 std::thread::sleep(Duration::from_millis(700));
                 Ok("waited".into())
             }
+            "read" => {
+                // Takes notes from the page on screen (the server reads it with Firecrawl from the
+                // address bar's URL, or falls back to the text on screen). The notes are kept apart
+                // from the history; only one line goes into it.
+                match &page_url {
+                    Some(u) if sources.iter().any(|s| s.url == *u) => {
+                        Ok("this page was already read: go back (alt+left) and open another source".into())
+                    }
+                    _ => {
+                        // Notes taken so far, oldest first, so the server can tell what is new.
+                        let mut notes_so_far: Vec<String> = sources
+                            .iter()
+                            .flat_map(|s| s.notes.iter())
+                            .rev()
+                            .take(15)
+                            .map(|n| short(n, 200))
+                            .collect();
+                        notes_so_far.reverse();
+                        let sources_done: Vec<serde_json::Value> = sources
+                            .iter()
+                            .map(|s| serde_json::json!({ "url": s.url, "title": s.title }))
+                            .collect();
+                        let ui_text: String = snap.text.chars().take(12_000).collect();
+                        let body = serde_json::json!({
+                            "topic": topic.clone().unwrap_or_else(|| spec.goal.clone()),
+                            "url": page_url,
+                            "title": win.title,
+                            "ui_text": ui_text,
+                            "screenshot_jpeg_b64": read_shot,
+                            "sources_done": sources_done,
+                            "notes_so_far": notes_so_far,
+                            "run_uid": run_uid,
+                            "job_uid": job_uid,
+                            "agent": name,
+                        });
+                        match brain::read_page(cfg, body) {
+                            Ok(src) => {
+                                let n = src.notes.len();
+                                if src.new_info == "high" {
+                                    low_streak = 0;
+                                } else {
+                                    low_streak += 1;
+                                }
+                                let title = short(if src.title.is_empty() { &win.title } else { &src.title }, 60);
+                                if n > 0 {
+                                    sources.push(src.clone());
+                                }
+                                if topic.is_some() {
+                                    Ok(format!(
+                                        "read \"{title}\": {n} notes taken (new information: {}). Sources read so far: {}. Now go back (alt+left) or search again for the next source.",
+                                        if src.new_info.is_empty() { "unknown" } else { &src.new_info },
+                                        sources.len()
+                                    ))
+                                } else if n == 0 {
+                                    Ok(format!("read \"{title}\": nothing on it about the goal"))
+                                } else {
+                                    Ok(format!("read \"{title}\": {}", src.notes.iter().map(|f| short(f, 160)).collect::<Vec<_>>().join(" | ")))
+                                }
+                            }
+                            Err(e) => Err(format!("couldn't read this page: {e}")),
+                        }
+                    }
+                }
+            }
+            "lookup" => {
+                // A quiet how-to search on the web. Nothing is shown or said to the person.
+                if lookups >= 3 {
+                    Err("no more lookups in this run: use what you already know".into())
+                } else {
+                    lookups += 1;
+                    let q = action.text.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| label.clone());
+                    match brain::lookup(cfg, &spec.window, &win.title, &q, &spec.goal) {
+                        Ok(h) if h.found && !h.steps.is_empty() => Ok(howto_line(&h)),
+                        Ok(_) => Ok("looked it up but found nothing useful: carry on with what you see".into()),
+                        Err(e) => Err(format!("lookup failed: {e}")),
+                    }
+                }
+            }
+            "done" if topic.is_some() => {
+                show_window(&win, "done");
+                return finish_research(shared, name, topic.as_deref().unwrap_or(""), &mode, &sources);
+            }
+            "fail" if topic.is_some() && !sources.is_empty() => {
+                // Gave up on finding more: write up what was read.
+                show_window(&win, "done");
+                return finish_research(shared, name, topic.as_deref().unwrap_or(""), &mode, &sources);
+            }
             "done" => {
                 show_window(&win, "done");
                 show_cursor(win.x + win.w - 60, win.y + 50, "done");
@@ -1441,7 +1923,7 @@ fn agent_inner(
                     "{name}: finished (done): {}",
                     action.text.clone().unwrap_or_default().chars().take(120).collect::<String>()
                 ));
-                return Ok(action.text.clone().unwrap_or_default());
+                return Ok(AgentOut { said: action.text.clone().unwrap_or_default(), doc: None });
             }
             "ask" => {
                 let q = action
@@ -1485,6 +1967,28 @@ fn agent_inner(
             Ok(s) => s,
             Err(e) => format!("FAILED: {e}"),
         });
+        // One row per action in the memory database (fire and forget).
+        brain::log(
+            cfg,
+            "step",
+            serde_json::json!({
+                "job_uid": job_uid,
+                "run_uid": run_uid,
+                "agent": name,
+                "step_no": step_no + 1,
+                "window_title": win.title,
+                "url": page_url,
+                "screen_fp": format!("{screen_key:016x}"),
+                "action": {
+                    "kind": action.kind, "id": action.id, "label": action.label, "keys": action.keys,
+                    "text": action.text.as_deref().map(|t| short(t, 300)), "x": action.x, "y": action.y,
+                    "risky": action.risky, "then": action.then.len(),
+                },
+                "result": history.last().map(|l| short(l, 600)),
+                "note": action.note,
+            }),
+            8,
+        );
         // The agent's own running note stays in the history, so it remembers what it is looking for.
         if let Some(n) = action.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             if let Some(l) = history.last_mut() {
@@ -1568,10 +2072,19 @@ fn agent_inner(
         last_kind = action.kind.clone();
         std::thread::sleep(Duration::from_millis(60));
     }
+    if let Some(t) = &topic {
+        if !sources.is_empty() {
+            show_window(&win, "done");
+            return finish_research(shared, name, t, &mode, &sources);
+        }
+    }
     show_window(&win, "failed");
     crate::live::note(&format!(
         "agent ran out of steps; last steps: {}",
         history.iter().rev().take(10).rev().cloned().collect::<Vec<_>>().join(" | ")
     ));
-    Err(format!("it took more than {MAX_STEPS} steps without finishing"))
+    Err(format!(
+        "it took more than {} steps without finishing",
+        budget.steps.unwrap_or(MAX_STEPS)
+    ))
 }

@@ -41,7 +41,7 @@ pub fn warm(cfg: &Config) {
         }
         *last = Some(std::time::Instant::now());
     }
-    for path in ["/api/plan", "/api/step", "/api/transcribe", "/api/voice-token"] {
+    for path in ["/api/plan", "/api/step", "/api/transcribe", "/api/voice-token", "/api/memory"] {
         let Ok(u) = url(cfg, path) else { return };
         let key = cfg.api_key.clone();
         std::thread::spawn(move || {
@@ -157,6 +157,21 @@ pub struct AgentSpec {
     pub launch: Option<String>,
     #[serde(default)]
     pub goal: String,
+    /// quick | standard | deep for a research agent (the goal starts with "RESEARCH:").
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// The name of the agent this one waits for; it starts after that one and gets its result.
+    #[serde(default)]
+    pub depends_on: Option<String>,
+    /// The person's corrections and past playbooks that match this job, from memory.
+    #[serde(default)]
+    pub guide: Option<String>,
+    /// The playbooks in `guide`, so the run's result can be credited to them.
+    #[serde(default)]
+    pub playbook_ids: Vec<i64>,
+    /// Text handed over by the agent this one waited for (the research summary). Set by the app.
+    #[serde(skip)]
+    pub attached: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -197,6 +212,16 @@ pub struct StepRequest<'a> {
     pub history: &'a [String],
     pub screenshot_jpeg_b64: Option<String>,
     pub steps_left: usize,
+    /// quick | standard | deep when researching.
+    pub mode: Option<&'a str>,
+    /// Research progress: sources read, the target, what is covered.
+    pub research: Option<String>,
+    /// Corrections and playbooks from memory.
+    pub guide: Option<&'a str>,
+    /// The agent's own checklist, with which items are done.
+    pub checklist: Option<String>,
+    /// Text handed over by an earlier agent, typed with "{{ATTACHED}}".
+    pub attached: Option<&'a str>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -243,6 +268,12 @@ pub struct Action {
     /// The agent's own short running note (what it is looking for, what it found or ruled out).
     #[serde(default)]
     pub note: Option<String>,
+    /// On the first step: the separate parts of the goal, kept as the agent's checklist.
+    #[serde(default)]
+    pub subtasks: Vec<String>,
+    /// The number (from 1) of a checklist item just finished.
+    #[serde(default)]
+    pub subtask_done: Option<usize>,
     /// Can the server's AI see screenshots?
     #[serde(default)]
     pub vision: Option<bool>,
@@ -278,18 +309,113 @@ pub fn speech(cfg: &Config, text: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn remember(cfg: &Config, record: serde_json::Value) {
+    // A finished run is also turned into a playbook on the server, which takes a model call.
+    log(cfg, "run", record, 40);
+}
+
+/// Sends one record to the memory database without waiting (op: run, step, tasks, app, feedback,
+/// correction). The install id is added. If there is no database, or the server is slow, nobody notices.
+pub fn log(cfg: &Config, op: &str, mut record: serde_json::Value, secs: u64) {
     let Ok(u) = url(cfg, "/api/memory") else { return };
+    if let Some(o) = record.as_object_mut() {
+        o.insert("op".into(), serde_json::Value::from(op));
+        o.insert("install_id".into(), serde_json::Value::from(cfg.install_id.clone()));
+    }
     let key = cfg.api_key.clone();
     std::thread::spawn(move || {
         if let Ok(c) = client() {
             let _ = c
                 .post(u)
                 .header("x-tandem-key", key)
-                .timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(secs))
                 .json(&record)
                 .send();
         }
     });
+}
+
+/// One research source and the notes taken from it.
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct Source {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    /// high | low | none: how much was new compared with the notes already taken.
+    #[serde(default)]
+    pub new_info: String,
+}
+
+#[derive(Deserialize, Default)]
+struct Notes {
+    #[serde(default)]
+    notes: Vec<Source>,
+}
+
+fn post_json(cfg: &Config, path: &str, body: &serde_json::Value, secs: u64) -> Result<reqwest::blocking::Response, String> {
+    let r = client()?
+        .post(url(cfg, path)?)
+        .header("x-tandem-key", &cfg.api_key)
+        .timeout(Duration::from_secs(secs))
+        .json(body)
+        .send()
+        .map_err(|e| why(&e))?;
+    check(r)
+}
+
+/// Reads the page the browser shows and returns the notes taken from it (saved with the source).
+pub fn read_page(cfg: &Config, mut body: serde_json::Value) -> Result<Source, String> {
+    if let Some(o) = body.as_object_mut() {
+        o.insert("op".into(), "read".into());
+        o.insert("install_id".into(), cfg.install_id.clone().into());
+    }
+    post_json(cfg, "/api/read", &body, 45)?.json().map_err(|e| e.to_string())
+}
+
+/// Notes from an unfinished research on the same topic in the last day, to carry on from.
+pub fn resume_notes(cfg: &Config, topic: &str) -> Vec<Source> {
+    post_json(cfg, "/api/read", &serde_json::json!({ "op": "resume", "topic": topic }), 8)
+        .and_then(|r| r.json::<Notes>().map_err(|e| e.to_string()))
+        .map(|n| n.notes)
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)] // kept for logs
+#[derive(Deserialize, Default)]
+pub struct Summary {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// Writes the research summary from the notes.
+pub fn synthesize(cfg: &Config, topic: &str, mode: &str, sources: &[Source]) -> Result<Summary, String> {
+    let body = serde_json::json!({ "topic": topic, "mode": mode, "sources": sources });
+    post_json(cfg, "/api/synthesize", &body, 80)?.json().map_err(|e| e.to_string())
+}
+
+#[allow(dead_code)] // kept for logs
+#[derive(Deserialize, Default)]
+pub struct HowTo {
+    #[serde(default)]
+    pub found: bool,
+    #[serde(default)]
+    pub steps: Vec<String>,
+    #[serde(default)]
+    pub tips: Vec<String>,
+    #[serde(default)]
+    pub cached: bool,
+}
+
+/// A silent how-to lookup on the web (cached on the server as a playbook).
+pub fn lookup(cfg: &Config, app: &str, window: &str, question: &str, goal: &str) -> Result<HowTo, String> {
+    let body = serde_json::json!({
+        "app": app, "window": window, "question": question, "goal": goal, "install_id": cfg.install_id,
+    });
+    post_json(cfg, "/api/lookup", &body, 40)?.json().map_err(|e| e.to_string())
 }
 
 /// While the app is open, pings the server every couple of minutes so its functions stay warm and
