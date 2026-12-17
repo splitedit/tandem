@@ -525,6 +525,31 @@ fn what_is_at(uia: &crate::uia::Uia, x: i32, y: i32) -> String {
         .unwrap_or_default()
 }
 
+/// How close to the bottom of the window or of the usable screen a spot counts as "at the edge".
+const EDGE_PX: i32 = 70;
+
+/// A spot at the very bottom of the agent's window (or just above the taskbar) with nothing under it
+/// but the window itself. That is usually something that shows only while the pointer hovers a link
+/// (Chrome's link address at the bottom left) or a result cut off at the edge: clicking it does nothing,
+/// and the agent kept clicking it.
+fn edge_dead_spot(uia: &crate::uia::Uia, win: &input::WinInfo, x: i32, y: i32) -> bool {
+    let bottom = (win.y + win.h).min(input::work_bottom());
+    if y < bottom - EDGE_PX {
+        return false;
+    }
+    match uia.describe_at(x, y) {
+        Some(d) => d.to_lowercase().starts_with("window"),
+        None => false,
+    }
+}
+
+/// What the agent is told when it aims at such a spot.
+fn edge_words(x: i32, y: i32) -> String {
+    format!(
+        "did NOT click at {x},{y}: that spot is at the bottom edge of the window and there is no link or button there, only the window. It is probably the link address that shows at the bottom while the pointer hovers a link, or a result cut off at the edge"
+    )
+}
+
 /// Stops a click that would land on a different app (for example a chat window behind the dialog the
 /// agent was aiming for). Those clicks pulled focus away, the dialog vanished, and the agent spiralled.
 fn refuse_other_app(win: &input::WinInfo, x: i32, y: i32) -> Result<(), String> {
@@ -604,6 +629,9 @@ fn quick(
     match a.kind.as_str() {
         "click" | "double_click" | "right_click" => {
             let (px, py) = pt(a.x, a.y)?;
+            if edge_dead_spot(uia, win, px, py) {
+                return Err(format!("{}. Click the link itself in the page, or pick another result or source", edge_words(px, py)));
+            }
             mouse_click(shared, win, px, py, a.kind == "right_click", a.kind == "double_click")?;
             Ok(format!("{} at {px},{py}{}", a.kind.replace('_', " "), what_is_at(uia, px, py)))
         }
@@ -1433,8 +1461,13 @@ fn agent_inner(
     // The same move made again and again with nothing changing on screen: after three it is refused
     // and the agent must try something else; after six the agent is stopped, even in unlimited mode.
     let mut stuck_move = String::new();
+    let mut stuck_at: Option<(i32, i32)> = None;
     let mut stuck_n: usize = 0;
-    let mut stuck_refused = false;
+    // Whether the last move that ran changed the screen. Kept across skipped and refused moves (they
+    // run nothing, so they say nothing about the screen), so the count is not reset by them.
+    let mut last_move_changed = true;
+    // Clicks aimed at the bottom edge of the window with nothing there (see edge_dead_spot).
+    let mut edge_hits: u32 = 0;
     // Long texts already typed or pasted in this window, so a summary is never put in twice.
     let mut typed_big: Vec<String> = Vec::new();
 
@@ -1630,6 +1663,7 @@ fn agent_inner(
             }
         }
         if pending_effect {
+            last_move_changed = guard_changed;
             guard.after(&last_kind, screen_key, guard_changed);
         } else {
             guard.seen(screen_key);
@@ -1751,6 +1785,68 @@ fn agent_inner(
         } else {
             action.label.clone()
         };
+        // The same move again with nothing changing on screen since it last ran: the third try is
+        // refused, and so is every one after it; the sixth stops the agent, in unlimited mode too.
+        // Skipped and refused tries count, and a click at the same spot (within a few pixels) is the
+        // same move whatever note the agent attached to it.
+        // Moving through a list or form with arrow keys, Tab or Page Down is meant to be repeated.
+        let stepping_key = action.kind == "key"
+            && action.keys.as_deref().map_or(false, |k| {
+                matches!(
+                    k.trim().to_lowercase().as_str(),
+                    "tab" | "shift+tab" | "down" | "up" | "left" | "right" | "pagedown" | "pageup" | "page_down" | "page_up"
+                )
+            });
+        if !stepping_key && !matches!(action.kind.as_str(), "look" | "wait" | "scroll") {
+            let point = match (action.id, action.x, action.y) {
+                (None, Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            let key = if point.is_some() {
+                format!("{}|{:?}|{:?}", action.kind, action.keys, action.text)
+            } else {
+                format!("{}|{:?}|{:?}|{:?}|{}", action.kind, action.id, action.keys, action.text, label.to_lowercase())
+            };
+            let near = match (point, stuck_at) {
+                (Some((x, y)), Some((sx, sy))) => (x - sx).abs() <= 15 && (y - sy).abs() <= 15,
+                (None, None) => true,
+                _ => false,
+            };
+            if key == stuck_move && near && !last_move_changed {
+                stuck_n += 1;
+            } else {
+                stuck_move = key;
+                stuck_at = point;
+                stuck_n = 1;
+            }
+            let what = match point {
+                Some((x, y)) => format!("{} at {x},{y}", action.kind),
+                None => match action.id {
+                    Some(i) => format!("{} [{i}] \"{label}\"", action.kind),
+                    None => format!("{} \"{label}\"", action.kind),
+                },
+            };
+            if stuck_n >= 6 {
+                show_window(&win, "failed");
+                crate::live::note(&format!(
+                    "agent stopped (stuck): tried the same move {stuck_n} times with nothing changing on screen: {what}; steps: {}",
+                    history.iter().rev().take(10).rev().cloned().collect::<Vec<_>>().join(" | ")
+                ));
+                return Err(format!(
+                    "it kept trying the same move ({what}) with nothing changing on screen, so I stopped it"
+                ));
+            }
+            if stuck_n >= 3 {
+                crate::live::note(&format!(
+                    "{name}: refused a repeated move ({what}): try {stuck_n}, nothing changed on screen"
+                ));
+                history.push(format!(
+                    "REFUSED: you tried this exact move ({what}) {stuck_n} times and nothing changed on screen, so it was NOT made. Do something different: look at the screenshot, use another control, scroll, or pick another result or source. Trying it {} more time(s) will stop the task.",
+                    6 - stuck_n
+                ));
+                continue;
+            }
+        }
         if matches!(action.kind.as_str(), "invoke" | "click") && !action.label.trim().is_empty() {
             let l = action.label.to_lowercase();
             let mut skip = false;
@@ -1796,34 +1892,6 @@ fn agent_inner(
         }
         let repeated = (plain && sig == last_sig) || again;
         last_sig = sig;
-        let stuck_key = recent.last().cloned().unwrap_or_default();
-        if plain && stuck_key == stuck_move && (!guard_changed || stuck_refused) {
-            stuck_n += 1;
-        } else {
-            stuck_move = if plain { stuck_key } else { String::new() };
-            stuck_n = usize::from(plain);
-            stuck_refused = false;
-        }
-        if stuck_n >= 6 {
-            show_window(&win, "failed");
-            crate::live::note(&format!(
-                "agent stopped (stuck): made the same move {stuck_n} times with nothing changing: {} {:?} {:?}; steps: {}",
-                action.kind,
-                action.keys,
-                action.text,
-                history.iter().rev().take(10).rev().cloned().collect::<Vec<_>>().join(" | ")
-            ));
-            return Err("it kept making the same move with nothing changing on screen, so I stopped it".into());
-        }
-        if stuck_n >= 4 && !stuck_refused {
-            stuck_refused = true;
-            crate::live::note(&format!("{name}: refused a repeated move ({} {:?}): 3 tries, no change on screen", action.kind, label));
-            history.push(format!(
-                "REFUSED: you made this exact move ({} \"{}\") 3 times and nothing changed on screen. Do something different: look at the screenshot, use another control or a keyboard shortcut, or finish and say what is in the way. Repeating it again will stop the task.",
-                action.kind, label
-            ));
-            continue;
-        }
         let goal_lc = spec.goal.to_lowercase();
         let self_undo = action.kind == "key"
             && action.keys.as_deref().map_or(false, |k| {
@@ -1836,8 +1904,8 @@ fn agent_inner(
         if unlimited && (repeated || self_undo) && !hard {
             // Test mode: let it carry on, but leave a line so the loop can be read afterwards.
             crate::live::note(&format!(
-                "{name}: same step again, not stopping (unlimited mode): {} {:?} {:?}",
-                action.kind, action.keys, action.text
+                "{name}: same step again, not stopping (unlimited mode): {} id {:?} at {:?},{:?} keys {:?} text {:?}",
+                action.kind, action.id, action.x, action.y, action.keys, action.text
             ));
         }
         if (repeated || self_undo) && (!unlimited || hard) {
@@ -1845,9 +1913,12 @@ fn agent_inner(
             show_window(&win, "failed");
             // Leave the steps in the log, so the cause can be read next time.
             crate::live::note(&format!(
-                "agent stopped ({}): last action {} {:?} {:?}; steps: {}",
+                "agent stopped ({}): last action {} id {:?} at {:?},{:?} {:?} {:?}; steps: {}",
                 if repeated { "repeating" } else { "undo" },
                 action.kind,
+                action.id,
+                action.x,
+                action.y,
                 action.keys,
                 action.text,
                 history.iter().rev().take(10).rev().cloned().collect::<Vec<_>>().join(" | ")
@@ -1957,13 +2028,33 @@ fn agent_inner(
                 }
                 let right = action.kind == "right_click";
                 let double = action.kind == "double_click";
-                mouse_click(shared, &win, px, py, right, double).map(|_| {
-                    format!(
-                        "{} at {px},{py}{}{snapped}",
-                        action.kind.replace('_', " "),
-                        what_is_at(&uia, px, py)
-                    )
-                })
+                if action.id.is_none() && edge_dead_spot(&uia, &win, px, py) {
+                    // Do not click the edge: scroll the page once so the real thing comes into view,
+                    // and after that send it to another result or source.
+                    edge_hits += 1;
+                    crate::live::note(&format!("{name}: did not click at {px},{py}: bottom edge of the window, nothing to click there (time {edge_hits})"));
+                    if edge_hits == 1 {
+                        mouse_scroll(shared, &win, win.x + win.w / 2, win.y + win.h / 2, 3, 0).map(|_| {
+                            format!(
+                                "{}. I scrolled the page down so what you wanted comes into view. Look at the new screenshot and click the link itself in the page, not the bottom edge. If it is not there, pick another result or source",
+                                edge_words(px, py)
+                            )
+                        })
+                    } else {
+                        Err(format!(
+                            "{}. It was already scrolled once. Pick another result or source instead of clicking the bottom edge again",
+                            edge_words(px, py)
+                        ))
+                    }
+                } else {
+                    mouse_click(shared, &win, px, py, right, double).map(|_| {
+                        format!(
+                            "{} at {px},{py}{}{snapped}",
+                            action.kind.replace('_', " "),
+                            what_is_at(&uia, px, py)
+                        )
+                    })
+                }
             }
             "scroll" => {
                 let (px, py) = click_point(&action, &snap, shot_map)
@@ -2352,6 +2443,10 @@ fn agent_inner(
             }
         }
         pending_effect = first_ok && !matches!(action.kind.as_str(), "look" | "wait" | "ask");
+        if !first_ok {
+            // A move that failed or was refused ran nothing, so the screen did not change because of it.
+            last_move_changed = false;
+        }
         last_kind = action.kind.clone();
         std::thread::sleep(Duration::from_millis(60));
     }

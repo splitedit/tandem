@@ -31,8 +31,9 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindow,
         GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindow, IsWindowVisible, SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT,
-        GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, WS_EX_TOPMOST, WS_POPUP,
+        IsWindow, IsWindowVisible, SetCursorPos, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
+        WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
+        SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_TOPMOST, WS_POPUP,
     };
 
     fn hwnd(h: isize) -> HWND {
@@ -488,6 +489,25 @@ mod imp {
         ex & WS_EX_TOPMOST.0 != 0 || style & WS_POPUP.0 != 0
     }
 
+    /// Where the usable screen ends at the bottom, above the taskbar (the full screen height when the
+    /// taskbar hides itself).
+    pub fn work_bottom() -> i32 {
+        let mut r = RECT::default();
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut r as *mut RECT as *mut core::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        if ok.is_ok() && r.bottom > 0 {
+            r.bottom
+        } else {
+            unsafe { GetSystemMetrics(SM_CYSCREEN) }
+        }
+    }
+
     /// Puts text on the clipboard, so long text can be pasted in one go instead of typed key by key.
     pub fn set_clipboard(text: &str) -> Result<(), String> {
         let cb = uiautomation::clipboards::Clipboard::open().map_err(|e| e.to_string())?;
@@ -557,6 +577,9 @@ mod imp {
     }
     pub fn is_popup(_h: isize) -> bool {
         false
+    }
+    pub fn work_bottom() -> i32 {
+        i32::MAX
     }
     pub fn is_dialog(_h: isize) -> bool {
         false
