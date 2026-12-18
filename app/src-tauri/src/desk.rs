@@ -398,7 +398,9 @@ pub fn run(
             continue;
         }
 
-        if action.risky && !matches!(kind, "done" | "fail" | "ask") {
+        // Buy, Pay, Send, Delete and the like always wait for the person's OK, whatever the AI said.
+        let guarded = kind == "click" && tools::needs_ok(&ctl.as_ref().map(|c| c.name.clone()).unwrap_or_default(), &cfg.confirm_words);
+        if (action.risky || guarded) && !matches!(kind, "done" | "fail" | "ask") {
             let q = action.question.clone().unwrap_or_else(|| format!("{name} wants to: {label}. OK?"));
             show_window("waiting");
             ui::pill(app, "ask", format!("{name}: {q}"), 0);

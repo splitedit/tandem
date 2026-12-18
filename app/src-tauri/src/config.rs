@@ -35,6 +35,16 @@ pub struct Config {
     /// so memory can later be told apart per install. It names no person.
     #[serde(skip_deserializing)]
     pub install_id: String,
+    /// Sites agents may use in Chrome, like ["youtube.com", "wikipedia.org"]. Empty: any site.
+    #[serde(default)]
+    pub allowed_sites: Vec<String>,
+    /// Extra button words that always need your OK first (Buy, Pay, Send, Delete and the like
+    /// always do).
+    #[serde(default)]
+    pub confirm_words: Vec<String>,
+    /// Record a video of each Chrome job in %APPDATA%\Tandem\recordings. Set false to stop.
+    #[serde(default = "yes")]
+    pub record_browser: bool,
 }
 
 fn yes() -> bool {
@@ -51,6 +61,9 @@ impl Default for Config {
             unlimited: true,
             speak: true,
             install_id: String::new(),
+            allowed_sites: Vec::new(),
+            confirm_words: Vec::new(),
+            record_browser: true,
         }
     }
 }

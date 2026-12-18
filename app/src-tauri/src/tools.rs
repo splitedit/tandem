@@ -190,6 +190,22 @@ pub fn browser(args: &[String], stdin: Option<&str>, timeout: Duration) -> Resul
     Err(err)
 }
 
+/// Words on a button that always need the person's OK before an agent presses it, whatever the AI
+/// says: buying, paying, sending, deleting, publishing. `extra` comes from confirm_words in
+/// config.json.
+pub fn needs_ok(label: &str, extra: &[String]) -> bool {
+    const WORDS: [&str; 28] = [
+        "buy", "pay", "pay now", "purchase", "checkout", "check out", "place order", "order now", "send", "send now",
+        "delete", "delete forever", "remove account", "publish", "post", "tweet", "reply all", "transfer", "withdraw",
+        "subscribe", "donate", "book now", "reserve", "confirm purchase", "confirm order", "confirm payment", "sign", "empty trash",
+    ];
+    let l = label.to_lowercase();
+    let words: Vec<String> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let joined = format!(" {} ", words.join(" "));
+    WORDS.iter().map(|w| w.to_string()).chain(extra.iter().map(|w| w.to_lowercase()))
+        .any(|w| !w.trim().is_empty() && joined.contains(&format!(" {} ", w.trim())))
+}
+
 pub fn short(s: &str, n: usize) -> String {
     let t: String = s.chars().take(n).collect();
     if s.chars().count() > n { format!("{t}...") } else { t }

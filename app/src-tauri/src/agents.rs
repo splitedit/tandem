@@ -2146,18 +2146,22 @@ fn agent(
     log_tasks(shared, job_uid, &run_uid, name, &spec.goal, spec.depends_on.as_deref(), "active", "", &[]);
     // Native apps go through agent-desktop first (controls by reference, not by pixel). If it
     // can't handle this app, the older screenshot and click loop takes over, history kept.
-    let r = if crate::desk::wants(spec) {
-        match crate::desk::run(app, shared, run_id, id, name, color, spec, &mut history, &mut at_step) {
-            Err(e) if e.starts_with(crate::desk::FALLBACK) => {
-                let why = e.trim_start_matches(crate::desk::FALLBACK).trim().to_string();
-                crate::live::note(&format!("{name}: desktop driver handed over to the screenshot loop: {why}"));
-                history.push(format!("(Switched to working from the screen: {why}. Carry on from what is on screen now; do not redo finished steps.)"));
-                agent_inner(app, shared, run_id, id, name, color, spec, job_uid, &run_uid, &mut history, &mut at_step, &mut checklist)
-            }
-            other => other,
-        }
+    let first = if crate::webdrv::wants(spec) {
+        Some(crate::webdrv::run(app, shared, run_id, id, name, color, spec, &mut history, &mut at_step))
+    } else if crate::desk::wants(spec) {
+        Some(crate::desk::run(app, shared, run_id, id, name, color, spec, &mut history, &mut at_step))
     } else {
-        agent_inner(app, shared, run_id, id, name, color, spec, job_uid, &run_uid, &mut history, &mut at_step, &mut checklist)
+        None
+    };
+    let r = match first {
+        Some(Err(e)) if e.starts_with(crate::desk::FALLBACK) => {
+            let why = e.trim_start_matches(crate::desk::FALLBACK).trim().to_string();
+            crate::live::note(&format!("{name}: handed over to the screenshot method: {why}"));
+            history.push(format!("(Switched to working from the screen: {why}. Carry on from what is on screen now; do not redo finished steps.)"));
+            agent_inner(app, shared, run_id, id, name, color, spec, job_uid, &run_uid, &mut history, &mut at_step, &mut checklist)
+        }
+        Some(other) => other,
+        None => agent_inner(app, shared, run_id, id, name, color, spec, job_uid, &run_uid, &mut history, &mut at_step, &mut checklist),
     };
     // Every run is saved to the memory database (when the server has one), so later jobs can see what
     // was tried and what happened. Esc counts too: it is saved as a failure at the step it was on, and

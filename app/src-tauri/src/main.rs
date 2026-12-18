@@ -22,6 +22,7 @@ mod state;
 mod tools;
 mod desk;
 mod vault;
+mod webdrv;
 mod ui;
 mod uia;
 mod voice;

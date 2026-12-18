@@ -1,0 +1,478 @@
+//! Browser driver: works a web page in the person's own Chrome through agent-browser (Vercel
+//! Labs, Apache-2.0), which reads the page's accessibility tree over the Chrome DevTools Protocol
+//! and acts on elements by reference (@e3) instead of by pixel.
+//!
+//! It attaches to the Chrome the person already uses (--auto-connect), so their sign-ins work, and
+//! pins its own tab (--pin-tab) so it never takes over the tab they are reading. That needs remote
+//! debugging switched on once in Chrome (chrome://inspect/#remote-debugging, Chrome 144 or newer)
+//! and the person's OK on Chrome's first prompt. Without it, or when anything here can't cope, the
+//! error starts with desk::FALLBACK and the older screenshot loop takes over, history kept.
+//!
+//! Tandem enforces two lists itself, on every move: the sites the person allows (allowed_sites in
+//! config.json; empty means any site) and the buttons that always need their OK (Buy, Pay, Send,
+//! Delete, Publish and the like, plus confirm_words in config.json).
+
+use crate::agents::AgentOut;
+use crate::brain::{self, AgentSpec};
+use crate::desk::FALLBACK;
+use crate::input;
+use crate::state::Shared;
+use crate::tools;
+use crate::ui::{self, AgentCursor, AgentWindow};
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::AppHandle;
+
+/// Whether this agent should be driven through agent-browser.
+pub fn wants(spec: &AgentSpec) -> bool {
+    if !tools::browser_ready() {
+        return false;
+    }
+    let goal = spec.goal.trim_start().to_uppercase();
+    if goal.starts_with("RESEARCH:") || goal.contains("SHOW ONLY") {
+        return false;
+    }
+    start_url(spec).is_some()
+}
+
+/// The web address the agent starts on: its launch address when it has one.
+fn start_url(spec: &AgentSpec) -> Option<String> {
+    let l = spec.launch.clone().unwrap_or_default();
+    let l = l.trim();
+    if l.starts_with("http://") || l.starts_with("https://") {
+        Some(l.to_string())
+    } else if l.to_lowercase().starts_with("www.") {
+        Some(format!("https://{l}"))
+    } else {
+        None
+    }
+}
+
+/// The host of a web address, lower case, without "www.".
+pub fn host(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let h = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let h = h.rsplit('@').next().unwrap_or(h);
+    let h = h.split(':').next().unwrap_or(h).to_lowercase();
+    h.trim_start_matches("www.").to_string()
+}
+
+/// Whether the person allows agents on this site. An empty list allows every site.
+pub fn site_allowed(cfg: &crate::config::Config, url: &str) -> bool {
+    if cfg.allowed_sites.is_empty() {
+        return true;
+    }
+    let lower = url.to_lowercase();
+    if lower.starts_with("about:") || lower.starts_with("chrome:") || lower.starts_with("data:") {
+        return true;
+    }
+    let h = host(url);
+    cfg.allowed_sites.iter().any(|a| {
+        let a = a.trim().to_lowercase();
+        let a = a.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("*.").trim_start_matches("www.").trim_end_matches('/');
+        !a.is_empty() && (h == a || h.ends_with(&format!(".{a}")))
+    })
+}
+
+fn snap_text(data: &Value) -> (String, String) {
+    let tree = data.get("snapshot").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let origin = data.get("origin").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    (tree, origin)
+}
+
+/// The accessible name of an element reference in the last snapshot.
+fn ref_name(data: &Value, r: &str) -> String {
+    let key = r.trim_start_matches('@');
+    data.get("refs")
+        .and_then(|m| m.get(key))
+        .and_then(|e| e.get("name"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn diff(before: &str, after: &str) -> String {
+    // References are renumbered on each snapshot, so compare lines without them.
+    let clean = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(|l| {
+                let mut t = l.trim().to_string();
+                while let Some(i) = t.find("[ref=") {
+                    match t[i..].find(']') {
+                        Some(j) => t.replace_range(i..i + j + 1, ""),
+                        None => break,
+                    }
+                }
+                t.trim().to_string()
+            })
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+    let b = clean(before);
+    let a = clean(after);
+    let added: Vec<&String> = a.iter().filter(|l| !b.contains(l)).collect();
+    let gone: Vec<&String> = b.iter().filter(|l| !a.contains(l)).collect();
+    if added.is_empty() && gone.is_empty() {
+        return "NOTHING CHANGED".into();
+    }
+    let mut parts: Vec<String> = added.iter().take(5).map(|l| format!("+ {}", tools::short(l, 110))).collect();
+    parts.extend(gone.iter().take(3).map(|l| format!("- {}", tools::short(l, 110))));
+    let more = added.len().saturating_sub(5) + gone.len().saturating_sub(3);
+    if more > 0 {
+        parts.push(format!("({more} more changes)"));
+    }
+    format!("changed: {}", parts.join(" | "))
+}
+
+struct Sess {
+    name: String,
+    recording: bool,
+}
+
+impl Sess {
+    fn cmd(&self, parts: &[String], timeout: u64) -> Result<Value, String> {
+        let mut a = vec!["--session".to_string(), self.name.clone(), "--auto-connect".into(), "--pin-tab".into()];
+        a.extend_from_slice(parts);
+        tools::browser(&a, None, Duration::from_secs(timeout))
+    }
+}
+
+impl Drop for Sess {
+    fn drop(&mut self) {
+        if self.recording {
+            let _ = self.cmd(&tools::args(&["record", "stop"]), 30);
+        }
+    }
+}
+
+fn recording_path(name: &str) -> Option<String> {
+    let dir = crate::config::path()?.parent()?.join("recordings");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(dir.join(format!("{stamp}-{safe}.webm")).to_string_lossy().to_string())
+}
+
+fn norm_ref(r: &str) -> String {
+    let t = r.trim().trim_start_matches('[').trim_end_matches(']').trim_start_matches("ref=");
+    if t.starts_with('@') { t.to_string() } else { format!("@{t}") }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run(
+    app: &AppHandle,
+    shared: &Arc<Shared>,
+    run_id: u64,
+    id: usize,
+    name: &str,
+    color: &str,
+    spec: &AgentSpec,
+    history: &mut Vec<String>,
+    at_step: &mut usize,
+) -> Result<AgentOut, String> {
+    let cfg = &shared.cfg;
+    let Some(url) = start_url(spec) else {
+        return Err(format!("{FALLBACK} no web address to start on"));
+    };
+    if !site_allowed(cfg, &url) {
+        return Err(format!("{} is not on your allowed sites list (allowed_sites in config.json), so {name} did not open it", host(&url)));
+    }
+    let sess = Sess { name: format!("tandem_{run_id}_{id}"), recording: false };
+    if let Err(e) = sess.cmd(&tools::args(&["open", &url]), 60) {
+        crate::live::note(&format!(
+            "{name}: could not drive Chrome directly ({}). To let Tandem work inside your own Chrome, open chrome://inspect/#remote-debugging in Chrome, turn remote debugging on, and allow Chrome's prompt the first time. Using the screenshot method for now.",
+            tools::short(&e, 160)
+        ));
+        return Err(format!("{FALLBACK} Chrome is not open for direct control: {}", tools::short(&e, 160)));
+    }
+    let mut sess = sess;
+    if cfg.record_browser {
+        if let Some(path) = recording_path(name) {
+            match sess.cmd(&["record".into(), "start".into(), path.clone()], 30) {
+                Ok(_) => {
+                    sess.recording = true;
+                    crate::live::note(&format!("{name}: recording this Chrome job to {path}"));
+                }
+                Err(e) => crate::live::note(&format!("{name}: recording did not start: {}", tools::short(&e, 120))),
+            }
+        }
+    }
+    crate::live::note(&format!("{name}: browser driver in your Chrome on {}", host(&url)));
+
+    let show = |title: &str, status: &str, cur: Option<(&str,)>| {
+        if let Some(w) = input::find_window(title).or_else(|| input::find_window("Chrome")) {
+            let (x, y) = ui::to_overlay(app, w.x, w.y);
+            let (x2, y2) = ui::to_overlay(app, w.x + w.w, w.y + w.h);
+            ui::agent_window(
+                app,
+                AgentWindow { id, name: name.to_string(), color: color.to_string(), app: w.title.chars().take(40).collect(), x, y, w: x2 - x, h: y2 - y, status: status.to_string() },
+            );
+            if let Some((label,)) = cur {
+                let (cx, cy) = ui::to_overlay(app, w.x + w.w / 2, w.y + w.h / 3);
+                ui::agent_cursor(app, AgentCursor { id, name: name.to_string(), color: color.to_string(), x: cx, y: cy, label: label.to_string() });
+            }
+        }
+    };
+
+    let secrets = crate::vault::list();
+    let secrets_line = if secrets.is_empty() { None } else { Some(secrets.join(", ")) };
+    let attached_preview: Option<String> = spec.attached.as_ref().map(|t| t.chars().take(600).collect());
+    let cap: usize = if cfg.unlimited { 300 } else { crate::agents::MAX_STEPS };
+    let mut prev = String::new();
+    let mut errs = 0usize;
+    let mut stuck_key = String::new();
+    let mut stuck_n = 0usize;
+    let mut asks_in_row = 0usize;
+    let mut lookups = 0usize;
+
+    for step_no in 0..cap {
+        if shared.cancelled(run_id) {
+            return Err("stopped".into());
+        }
+        *at_step = step_no + 1;
+        let data = match sess.cmd(&tools::args(&["snapshot", "-i"]), 30) {
+            Ok(d) => d,
+            Err(e) => {
+                errs += 1;
+                if errs >= 3 {
+                    return Err(format!("{FALLBACK} reading the page kept failing: {}", tools::short(&e, 160)));
+                }
+                std::thread::sleep(Duration::from_millis(800));
+                continue;
+            }
+        };
+        let (tree, origin) = snap_text(&data);
+        // Off the allowed sites (a redirect, a link): go back before anything else happens there.
+        if !origin.is_empty() && !site_allowed(cfg, &origin) {
+            let _ = sess.cmd(&tools::args(&["back"]), 30);
+            history.push(format!("{}. REFUSED: {} is not on the person's allowed sites, so the page was sent back. Stay on allowed sites.", step_no + 1, host(&origin)));
+            crate::live::note(&format!("{name}: left {} (not on your allowed sites)", host(&origin)));
+            continue;
+        }
+        let changed = if prev.is_empty() { String::new() } else { diff(&prev, &tree) };
+        if !changed.is_empty() {
+            if let Some(last) = history.last_mut() {
+                last.push_str(&format!(" -> {changed}"));
+            }
+        }
+        let nothing = changed == "NOTHING CHANGED";
+        prev = tree.clone();
+        let title = data.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        show(&title, "working", None);
+
+        let ui_tree = format!("PAGE {origin}\nCONTROLS NOW:\n{tree}");
+        let action = brain::step(
+            cfg,
+            &brain::StepRequest {
+                agent: name,
+                goal: &spec.goal,
+                window_title: if title.is_empty() { &origin } else { &title },
+                ui_tree: &ui_tree,
+                history: &history[..],
+                screenshot_jpeg_b64: None,
+                steps_left: if cfg.unlimited { 99 } else { cap.saturating_sub(step_no) },
+                mode: None,
+                research: None,
+                guide: spec.guide.as_deref(),
+                checklist: None,
+                attached: attached_preview.as_deref(),
+                driver: Some("browser"),
+                secrets: secrets_line.clone(),
+            },
+        )?;
+        if shared.cancelled(run_id) {
+            return Err("stopped".into());
+        }
+        let kind = action.kind.as_str();
+        let r = action.ref_id.as_deref().map(norm_ref).unwrap_or_default();
+        let el = if r.is_empty() { String::new() } else { ref_name(&data, &r) };
+        let label = Some(action.label.clone()).filter(|l| !l.trim().is_empty()).unwrap_or_else(|| format!("{kind} {}", tools::short(&el, 30)));
+        show(&title, "working", Some((label.as_str(),)));
+        if kind != "ask" {
+            asks_in_row = 0;
+        }
+        let key = format!("{kind}|{el}|{}|{}|{}", action.text.clone().unwrap_or_default(), action.keys.clone().unwrap_or_default(), action.url.clone().unwrap_or_default());
+        if key == stuck_key && nothing {
+            stuck_n += 1;
+        } else if key != stuck_key {
+            stuck_key = key;
+            stuck_n = 1;
+        }
+        if stuck_n >= 6 {
+            return Err(format!("{name} kept doing \"{label}\" and nothing changed, so it stopped"));
+        }
+        if stuck_n >= 3 && !matches!(kind, "done" | "fail" | "ask" | "wait") {
+            history.push(format!("{}. REFUSED: \"{label}\" again would change nothing (tried {stuck_n} times). Do something else.", step_no + 1));
+            continue;
+        }
+        // Buy, Pay, Send, Delete and the like always wait for the person's OK, whatever the AI said.
+        let guarded = matches!(kind, "click" | "press") && (tools::needs_ok(&el, &cfg.confirm_words) || (kind == "press" && tools::needs_ok(&action.keys.clone().unwrap_or_default(), &cfg.confirm_words)));
+        if (action.risky || guarded) && !matches!(kind, "done" | "fail" | "ask") {
+            let q = action.question.clone().unwrap_or_else(|| format!("{name} wants to press \"{}\" on {}. OK?", if el.is_empty() { label.clone() } else { el.clone() }, host(&origin)));
+            show(&title, "waiting", None);
+            ui::pill(app, "ask", format!("{name}: {q}"), 0);
+            let yes = shared.wait_answer(run_id, Duration::from_secs(120)).unwrap_or(false);
+            ui::pill(app, "agents", "", 0);
+            crate::live::note(&format!("{name}: asked before \"{label}\": {}", if yes { "yes" } else { "no" }));
+            if !yes {
+                history.push(format!("{}. person said NO to: {label}. Do not do it; finish without it.", step_no + 1));
+                continue;
+            }
+        }
+        let needs_ref = matches!(kind, "click" | "type" | "set" | "select" | "toggle" | "focus");
+        if needs_ref && (r.is_empty() || (el.is_empty() && data.get("refs").and_then(|m| m.get(r.trim_start_matches('@'))).is_none())) {
+            history.push(format!("{}. {kind} {r}: no such element in CONTROLS NOW. Copy a reference exactly.", step_no + 1));
+            continue;
+        }
+        let mut logged = label.clone();
+        let res: Result<String, String> = match kind {
+            "done" => {
+                show(&title, "done", None);
+                crate::live::note(&format!("{name}: finished (done): {}", tools::short(&action.text.clone().unwrap_or_default(), 120)));
+                return Ok(AgentOut { said: action.text.clone().unwrap_or_default(), doc: None });
+            }
+            "fail" => {
+                show(&title, "failed", None);
+                return Err(action.text.clone().unwrap_or_else(|| "the agent gave up".into()));
+            }
+            "ask" => {
+                asks_in_row += 1;
+                if asks_in_row >= 6 {
+                    return Err(format!("{name} kept asking and could not go on"));
+                }
+                let q = action.question.clone().unwrap_or_else(|| "Can you help?".into());
+                show(&title, "waiting", None);
+                ui::pill(app, "ask", format!("{name}: {q}"), 0);
+                let ans = shared.wait_answer(run_id, Duration::from_secs(180));
+                ui::pill(app, "agents", "", 0);
+                let q = tools::short(&q, 160);
+                Ok(match ans {
+                    Some(true) => format!("asked the person \"{q}\", they said YES: do it now and do not ask this again"),
+                    Some(false) => format!("asked the person \"{q}\", they said NO: do not do it, finish without it and do not ask again"),
+                    None => format!("asked the person \"{q}\", no answer: carry on without asking again, and if it can't be done safely, finish with fail"),
+                })
+            }
+            "wait" => sess.cmd(&tools::args(&["wait", "1200"]), 20).map(|_| "waited".into()),
+            "lookup" => {
+                lookups += 1;
+                if lookups > 3 {
+                    Ok("lookup refused: already looked up 3 times".into())
+                } else {
+                    let q = action.text.clone().or(action.question.clone()).unwrap_or_default();
+                    brain::lookup(cfg, &host(&origin), &title, &q, &spec.goal).map(|h| crate::agents::howto_line(&h)).or_else(|e| Ok(format!("lookup failed: {e}")))
+                }
+            }
+            "open" => {
+                let u = action.url.clone().or(action.text.clone()).unwrap_or_default();
+                if !site_allowed(cfg, &u) {
+                    Ok(format!("REFUSED: {} is not on the person's allowed sites", host(&u)))
+                } else {
+                    sess.cmd(&tools::args(&["open", &u]), 60).map(|_| format!("opened {}", host(&u)))
+                }
+            }
+            "back" => sess.cmd(&tools::args(&["back"]), 30).map(|_| "went back".into()),
+            "click" | "toggle" | "focus" => {
+                let cmd = match kind { "toggle" => "check", "focus" => "focus", _ => "click" };
+                sess.cmd(&tools::args(&[cmd, &r]), 30).map(|_| label.clone())
+            }
+            "type" | "set" => {
+                let raw = action.text.clone().or(action.value.clone()).unwrap_or_default();
+                match fill_text(&raw, spec) {
+                    Err(e) => Err(e),
+                    Ok((text, secret)) => {
+                        logged = if secret { format!("{kind} a saved secret into {}", tools::short(&el, 30)) } else { format!("{kind} {} characters into {}", text.chars().count(), tools::short(&el, 30)) };
+                        let cmd = if kind == "set" { "fill" } else { "type" };
+                        sess.cmd(&[cmd.to_string(), r.clone(), "--".into(), text], 60).map(|_| logged.clone())
+                    }
+                }
+            }
+            "press" => {
+                let keys = action.keys.clone().or(action.text.clone()).unwrap_or_default();
+                let mut out = Ok(format!("pressed {keys}"));
+                for k in keys.split_whitespace() {
+                    let k = browser_key(k);
+                    if let Err(e) = sess.cmd(&["press".to_string(), k], 30) {
+                        out = Err(e);
+                        break;
+                    }
+                }
+                out
+            }
+            "select" => {
+                let v = action.value.clone().or(action.text.clone()).unwrap_or_default();
+                sess.cmd(&["select".to_string(), r.clone(), v.clone(), "--by".into(), "label".into()], 30).map(|_| format!("selected {v}"))
+            }
+            "scroll" => {
+                let d = action.direction.clone().unwrap_or_else(|| "down".into());
+                let px = (action.amount.unwrap_or(3).clamp(1, 20) * 200).to_string();
+                sess.cmd(&["scroll".to_string(), d.clone(), px], 30).map(|_| format!("scrolled {d}"))
+            }
+            other => Err(format!("{other} is not a move the browser driver knows")),
+        };
+        match res {
+            Ok(said) => {
+                errs = 0;
+                crate::live::note(&format!("{name}: {said}"));
+                history.push(format!("{}. {said}", step_no + 1));
+            }
+            Err(e) => {
+                if e == "stopped" {
+                    return Err(e);
+                }
+                errs += 1;
+                crate::live::note(&format!("{name}: {logged} failed: {}", tools::short(&e, 200)));
+                history.push(format!("{}. FAILED {logged}: {}", step_no + 1, tools::short(&e, 240)));
+                if errs >= 3 {
+                    return Err(format!("{FALLBACK} three browser actions in a row failed: {}", tools::short(&e, 160)));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(format!("{name} ran out of steps"))
+}
+
+/// "ctrl+a" style keys from the AI, as Chrome names them ("Control+a").
+fn browser_key(k: &str) -> String {
+    k.split('+')
+        .map(|p| match p.to_lowercase().as_str() {
+            "ctrl" | "control" => "Control".to_string(),
+            "alt" => "Alt".into(),
+            "shift" => "Shift".into(),
+            "win" | "meta" | "cmd" => "Meta".into(),
+            "enter" | "return" => "Enter".into(),
+            "esc" | "escape" => "Escape".into(),
+            "tab" => "Tab".into(),
+            "backspace" => "Backspace".into(),
+            "delete" | "del" => "Delete".into(),
+            "space" => "Space".into(),
+            "up" => "ArrowUp".into(),
+            "down" => "ArrowDown".into(),
+            "left" => "ArrowLeft".into(),
+            "right" => "ArrowRight".into(),
+            "pageup" | "pgup" => "PageUp".into(),
+            "pagedown" | "pgdn" => "PageDown".into(),
+            "home" => "Home".into(),
+            "end" => "End".into(),
+            other => if other.len() == 1 { other.to_string() } else { p.to_string() },
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Puts saved secrets and the attached text into what is typed. In Chrome the text goes to
+/// agent-browser as a program argument, so it is never written to a file or the Logs tab, but it
+/// is briefly visible to other programs on this PC while it runs.
+fn fill_text(text: &str, spec: &AgentSpec) -> Result<(String, bool), String> {
+    let mut t = text.replace("{{ATTACHED}}", spec.attached.as_deref().unwrap_or(""));
+    let mut secret = false;
+    while let Some(i) = t.find("{{secret:") {
+        let Some(j) = t[i..].find("}}") else { break };
+        let key = t[i + 9..i + j].trim().to_string();
+        let v = crate::vault::get(&key).ok_or_else(|| format!("there is no saved secret called {key}"))?;
+        t.replace_range(i..i + j + 2, &v);
+        secret = true;
+    }
+    Ok((t, secret))
+}
