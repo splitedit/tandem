@@ -240,6 +240,7 @@ mod imp {
     /// A real mouse click (left or right, single or double) at a screen point: the pointer travels
     /// there, rests a moment, presses, holds, lets go. The mouse goes back to where you had it afterwards.
     pub fn click(x: i32, y: i32, right: bool, double: bool) {
+        crate::ui::make_way(x, y);
         let back = cursor_pos();
         glide_to(x, y);
         sleep_ms(feel::HOVER_MS);
@@ -268,6 +269,8 @@ mod imp {
     /// Presses the left button at one point, moves to another in small eased steps like a hand, and lets go.
     /// This is how shapes and lines are drawn, sliders moved and things dragged.
     pub fn drag(x1: i32, y1: i32, x2: i32, y2: i32) {
+        crate::ui::make_way(x1, y1);
+        crate::ui::make_way(x2, y2);
         let back = cursor_pos();
         glide_to(x1, y1);
         sleep_ms(feel::HOVER_MS);
@@ -311,6 +314,7 @@ mod imp {
     }
 
     pub fn scroll_at(x: i32, y: i32, down: i32, right: i32) {
+        crate::ui::make_way(x, y);
         let back = cursor_pos();
         unsafe {
             let _ = SetCursorPos(x, y);

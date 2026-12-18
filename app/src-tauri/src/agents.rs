@@ -22,9 +22,9 @@ pub struct AgentOut {
 }
 
 /// Runs every agent and returns when all have finished (or Stop was pressed).
-/// Agents with no `depends_on` start at once, side by side. An agent that waits for another starts
-/// as soon as that one has finished, and gets its result (the research summary) as its attached text.
-/// If the one it waits for fails, it is skipped.
+/// Agents with no `depends_on` start at once, side by side. An agent that waits for others starts
+/// as soon as they have all finished, and gets their results (the research summary) as its attached text.
+/// If one it waits for fails, it is skipped.
 pub fn run(
     app: &AppHandle,
     shared: &Arc<Shared>,
@@ -49,22 +49,44 @@ pub fn run(
             }
         })
         .collect();
-    // Which agent each one waits for (by name), if any.
-    let dep: Vec<Option<usize>> = specs
+    // Which agents each one waits for. The plan may name one or several ("YouTube, Wikipedia").
+    let mut dep: Vec<Vec<usize>> = specs
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let want = s.depends_on.as_deref().map(str::trim).filter(|d| !d.is_empty())?.to_lowercase();
-            names
-                .iter()
-                .position(|n| n.to_lowercase() == want)
-                .or_else(|| specs.iter().position(|o| o.window.to_lowercase() == want))
-                .filter(|&d| d != i)
+            let mut v: Vec<usize> = Vec::new();
+            for want in split_names(s.depends_on.as_deref().unwrap_or("")) {
+                if let Some(d) = find_agent(&names, &specs, &want).filter(|&d| d != i) {
+                    if !v.contains(&d) {
+                        v.push(d);
+                    }
+                }
+            }
+            v
         })
         .collect();
+    // An agent whose goal names other agents in this job (a note with what YouTube and Calculator
+    // found) waits for them too, even when the plan named only one or none. Writing first only gave
+    // a note full of "not yet gathered".
+    for i in 0..total {
+        let goal = specs[i].goal.to_lowercase();
+        // Only agents listed earlier in the plan: the plan lists the ones that find things first.
+        for j in 0..i {
+            if dep[i].contains(&j) || !names_in(&goal, &names[j]) || reaches(&dep, j, i) {
+                continue;
+            }
+            dep[i].push(j);
+        }
+    }
+    let mut specs = specs;
+    for i in 0..total {
+        if !dep[i].is_empty() {
+            specs[i].depends_on = Some(dep[i].iter().map(|&d| names[d].as_str()).collect::<Vec<_>>().join(", "));
+        }
+    }
     // Each agent's own row in the memory's task list, so a stopped job can be picked up later.
     for (i, s) in specs.iter().enumerate() {
-        log_tasks(shared, job_uid, &run_uid_of(job_uid, i), &names[i], &s.goal, dep[i].map(|d| names[d].as_str()), "pending", "", &[]);
+        log_tasks(shared, job_uid, &run_uid_of(job_uid, i), &names[i], &s.goal, s.depends_on.as_deref(), "pending", "", &[]);
     }
 
     let mut results: Vec<Option<Result<AgentOut, String>>> = vec![None; total];
@@ -81,28 +103,41 @@ pub fn run(
                     continue;
                 }
                 let mut spec = specs[i].clone();
-                match dep[i] {
-                    Some(d) => match &results[d] {
-                        None => continue,
-                        Some(Err(_)) => {
-                            started[i] = true;
-                            let why = format!("skipped because {} did not finish", names[d]);
-                            log_tasks(shared, job_uid, &run_uid_of(job_uid, i), &names[i], &spec.goal, Some(&names[d]), "skipped", &why, &[]);
-                            results[i] = Some(Err(why));
-                            progress = true;
-                            continue;
-                        }
-                        Some(Ok(out)) => {
-                            let handed = out.doc.clone().unwrap_or_else(|| out.said.clone());
-                            if !handed.trim().is_empty() {
-                                spec.goal = spec.goal.replace("{{RESEARCH}}", "the ATTACHED TEXT");
-                                spec.attached = Some(handed);
-                            } else {
-                                spec.goal = spec.goal.replace("{{RESEARCH}}", "what the other agent found");
-                            }
-                        }
-                    },
-                    None => {}
+                if !dep[i].is_empty() {
+                    // Wait until every agent it needs has finished.
+                    if dep[i].iter().any(|&d| results[d].is_none()) {
+                        continue;
+                    }
+                    if let Some(&d) = dep[i].iter().find(|&&d| matches!(results[d], Some(Err(_)))) {
+                        started[i] = true;
+                        let why = format!("skipped because {} did not finish", names[d]);
+                        log_tasks(shared, job_uid, &run_uid_of(job_uid, i), &names[i], &spec.goal, Some(&names[d]), "skipped", &why, &[]);
+                        results[i] = Some(Err(why));
+                        progress = true;
+                        continue;
+                    }
+                    let outs: Vec<(String, String)> = dep[i]
+                        .iter()
+                        .filter_map(|&d| match &results[d] {
+                            Some(Ok(out)) => Some((names[d].clone(), out.doc.clone().unwrap_or_else(|| out.said.clone()))),
+                            _ => None,
+                        })
+                        .filter(|(_, t)| !t.trim().is_empty())
+                        .collect();
+                    let handed = if dep[i].len() == 1 {
+                        outs.first().map(|o| o.1.clone()).unwrap_or_default()
+                    } else {
+                        outs.iter()
+                            .map(|(n, t)| format!("From {n}:\n{}", t.trim()))
+                            .collect::<Vec<_>>()
+                            .join("\n\n")
+                    };
+                    if !handed.trim().is_empty() {
+                        spec.goal = spec.goal.replace("{{RESEARCH}}", "the ATTACHED TEXT");
+                        spec.attached = Some(handed);
+                    } else {
+                        spec.goal = spec.goal.replace("{{RESEARCH}}", "what the other agent found");
+                    }
                 }
                 started[i] = true;
                 running += 1;
@@ -131,7 +166,7 @@ pub fn run(
                 break;
             }
             for i in left {
-                if let Some(d) = dep[i] {
+                for &d in &dep[i] {
                     if results[d].is_none() {
                         results[d] = Some(Err("never started".into()));
                     }
@@ -163,6 +198,99 @@ pub fn run(
         }
     }
     (ok, total, notes)
+}
+
+/// The names in a plan's "waits for" field: "YouTube, Wikipedia and Calculator".
+fn split_names(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .replace(" and ", ",")
+        .split([',', ';', '&', '+', '/'])
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// The agent a plan means by `want`: its name, its window, or a name that contains it (or the reverse).
+fn find_agent(names: &[String], specs: &[AgentSpec], want: &str) -> Option<usize> {
+    names
+        .iter()
+        .position(|n| n.to_lowercase() == want)
+        .or_else(|| specs.iter().position(|o| o.window.to_lowercase() == want))
+        .or_else(|| {
+            (want.chars().count() >= 3).then(|| {
+                names.iter().position(|n| {
+                    let n = n.to_lowercase();
+                    n.chars().count() >= 3 && (n.contains(want) || want.contains(n.as_str()))
+                })
+            })?
+        })
+}
+
+/// True when the agent's name stands as its own word (or words) in a goal. Generic names like
+/// "Agent 2" never count.
+fn names_in(goal_lc: &str, name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    if n.chars().count() < 3 || n.starts_with("agent ") {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(k) = goal_lc[from..].find(&n) {
+        let at = from + k;
+        let before = goal_lc[..at].chars().next_back();
+        let after = goal_lc[at + n.len()..].chars().next();
+        let edge = |c: Option<char>| c.map_or(true, |c| !c.is_alphanumeric());
+        if edge(before) && edge(after) {
+            return true;
+        }
+        from = at + n.len();
+    }
+    false
+}
+
+/// True when agent `from` already waits (directly or through others) for agent `to`.
+fn reaches(dep: &[Vec<usize>], from: usize, to: usize) -> bool {
+    let mut seen = vec![false; dep.len()];
+    let mut stack = vec![from];
+    while let Some(a) = stack.pop() {
+        if a == to {
+            return true;
+        }
+        if std::mem::replace(&mut seen[a], true) {
+            continue;
+        }
+        stack.extend(dep[a].iter().copied());
+    }
+    false
+}
+
+/// True when an agent's goal asks for YouTube's most viewed videos.
+fn wants_most_viewed(goal: &str) -> bool {
+    let g = goal.to_lowercase();
+    g.contains("youtube")
+        && ["most view", "most-view", "by views", "by view count", "sort by view", "highest view", "most watched"]
+            .iter()
+            .any(|k| g.contains(k))
+}
+
+/// A YouTube search address without a sort, with "videos, most viewed first" added.
+fn youtube_by_views(t: &str) -> Option<String> {
+    let l = t.to_lowercase();
+    if !l.contains("youtube.com/results?") || !l.contains("search_query=") || l.contains("sp=") {
+        return None;
+    }
+    // Only an address on its own (what goes in the address bar), not a sentence that mentions one.
+    if t.trim().contains(char::is_whitespace) {
+        return None;
+    }
+    Some(format!("{}&sp=CAMSAhAB", t.trim()))
+}
+
+/// Text written as a stand-in for facts not found yet: "(not yet gathered)", "[placeholder]".
+fn has_placeholder(t: &str) -> bool {
+    let l = t.to_lowercase();
+    ["not yet gathered", "not yet calculated", "not yet found", "not yet known", "not yet available", "to be filled", "[placeholder", "(placeholder", "<placeholder"]
+        .iter()
+        .any(|k| l.contains(k))
 }
 
 /// The id of one agent's run inside a job.
@@ -1813,6 +1941,11 @@ fn agent_inner(
     let mut stuck_move = String::new();
     let mut stuck_at: Option<(i32, i32)> = None;
     let mut stuck_n: usize = 0;
+    // Questions to the person in a row (looking and waiting between them don't count), and the last
+    // answer. The third question in a row is not shown: the answer already given stands. The sixth
+    // stops the agent, in unlimited mode too.
+    let mut asks_in_row: usize = 0;
+    let mut last_ask: Option<(String, Option<bool>)> = None;
     // Whether the last move that ran changed the screen. Kept across skipped and refused moves (they
     // run nothing, so they say nothing about the screen), so the count is not reset by them.
     let mut last_move_changed = true;
@@ -2139,6 +2272,36 @@ fn agent_inner(
                 }
             }
         }
+        // YouTube sorted by views: the search address does it in one go (sp=CAMSAhAB = videos, most
+        // viewed first). The Search filters menu kept getting stuck.
+        if wants_most_viewed(&spec.goal) {
+            let sort = |t: &mut Option<String>| {
+                if let Some(x) = t.as_mut() {
+                    if let Some(y) = youtube_by_views(x) {
+                        *x = y;
+                    }
+                }
+            };
+            sort(&mut action.text);
+            for n in action.then.iter_mut() {
+                sort(&mut n.text);
+            }
+            if matches!(action.kind.as_str(), "click" | "invoke" | "double_click")
+                && win.title.to_lowercase().contains("youtube")
+                && action.label.to_lowercase().contains("filter")
+            {
+                crate::live::note(&format!("{name}: sent to the sorted search address instead of Search filters"));
+                history.push("NOT DONE: do not use Search filters to sort by views. Press ctrl+l and go to youtube.com/results?search_query=THE+SEARCH+WORDS&sp=CAMSAhAB (that address lists videos with the most viewed first), then press enter.".into());
+                continue;
+            }
+        }
+        // A note is written from what was found, never with gaps to fill in later.
+        let gap = |t: &Option<String>| t.as_deref().is_some_and(has_placeholder);
+        if (action.kind == "type" && gap(&action.text)) || action.then.iter().any(|n| n.kind == "type" && gap(&n.text)) {
+            crate::live::note(&format!("{name}: refused to write text with placeholders like \"not yet gathered\""));
+            history.push("REFUSED: that text has placeholders like \"not yet gathered\", so it was NOT written. Write only facts you have from the ATTACHED TEXT or the screen. If a fact is missing, finish with fail and say which one is missing.".into());
+            continue;
+        }
         // The agent's own checklist: set on the first step, ticked off as it goes.
         if checklist.is_empty() && !action.subtasks.is_empty() {
             *checklist = action.subtasks.iter().take(6).map(|t| (short(t, 200), false)).collect();
@@ -2175,7 +2338,35 @@ fn agent_inner(
                     "tab" | "shift+tab" | "down" | "up" | "left" | "right" | "pagedown" | "pageup" | "page_down" | "page_up"
                 )
             });
-        if !stepping_key && !matches!(action.kind.as_str(), "look" | "wait" | "scroll") {
+        if action.kind == "ask" {
+            asks_in_row += 1;
+            let said = match &last_ask {
+                Some((q, Some(true))) => format!("YES to \"{q}\""),
+                Some((q, Some(false))) => format!("NO to \"{q}\""),
+                Some((q, None)) => format!("nothing (no answer) to \"{q}\""),
+                None => "nothing yet".to_string(),
+            };
+            if asks_in_row >= 6 {
+                show_window(&win, "failed");
+                crate::live::note(&format!(
+                    "agent stopped (stuck): asked the person {asks_in_row} times in a row; last answer: {said}; steps: {}",
+                    history.iter().rev().take(10).rev().cloned().collect::<Vec<_>>().join(" | ")
+                ));
+                return Err("it kept asking you the same thing instead of acting on your answer, so I stopped it".into());
+            }
+            if asks_in_row >= 3 {
+                crate::live::note(&format!("{name}: refused question {asks_in_row} in a row (not shown); last answer: {said}"));
+                history.push(format!(
+                    "REFUSED: you have asked the person {} times in a row and they answered {said}. That answer stands: act on it now (do it after a yes, finish without it after a no). Do NOT ask again: {} more question(s) in a row will stop the task.",
+                    asks_in_row - 1,
+                    6 - asks_in_row
+                ));
+                continue;
+            }
+        } else if !matches!(action.kind.as_str(), "look" | "wait") {
+            asks_in_row = 0;
+        }
+        if !stepping_key && !matches!(action.kind.as_str(), "look" | "wait" | "scroll" | "ask") {
             let point = match (action.id, action.x, action.y) {
                 (None, Some(x), Some(y)) => Some((x, y)),
                 _ => None,
@@ -2340,7 +2531,7 @@ fn agent_inner(
                 .clone()
                 .unwrap_or_else(|| format!("{name} wants to: {label}. OK?"));
             show_window(&win, "waiting");
-            ui::pill(app, "ask", q, 0);
+            ui::pill(app, "ask", format!("{name}: {q}"), 0);
             let yes = shared
                 .wait_answer(run_id, Duration::from_secs(120))
                 .unwrap_or(false);
@@ -2664,15 +2855,17 @@ fn agent_inner(
                     .clone()
                     .unwrap_or_else(|| "Can you help?".into());
                 show_window(&win, "waiting");
-                ui::pill(app, "ask", q, 0);
-                let yes = shared
-                    .wait_answer(run_id, Duration::from_secs(180))
-                    .unwrap_or(false);
+                ui::pill(app, "ask", format!("{name}: {q}"), 0);
+                let ans = shared.wait_answer(run_id, Duration::from_secs(180));
                 ui::pill(app, "agents", "", 0);
-                Ok(format!(
-                    "asked the person, they said {}",
-                    if yes { "yes" } else { "no" }
-                ))
+                let q = short(&q, 160);
+                last_ask = Some((q.clone(), ans));
+                // The answer goes into the history with the question, so the next step acts on it.
+                Ok(match ans {
+                    Some(true) => format!("asked the person \"{q}\", they said YES: do it now and do not ask this again"),
+                    Some(false) => format!("asked the person \"{q}\", they said NO: do not do it, finish without it and do not ask again"),
+                    None => format!("asked the person \"{q}\", no answer: carry on without asking again, and if it can't be done safely, finish with fail"),
+                })
             }
             "fail" => {
                 show_window(&win, "failed");

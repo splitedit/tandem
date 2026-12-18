@@ -2,7 +2,7 @@
 // works across your apps, each with its own cursor.
 //
 // Windows: the always-on overlay (click-through, never focused) draws the buddy cursor that
-// follows your mouse plus every agent's cursor and "working" bar; the pill at the top of the
+// follows your mouse plus every agent's cursor and "working" bar; the pill at the bottom of the
 // screen shows listening / thinking / agents and holds Stop.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -34,6 +34,12 @@ fn stop_all(app: tauri::AppHandle, shared: tauri::State<'_, Arc<state::Shared>>)
 #[tauri::command]
 fn answer(yes: bool, shared: tauri::State<'_, Arc<state::Shared>>) {
     shared.answer(yes);
+}
+
+/// The pill measured a question and asks for the height that shows all of it.
+#[tauri::command]
+fn pill_fit(h: f64, app: tauri::AppHandle) {
+    ui::pill_fit(&app, h);
 }
 
 /// A request typed into the type box: it goes to the agents exactly like a spoken one.
@@ -71,7 +77,7 @@ fn main() {
     let shared = Arc::new(state::Shared::new(config::load()));
     let result = tauri::Builder::default()
         .manage(shared.clone())
-        .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox])
+        .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit])
         .setup(move |app| {
             ui::place_windows(app.handle());
             ui::tray(app.handle())?;

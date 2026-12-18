@@ -1,4 +1,4 @@
-// The pill at the top of the screen: listening (with live mic bars), thinking, agents mode,
+// The pill at the bottom of the screen: listening (with live mic bars), thinking, agents mode,
 // a question that needs your Yes/No, done, or an error. Stop ends every agent.
 (function () {
   const T = window.__TAURI__;
@@ -21,7 +21,15 @@
     if (p.state === 'agents' && p.count) h = p.count + (p.count === 1 ? ' agent working' : ' agents working');
     head.textContent = h;
     if (p.text || p.state !== 'agents') text.textContent = p.text || '';
+    // A question is shown in full: measure it and ask for a window just tall enough.
+    if (p.state === 'ask') requestAnimationFrame(() => requestAnimationFrame(fit));
   });
+  const fit = () => {
+    if (!pill.classList.contains('ask')) return;
+    const h = Math.ceil(pill.getBoundingClientRect().height) + 36;
+    T.core.invoke('pill_fit', { h });
+  };
+  window.addEventListener('resize', fit);
   T.event.listen('level', (e) => {
     const v = Math.max(0, Math.min(1, Number(e.payload) || 0));
     bars.forEach((b, i) => {

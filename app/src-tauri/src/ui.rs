@@ -1,12 +1,18 @@
 // The two windows: the overlay (whole screen, see-through, clicks pass through) and the pill
-// (top centre). Neither ever takes focus, so the app you are working in stays in front.
+// (bottom centre, above the taskbar; it moves to the top when an agent needs the spot under it).
+// Neither ever takes focus, so the app you are working in stays in front.
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
 pub const PILL_W: f64 = 420.0;
 pub const PILL_H: f64 = 96.0;
+/// A question gets a wider pill, as tall as its whole text needs.
+pub const ASK_W: f64 = 600.0;
+pub const ASK_MAX_H: f64 = 420.0;
 pub const TYPE_W: f64 = 560.0;
 pub const TYPE_H: f64 = 76.0;
 
@@ -25,18 +31,11 @@ pub fn place_windows(app: &AppHandle) {
         let _ = ov.set_ignore_cursor_events(true);
         let _ = ov.show();
     }
+    let _ = PILL_APP.set(app.clone());
     if let Some(pill) = app.get_webview_window("pill") {
         let _ = pill.set_focusable(false);
         let _ = pill.set_ignore_cursor_events(true);
-        if let Ok(Some(m)) = pill.primary_monitor() {
-            let s = m.scale_factor();
-            let w = (PILL_W * s) as u32;
-            let h = (PILL_H * s) as u32;
-            let x = m.position().x + ((m.size().width.saturating_sub(w)) / 2) as i32;
-            let y = m.position().y + (10.0 * s) as i32;
-            let _ = pill.set_size(PhysicalSize::new(w, h));
-            let _ = pill.set_position(PhysicalPosition::new(x, y));
-        }
+        place_pill(&pill, PILL_W, PILL_H);
         let _ = pill.hide();
     }
     if let Some(t) = app.get_webview_window("typebox") {
@@ -170,6 +169,78 @@ pub fn say(app: &AppHandle, state: &'static str, text: &str) {
     );
 }
 
+/// The pill sits at the bottom of the screen, or at the top after an agent needed the spot under it.
+static PILL_TOP: AtomicBool = AtomicBool::new(false);
+/// The pill's size now, in logical pixels.
+static PILL_SIZE: Mutex<(f64, f64)> = Mutex::new((PILL_W, PILL_H));
+static PILL_APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// Sizes the pill and puts it at the bottom centre (just above the taskbar) or the top centre.
+fn place_pill(w: &tauri::WebviewWindow, width: f64, height: f64) {
+    if let Ok(mut sz) = PILL_SIZE.lock() {
+        *sz = (width, height);
+    }
+    if let Ok(Some(m)) = w.primary_monitor() {
+        let s = m.scale_factor();
+        let pw = (width * s) as u32;
+        let ph = (height * s) as u32;
+        let x = m.position().x + ((m.size().width.saturating_sub(pw)) / 2) as i32;
+        let y = if PILL_TOP.load(Ordering::Relaxed) {
+            m.position().y + (10.0 * s) as i32
+        } else {
+            let screen_bottom = m.position().y + m.size().height as i32;
+            crate::input::work_bottom().min(screen_bottom) - ph as i32 - (6.0 * s) as i32
+        };
+        let _ = w.set_size(PhysicalSize::new(pw, ph));
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+/// Called before every mouse click, drag or scroll an agent makes: when the pill is on that spot it
+/// moves to the other end of the screen first, so the click reaches the app instead of the pill
+/// (agents kept clicking the pill where it covered Chrome's tabs).
+pub fn make_way(x: i32, y: i32) {
+    let Some(app) = PILL_APP.get() else {
+        return;
+    };
+    let Some(w) = app.get_webview_window("pill") else {
+        return;
+    };
+    if !w.is_visible().unwrap_or(false) {
+        return;
+    }
+    let (Ok(p), Ok(sz)) = (w.outer_position(), w.outer_size()) else {
+        return;
+    };
+    let pad = 12;
+    let inside = x >= p.x - pad
+        && x <= p.x + sz.width as i32 + pad
+        && y >= p.y - pad
+        && y <= p.y + sz.height as i32 + pad;
+    if !inside {
+        return;
+    }
+    PILL_TOP.fetch_xor(true, Ordering::Relaxed);
+    let (pw, ph) = PILL_SIZE.lock().map(|s| *s).unwrap_or((PILL_W, PILL_H));
+    place_pill(&w, pw, ph);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+}
+
+/// The pill page measured a question and asks for exactly the height it needs.
+pub fn pill_fit(app: &AppHandle, h: f64) {
+    let Some(w) = app.get_webview_window("pill") else {
+        return;
+    };
+    let (pw, ph) = PILL_SIZE.lock().map(|s| *s).unwrap_or((PILL_W, PILL_H));
+    if pw != ASK_W {
+        return;
+    }
+    let h = h.clamp(PILL_H, ASK_MAX_H).round();
+    if (h - ph).abs() >= 2.0 {
+        place_pill(&w, pw, h);
+    }
+}
+
 pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count: usize) {
     // The moment you start talking, Tandem stops talking.
     if state == "listening" {
@@ -191,10 +262,22 @@ pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count
     }
     let bubble_only = matches!(state, "thinking" | "done");
     if let Some(w) = app.get_webview_window("pill") {
-        // The pill sits at the top of the screen, over toolbars and colour palettes. Only a
+        // The pill sits over other apps. Only a
         // question (Yes/No) needs clicks; the rest of the time clicks must pass straight through
         // to the app underneath, or the agent clicks the pill instead of the control. Esc stops.
         let _ = w.set_ignore_cursor_events(state != "ask");
+        // A question shows in full: a wider pill, about as tall as its text (the page then measures
+        // it and asks for the exact height). Everything else is the usual one-line pill.
+        let want = if state == "ask" {
+            let lines = (p.text.chars().count() as f64 / 52.0).ceil().max(1.0);
+            (ASK_W, (PILL_H + 17.0 * (lines - 1.0)).min(ASK_MAX_H))
+        } else {
+            (PILL_W, PILL_H)
+        };
+        let now = PILL_SIZE.lock().map(|s| *s).unwrap_or((PILL_W, PILL_H));
+        if want != now {
+            place_pill(&w, want.0, want.1);
+        }
         if state == "idle" || bubble_only {
             let _ = w.hide();
         } else {

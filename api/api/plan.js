@@ -1,7 +1,7 @@
 // POST {transcript, foreground, windows, ui_tree, screenshot_jpeg_b64}
 //   -> {say, agents: [{name, window, launch, goal, mode, depends_on, guide, playbook_ids}]}
 // Decides whether the request needs agents at all, and if so splits it into one agent per app.
-// Agents can run in stages: an agent with depends_on waits for that agent and gets its result
+// Agents can run in stages: an agent with depends_on waits for those agents and gets their results
 // (for example Notepad waits for the Chrome research and writes its summary).
 'use strict';
 const { visionOn, allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
@@ -59,8 +59,11 @@ something, plan a browser research agent plus a writer agent that waits for it:
  comprehensive research or "everything about" (15 to 20 sources), and "standard" otherwise (6 to 8 sources,
  the usual for "research X and write it up"). A plain factual question still uses the web path above.
 Staged agents in general: when one agent needs another agent's result, give it "depends_on" with that
-agent's name; it starts only after that agent has finished. Otherwise "depends_on" is null and agents run
-side by side.
+agent's name; it starts only after that agent has finished. When it needs several agents' results, name
+them all, separated by commas ("YouTube, Wikipedia"): a note or message built from what other agents find
+always waits for every one of them. An agent may wait for one that itself waits (Calculator waits for
+YouTube and Wikipedia, Notepad for Calculator, Telegram for Notepad). Otherwise "depends_on" is null and
+agents run side by side.
 Use the conversation so far to understand follow-ups such as "now do the same in the other one".
 Keep "say" very short (at most 8 words) when you act, and a short spoken-style answer to a question.
 When you plan agents or open something, "say" describes what is about to happen ("Opening Notepad",
@@ -76,7 +79,7 @@ Answer with ONLY this JSON:
  "agents": [{"name": "short role, e.g. Writer", "window": "a distinctive part of the window title to work in",
              "launch": "program, file or URL to open if that window is not open, else null",
              "mode": "quick|standard|deep for a RESEARCH agent, else null",
-             "depends_on": "the name of the agent this one waits for, else null",
+             "depends_on": "the name of the agent this one waits for (several: comma separated), else null",
              "goal": "a complete, standalone instruction for this agent, including any text it must type"}]}
 
 Rules: never plan anything that sends money, enters passwords, or deletes the person's files
@@ -89,8 +92,9 @@ Write like a careful person: complete sentences with proper punctuation. Never u
 const MODES = ['quick', 'standard', 'deep'];
 const nul = (v) => (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null' ? v.trim() : null);
 
-// Cleans the planned agents: a research agent always has a mode, and depends_on must name another agent
-// that does not itself wait (one level of stages, so a mistake can never make two agents wait on each other).
+// Cleans the planned agents: a research agent always has a mode, and depends_on names only other agents
+// in the plan, one or several ("YouTube, Wikipedia"). Chains are fine (Notepad waits for Calculator, which
+// waits for YouTube); a wait that would loop back round is dropped, so two agents never wait on each other.
 function tidyAgents(agents) {
   const out = agents
     .filter((a) => a && typeof a === 'object')
@@ -102,12 +106,23 @@ function tidyAgents(agents) {
       return { name: noDash(a.name), window: a.window, launch: nul(a.launch), goal, mode, depends_on: nul(a.depends_on) };
     });
   const names = out.map((a) => String(a.name || '').toLowerCase());
-  for (const a of out) {
-    if (!a.depends_on) continue;
-    const j = names.indexOf(a.depends_on.toLowerCase());
-    if (j < 0 || out[j] === a || out[j].depends_on) a.depends_on = null;
-    else a.depends_on = out[j].name;
-  }
+  const deps = out.map(() => []);
+  const reaches = (from, to, seen = new Set()) => {
+    if (from === to) return true;
+    if (seen.has(from)) return false;
+    seen.add(from);
+    return deps[from].some((d) => reaches(d, to, seen));
+  };
+  out.forEach((a, i) => {
+    if (!a.depends_on) return;
+    const want = a.depends_on.toLowerCase().replace(/ and /g, ',').split(/[,;&+/]/).map((w) => w.trim()).filter(Boolean);
+    for (const w of want) {
+      const j = names.indexOf(w);
+      if (j < 0 || j === i || deps[i].includes(j) || reaches(j, i)) continue;
+      deps[i].push(j);
+    }
+    a.depends_on = deps[i].length ? deps[i].map((j) => out[j].name).join(', ') : null;
+  });
   return out;
 }
 

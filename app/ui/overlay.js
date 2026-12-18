@@ -1,12 +1,10 @@
-// Draws the buddy cursor by your mouse, each agent's cursor and the gradient glow around the
-// app it is working in. Everything here is display only: clicks pass straight through.
+// Draws the buddy cursor by your mouse and each agent's cursor. Everything here is display only: clicks pass straight through.
 (function () {
   const T = window.__TAURI__;
   if (!T) return;
   const layer = document.getElementById('layer');
   const buddy = document.getElementById('buddy');
   const cursors = {};
-  const wins = {};
 
   // Each agent colour sent by the app maps to a three-stop gradient.
   const THEMES = {
@@ -114,7 +112,7 @@
     if (!timer) timer = setInterval(tick, 14);
   });
   T.event.listen('pill', (e) => {
-    // The pill at the top already shows that it's listening, so the cursor stays plain then.
+    // The pill already shows that it's listening, so the cursor stays plain then.
     const st = e.payload.state;
     buddy.dataset.state = st === 'listening' ? 'idle' : st;
   });
@@ -148,44 +146,10 @@
     cur.label = c.label;
   });
 
-  T.event.listen('agentwin', (e) => {
-    const w = e.payload;
-    let el = wins[w.id];
-    if (!el) {
-      el = document.createElement('div');
-      el.innerHTML = '<div class="halo"><i></i></div><div class="rim"></div>';
-      theme(el, w.color);
-      layer.insertBefore(el, layer.firstChild);
-      wins[w.id] = el;
-    }
-    const on = el.classList.contains('on') ? ' on' : '';
-    el.className = 'win ' + w.status + on;
-    el.style.left = w.x + 'px';
-    el.style.top = w.y + 'px';
-    el.style.width = w.w + 'px';
-    el.style.height = w.h + 'px';
-    // Wait for the app to finish opening: the glow only appears once the window has kept the
-    // same position and size for a moment, so it always matches the window it surrounds.
-    const key = [w.x, w.y, w.w, w.h].join(',');
-    if (el.dataset.rect !== key) {
-      el.dataset.rect = key;
-      if (!el.classList.contains('on')) {
-        clearTimeout(el._settle);
-        el._settle = setTimeout(() => {
-          if (wins[w.id] === el && el.dataset.rect === key && w.w > 60 && w.h > 60) el.classList.add('on');
-        }, 700);
-      }
-    }
-  });
+  // No glow is drawn around the app an agent works in: the person asked for it to go.
+
   // Fade everything out instead of blinking it away.
   T.event.listen('clear', () => {
-    for (const k of Object.keys(wins)) {
-      const el = wins[k];
-      clearTimeout(el._settle);
-      el.classList.remove('on');
-      setTimeout(() => el.remove(), 950);
-      delete wins[k];
-    }
     for (const k of Object.keys(cursors)) {
       const { m, t } = cursors[k];
       clearTimeout(t);

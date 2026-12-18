@@ -25,6 +25,7 @@ Use it whenever the next steps are certain, so the job feels fast and fluid like
 what they are doing. In "then", "type" has no id: it types wherever the focus is now.
 Examples: to go to a website or search from a browser, answer key "ctrl+l" with then
 [{"kind":"type","text":"youtube.com/results?search_query=how+to+lose+a+guy"},{"kind":"key","keys":"enter"}].
+To list YouTube videos with the most viewed first, never use the Search filters menu: add &sp=CAMSAhAB to the search address, e.g. youtube.com/results?search_query=jollof+rice&sp=CAMSAhAB.
 To open a new tab and search in a browser: key ctrl+t, then [{"kind":"type","text":"the search words"},{"kind":"key","keys":"enter"}]. A new tab puts the cursor in the address bar, so typing goes there. Open ONE new tab only: never click the + button or press ctrl+t again, even if the new tab looks empty.
 To fill a field: click it, then [{"kind":"type","text":"hello"},{"kind":"key","keys":"enter"}].
 To move down a page: scroll down 6 as its own step (never chain scrolls), then read what appeared before deciding the next move.

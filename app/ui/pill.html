@@ -12,6 +12,8 @@ html,body{margin:0;height:100%;background:transparent;font-family:"Segoe UI Vari
 .pill.ask{--a:#b45309;--b:#c2410c;--c:#92400e;background:linear-gradient(135deg,#fde047,#fbbf24 55%,#fb923c);border-color:rgba(255,255,255,.85);color:#1c1204;text-shadow:none;box-shadow:0 0 0 3px rgba(251,191,36,.35),0 10px 30px rgba(251,146,60,.45);animation:askpulse 1.6s ease-in-out infinite}
 @keyframes askpulse{50%{box-shadow:0 0 0 6px rgba(251,191,36,.18),0 10px 30px rgba(251,146,60,.55)}}
 .pill.ask .txt span{color:rgba(28,18,4,.82)}
+.pill.ask{height:auto;min-height:60px;padding:12px 12px 12px 14px;border-radius:26px}
+.pill.ask .txt span{white-space:normal;overflow-wrap:anywhere;text-overflow:clip;max-height:calc(100vh - 70px);overflow-y:auto}
 .pill.ask .orb{border-color:rgba(28,18,4,.35);background:radial-gradient(circle at 32% 26%,#fff,rgba(255,255,255,.4) 40%,transparent 62%),#f59e0b}
 .pill.ask .no{background:rgba(28,18,4,.1);border-color:rgba(28,18,4,.35);color:#1c1204}
 .pill.ask .no:hover{background:rgba(28,18,4,.2)}
