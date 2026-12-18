@@ -45,6 +45,12 @@ pub struct Config {
     /// Record a video of each Chrome job in %APPDATA%\Tandem\recordings. Set false to stop.
     #[serde(default = "yes")]
     pub record_browser: bool,
+    /// Telegram bot token from @BotFather. Empty = Telegram off.
+    #[serde(default)]
+    pub telegram_token: String,
+    /// Your own Telegram chat id; only this chat can give jobs.
+    #[serde(default)]
+    pub telegram_chat: i64,
 }
 
 fn yes() -> bool {
@@ -64,6 +70,8 @@ impl Default for Config {
             allowed_sites: Vec::new(),
             confirm_words: Vec::new(),
             record_browser: true,
+            telegram_token: String::new(),
+            telegram_chat: 0,
         }
     }
 }

@@ -24,6 +24,7 @@ mod desk;
 mod vault;
 mod webdrv;
 mod sched;
+mod telegram;
 mod ui;
 mod uia;
 mod voice;
@@ -119,6 +120,7 @@ fn main() {
             record::start(app.handle().clone());
             tools::health_check_in_background();
             sched::start(app.handle().clone(), shared.clone());
+            telegram::start(app.handle().clone(), shared.clone());
             // Closing the Agents window only hides it, so the tray can open it again.
             if let Some(w) = tauri::Manager::get_webview_window(app, "agents") {
                 let w2 = w.clone();

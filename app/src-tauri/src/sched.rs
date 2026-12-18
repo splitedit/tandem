@@ -278,6 +278,7 @@ pub fn run_agent(app: &AppHandle, shared: &Arc<Shared>, a: Agent) -> String {
         }
     });
     crate::live::note(&format!("agent \"{}\": {}", a.name, crate::tools::short(&result, 200)));
+    crate::telegram::notify(&format!("{}: {}", a.name, result));
     result
 }
 

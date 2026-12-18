@@ -272,6 +272,10 @@ pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count
     {
         say(app, state, &p.text);
     }
+    // A question also goes to your phone, if Telegram is set up; reply yes or no there.
+    if state == "ask" {
+        crate::telegram::notify(&format!("Tandem asks: {} (reply yes or no)", p.text));
+    }
     let bubble_only = matches!(state, "thinking" | "done");
     if let Some(w) = app.get_webview_window("pill") {
         // The pill sits over other apps. Only a
