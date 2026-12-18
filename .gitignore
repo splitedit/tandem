@@ -4,3 +4,4 @@ app/src-tauri/gen/
 .vercel/
 .env
 *.log
+app/src-tauri/binaries/

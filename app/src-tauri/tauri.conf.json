@@ -61,8 +61,23 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
-    "shortDescription": "Hold the Windows key and talk. A crew of agents works across your apps."
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "shortDescription": "Hold the Windows key and talk. A crew of agents works across your apps.",
+    "externalBin": [
+      "binaries/agent-desktop",
+      "binaries/agent-browser"
+    ],
+    "resources": [
+      "THIRD_PARTY_NOTICES.md"
+    ]
   }
 }

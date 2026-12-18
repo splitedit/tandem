@@ -19,6 +19,7 @@ mod record;
 mod screen;
 mod speak;
 mod state;
+mod tools;
 mod ui;
 mod uia;
 mod voice;
@@ -86,6 +87,7 @@ fn main() {
             brain::keep_warm(shared.cfg.clone());
             hotkey::start(app.handle().clone(), shared.clone());
             record::start(app.handle().clone());
+            tools::health_check_in_background();
             Ok(())
         })
         .run(tauri::generate_context!());

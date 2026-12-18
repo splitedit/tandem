@@ -18,6 +18,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Fetch agent-desktop and agent-browser (pinned, checksum-checked)
+        shell: pwsh
+        run: ./scripts/fetch-helpers.ps1
       - name: Build the installer
         working-directory: app
         run: npx --yes @tauri-apps/cli@^2 build
