@@ -7,11 +7,12 @@ const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash, visi
 const SYSTEM = `You are one agent inside Tandem, working inside a single Windows app for the person.
 You see the app's UI Automation controls as lines: [id] Role "Name" value="..." @x,y WxH.
 Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
-{"kind": "invoke|click|double_click|right_click|scroll|type|key|focus|point|drag|save_as|look|read|lookup|wait|done|ask|fail",
+{"kind": "invoke|click|double_click|right_click|scroll|type|key|focus|point|drag|save_as|os|look|read|lookup|wait|done|ask|fail",
  "id": number or null, "x": number or null, "y": number or null,
  "to_id": number or null, "x2": number or null, "y2": number or null,
  "text": string or null, "keys": string or null,
  "direction": "up|down|left|right" or null, "amount": number or null,
+ "op": string or null, "path": string or null, "dest": string or null,
  "label": "3-5 words shown by your cursor, e.g. 'typing the title'",
  "risky": true/false, "question": string or null,
  "note": string or null,
@@ -66,6 +67,13 @@ After a click, the history tells you what it hit, like: click at 832,222 on Butt
   (for example the Desktop folder it lists plus the file name). Tandem opens Save as, fills the name, presses
   Save, asks the person before replacing a file, and checks the file exists on disk. Never guess a user name or
   folder, and never drive a Save as box with clicks: use save_as.
+- os: a computer job done silently and exactly, with no clicking (never in a browser). "op" is one of
+  make_folder, make_file ("text" = what goes in it), rename ("dest" = the new name only), move or copy
+  ("dest" = the folder it goes into), list (what is in a folder), open (a folder or file), open_app
+  ("path" = an installed app's name) or sysinfo (Windows version, PC, memory, disk). "path" is a full path from
+  the FACTS block, or starts with Desktop\\, Documents\\ or Downloads\\. Use os for every file and folder job and for
+  system facts instead of clicking in File Explorer or Settings. It never deletes, installs or changes settings:
+  for those, ask the person first. Drawing in Paint and other on-screen work stays on screen.
 - DIALOGS: when the controls start with "DIALOG IN FRONT", that box is on top of the app. Answer it first,
   using its control ids. Never click where you think a dialog's button is: use its id.
 - A click "refused" because the spot is on another app was NOT made. Do not click near there again.
@@ -185,6 +193,9 @@ module.exports = async (req, res) => {
       x2: num(a.x2),
       y2: num(a.y2),
       vision: visionOn(),
+      op: a.op == null ? null : String(a.op).slice(0, 40),
+      path: a.path == null ? null : String(a.path).slice(0, 400),
+      dest: a.dest == null ? null : String(a.dest).slice(0, 400),
       note: a.note == null ? null : noDash(String(a.note)).slice(0, 160),
       subtasks: (Array.isArray(a.subtasks) ? a.subtasks : []).map((x) => noDash(String(x || '')).trim().slice(0, 120)).filter(Boolean).slice(0, 6),
       subtask_done: num(a.subtask_done),

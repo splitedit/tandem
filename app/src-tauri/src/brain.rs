@@ -275,7 +275,7 @@ pub struct StepRequest<'a> {
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Action {
-    /// invoke | click | double_click | right_click | scroll | type | key | focus | point | drag | look | wait | done | ask | fail
+    /// invoke | click | double_click | right_click | scroll | type | key | focus | point | drag | os | look | wait | done | ask | fail
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -326,6 +326,16 @@ pub struct Action {
     /// Can the server's AI see screenshots?
     #[serde(default)]
     pub vision: Option<bool>,
+    /// For kind "os": the computer job (make_folder, make_file, rename, move, copy, list, open,
+    /// open_app, sysinfo), done silently with PowerShell.
+    #[serde(default)]
+    pub op: Option<String>,
+    /// For kind "os": the file, folder or app it works on.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// For kind "os": the new name (rename) or where it goes (move, copy).
+    #[serde(default)]
+    pub dest: Option<String>,
 }
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {

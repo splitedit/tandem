@@ -1575,7 +1575,11 @@ fn pc_facts(win: &input::WinInfo, dialog: Option<&input::WinInfo>) -> String {
     s.push_str("- Clicks that would land on another app's window are refused, so aim only at your app or its dialog.\n");
     s.push_str("- To SAVE a file, answer {\"kind\":\"save_as\",\"text\":\"<full path>\"}, for example \"");
     s.push_str(&format!("{}\\\\notes.txt", f.desktop.replace('\\', "\\\\")));
-    s.push_str("\". It opens Save as, fills in the name, presses Save, asks the person before replacing a file, and checks the file exists. Do not drive the Save as box yourself.\n\n");
+    s.push_str("\". It opens Save as, fills in the name, presses Save, asks the person before replacing a file, and checks the file exists. Do not drive the Save as box yourself.\n");
+    if !input::is_browser_title(&win.title) {
+        s.push_str("- For FILE and FOLDER jobs and system facts, answer {\"kind\":\"os\",\"op\":\"...\",\"path\":\"...\",\"dest\":\"...\"} instead of clicking: it runs silently and exactly. op is make_folder, make_file (text = what goes in it), rename (dest = the new name only), move or copy (dest = the folder it goes into), list (what is in a folder), open (a folder or file), open_app (path = an installed app's name) or sysinfo (Windows version, PC, memory, disk). Paths are full, or start with Desktop\\, Documents\\ or Downloads\\. It never deletes, installs or changes settings: for those ask the person and do it on screen. Paint drawing and other on-screen work stays on screen.\n");
+    }
+    s.push('\n');
     s
 }
 
@@ -1595,6 +1599,270 @@ fn full_path(raw: &str) -> String {
         }
     }
     format!("{}\\{}", f.desktop, t)
+}
+
+/// Computer jobs done silently with PowerShell in a hidden window that is never shown: make,
+/// rename, move and copy files and folders, list a folder, open a folder, file or app, and read
+/// system facts. Only these jobs, built by the app itself (the AI never writes the command), only
+/// inside the person's own home folder, never replacing anything. Deleting, installing and
+/// changing settings are refused here: those need the person's yes. Every command is written to
+/// the Logs tab, and after a file job the folder is opened so the person sees the result.
+fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -> Result<String, String> {
+    let op = op.trim().to_lowercase().replace([' ', '-'], "_");
+    let f = folders();
+    // A path the job may touch: made full, inside the home folder, no "..", no odd characters.
+    let inside = |raw: &str| -> Result<String, String> {
+        if raw.trim().is_empty() {
+            return Err(format!("{op} needs a path"));
+        }
+        // %USERPROFILE%\..., ~\..., Pictures\, Music\ and Videos\ live in the home folder.
+        let mut r = raw.trim().trim_matches('"').replace('/', "\\");
+        for pre in ["%userprofile%", "~"] {
+            let head = r.get(..pre.len()).unwrap_or("");
+            let rest = r.get(pre.len()..).unwrap_or("x").to_string();
+            if head.eq_ignore_ascii_case(pre) && (rest.is_empty() || rest.starts_with('\\')) {
+                r = format!("{}{}", f.home, rest);
+            }
+        }
+        let low = r.to_lowercase();
+        if ["pictures", "music", "videos"].iter().any(|d| low == *d || low.starts_with(&format!("{d}\\"))) {
+            r = format!("{}\\{}", f.home, r);
+        }
+        let p = full_path(&r);
+        let p = p.trim_end_matches('\\').to_string();
+        if p.split('\\').any(|part| part == ".." || part == ".")
+            || p.chars().any(|c| "\"*?<>|\r\n\t".contains(c) || (c as u32) < 32)
+            || p.get(2..).unwrap_or("").contains(':')
+        {
+            return Err(format!("won't use the path \"{p}\""));
+        }
+        let home = f.home.trim_end_matches('\\').to_lowercase();
+        let low = p.to_lowercase();
+        let mine = [&f.home, &f.desktop, &f.documents, &f.downloads]
+            .iter()
+            .map(|d| d.trim_end_matches('\\').to_lowercase())
+            .any(|d| !d.is_empty() && (low == d || low.starts_with(&format!("{d}\\"))));
+        if home.is_empty() || !mine {
+            return Err(format!("{p} is outside your own folders, so I won't touch it silently"));
+        }
+        Ok(p)
+    };
+    let exists = |p: &str| std::path::Path::new(p).exists();
+    let parent = |p: &str| p.rsplit_once('\\').map(|(a, _)| a.to_string()).unwrap_or_default();
+    // Where a move or copy really lands: inside dest when dest is a folder that exists.
+    let landing = |from: &str, to: &str| -> String {
+        if std::path::Path::new(to).is_dir() {
+            format!("{}\\{}", to, from.rsplit('\\').next().unwrap_or(from))
+        } else {
+            to.to_string()
+        }
+    };
+    let (script, show): (String, Option<String>) = match op.as_str() {
+        "make_folder" | "new_folder" | "create_folder" | "mkdir" => {
+            let p = inside(path)?;
+            if exists(&p) {
+                return Ok(format!("the folder {p} is already there"));
+            }
+            (format!("[void][System.IO.Directory]::CreateDirectory({})", lit(&p)), Some(p))
+        }
+        "make_file" | "new_file" | "create_file" => {
+            let p = inside(path)?;
+            if exists(&p) {
+                return Err(format!("{p} already exists, so I didn't replace it"));
+            }
+            (
+                format!(
+                    "[void][System.IO.Directory]::CreateDirectory({}); [System.IO.File]::WriteAllText({}, {})",
+                    lit(&parent(&p)),
+                    lit(&p),
+                    lit(text)
+                ),
+                Some(p),
+            )
+        }
+        "rename" => {
+            let p = inside(path)?;
+            let new = dest.trim().trim_matches('"');
+            if new.is_empty() || new.contains(['\\', '/', ':']) || new == "." || new == ".." {
+                return Err("rename needs just the new name in dest, like \"Test\"".into());
+            }
+            if new.chars().any(|c| "\"*?<>|".contains(c) || (c as u32) < 32) {
+                return Err(format!("won't use the name \"{new}\""));
+            }
+            if !exists(&p) {
+                return Err(format!("{p} isn't there, so nothing was renamed"));
+            }
+            let to = format!("{}\\{}", parent(&p), new);
+            if exists(&to) && !to.eq_ignore_ascii_case(&p) {
+                return Err(format!("{to} already exists, so I didn't rename over it"));
+            }
+            (format!("Rename-Item -LiteralPath {} -NewName {}", lit(&p), lit(new)), Some(to))
+        }
+        "move" | "copy" => {
+            let p = inside(path)?;
+            let d = inside(dest)?;
+            if !exists(&p) {
+                return Err(format!("{p} isn't there, so nothing was done"));
+            }
+            let to = landing(&p, &d);
+            if exists(&to) {
+                return Err(format!("{to} already exists, so I didn't replace it"));
+            }
+            if to.to_lowercase().starts_with(&format!("{}\\", p.to_lowercase())) {
+                return Err(format!("can't {op} {p} into itself"));
+            }
+            let verb = if op == "move" { "Move-Item" } else { "Copy-Item -Recurse" };
+            (format!("{verb} -LiteralPath {} -Destination {}", lit(&p), lit(&to)), Some(to))
+        }
+        "list" | "list_folder" => {
+            let p = inside(path)?;
+            (
+                format!(
+                    "Get-ChildItem -LiteralPath {} | Select-Object -First 80 | ForEach-Object {{ if ($_.PSIsContainer) {{ '[folder] ' + $_.Name }} else {{ $_.Name + '  (' + $_.Length + ' bytes)' }} }}",
+                    lit(&p)
+                ),
+                None,
+            )
+        }
+        "open" | "open_folder" | "open_file" => {
+            let p = inside(path)?;
+            if !exists(&p) {
+                return Err(format!("{p} isn't there"));
+            }
+            let ext = p.rsplit('.').next().unwrap_or("").to_lowercase();
+            if !std::path::Path::new(&p).is_dir()
+                && ["exe", "msi", "bat", "cmd", "com", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "scr", "reg", "lnk", "url", "hta", "cpl", "msc", "jar", "appx", "msix"].contains(&ext.as_str())
+            {
+                return Err(format!("{p} is a program or shortcut, so I won't run it silently: ask the person"));
+            }
+            (format!("Invoke-Item -LiteralPath {}", lit(&p)), None)
+        }
+        "open_app" | "start_app" | "launch" => {
+            let app = path.trim();
+            if app.is_empty() || app.contains(|c: char| ".\\/:&|<>^%\"`\r\n".contains(c)) {
+                return Err("open_app needs just an installed app's name, like \"Paint\"".into());
+            }
+            crate::live::note(&format!("{name}: opening the app \"{app}\" (silent, no window of its own)"));
+            open(app)?;
+            std::thread::sleep(Duration::from_millis(1500));
+            return Ok(format!("opened the app {app}"));
+        }
+        "sysinfo" | "system_info" | "windows_version" => (
+            concat!(
+                "$o = Get-CimInstance Win32_OperatingSystem; $c = Get-CimInstance Win32_ComputerSystem; ",
+                "$p = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name; ",
+                "$d = Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\"; ",
+                "$v = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'; ",
+                "'Windows: ' + $o.Caption + ' ' + $v.DisplayVersion + ' (build ' + $o.BuildNumber + '.' + $v.UBR + ', ' + $o.OSArchitecture + ')'; ",
+                "'Computer name: ' + $env:COMPUTERNAME; 'Maker and model: ' + $c.Manufacturer + ' ' + $c.Model; 'Processor: ' + $p; ",
+                "'Memory: ' + [math]::Round($c.TotalPhysicalMemory / 1GB, 1) + ' GB'; ",
+                "'Drive C: ' + [math]::Round($d.FreeSpace / 1GB, 1) + ' GB free of ' + [math]::Round($d.Size / 1GB, 1) + ' GB'"
+            )
+            .to_string(),
+            None,
+        ),
+        "delete" | "remove" | "erase" | "trash" | "del" | "rm" | "rmdir" => {
+            return Err("deleting is never done silently: ask the person first, and only do it on screen if they say yes".into())
+        }
+        "install" | "uninstall" | "setting" | "settings" | "set" | "registry" | "run" | "command" | "script" => {
+            return Err(format!("\"{op}\" is not allowed silently: installing, running commands and changing settings need the person's yes, so ask them"))
+        }
+        other => {
+            return Err(format!(
+                "unknown computer job \"{other}\": use make_folder, make_file, rename, move, copy, list, open, open_app or sysinfo"
+            ))
+        }
+    };
+    crate::live::note(&format!("{name}: PowerShell (hidden): {script}"));
+    let out = powershell(&script);
+    match &out {
+        Ok(o) => crate::live::note(&format!("{name}: PowerShell done{}", if o.trim().is_empty() { String::new() } else { format!(": {}", short(o.trim(), 300)) })),
+        Err(e) => crate::live::note(&format!("{name}: PowerShell failed: {}", short(e, 300))),
+    }
+    let out = out?;
+    if let Some(p) = show {
+        if !exists(&p) {
+            return Err(format!("PowerShell ran but {p} is not there"));
+        }
+        show_in_folder(&p);
+        let said = match op.as_str() {
+            "rename" => format!("renamed it, it is now {p}"),
+            "move" => format!("moved it to {p}"),
+            "copy" => format!("copied it to {p}"),
+            "make_file" | "new_file" | "create_file" => format!("made the file {p}"),
+            _ => format!("made the folder {p}"),
+        };
+        return Ok(format!("{said} (checked it is there, and opened its folder for the person)"));
+    }
+    Ok(if out.trim().is_empty() { format!("{op} done") } else { format!("{op}: {}", short(out.trim(), 1200)) })
+}
+
+/// A PowerShell single-quoted string: inside one only quote marks mean anything, and a doubled
+/// one stands for itself (PowerShell also counts the curly ones as quotes).
+fn lit(s: &str) -> String {
+    let mut o = String::from("'");
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            o.push(c);
+        }
+        o.push(c);
+    }
+    o.push('\'');
+    o
+}
+
+/// Runs a PowerShell script in a hidden window (never shown), handed over encoded so nothing in it
+/// is read by another shell on the way. Gives up after 30 seconds.
+fn powershell(script: &str) -> Result<String, String> {
+    use base64::Engine;
+    let full = format!("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; {script}");
+    let wide: Vec<u8> = full.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(wide);
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console ever shows
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("couldn't start PowerShell: {e}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() > Duration::from_secs(30) => {
+                let _ = child.kill();
+                return Err("PowerShell took longer than 30 seconds, so I stopped it".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("PowerShell: {e}")),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| format!("PowerShell: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if out.status.success() {
+        Ok(text)
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let first = err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it gave no reason");
+        Err(format!("PowerShell said: {first}"))
+    }
+}
+
+/// Opens the folder that holds `path` in File Explorer with it selected, so the person sees it.
+fn show_in_folder(path: &str) {
+    let mut cmd = std::process::Command::new("explorer.exe");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(format!("/select,\"{path}\""));
+    }
+    #[cfg(not(windows))]
+    cmd.arg(path);
+    let _ = cmd.spawn();
 }
 
 fn modified(path: &str) -> Option<std::time::SystemTime> {
@@ -2968,6 +3236,19 @@ fn agent_inner(
                 }
                 show_cursor(px, py, &label);
                 return Ok(AgentOut { said, doc: None });
+            }
+            "os" => {
+                if input::is_browser_title(&win.title) {
+                    Err("the silent PowerShell path is only for computer jobs (files, folders, apps, system info), not for a browser: work on screen".into())
+                } else {
+                    os_job(
+                        &name,
+                        action.op.as_deref().unwrap_or(""),
+                        action.path.as_deref().or(action.text.as_deref()).unwrap_or(""),
+                        action.dest.as_deref().unwrap_or(""),
+                        action.text.as_deref().unwrap_or(""),
+                    )
+                }
             }
             "save_as" => save_as(app, shared, run_id, &win, &uia, action.text.as_deref().unwrap_or("")),
             "focus" => {
