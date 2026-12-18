@@ -40,9 +40,52 @@ pub fn wants(spec: &AgentSpec) -> bool {
     if web.iter().any(|b| w.contains(b) || l.contains(b)) {
         return false;
     }
-    // First release: Notepad and Calculator only; other apps keep the older loop for now.
-    let first_apps = ["notepad", "calculator"];
-    first_apps.iter().any(|a| w.contains(a) || l.contains(a))
+    if w.trim().is_empty() {
+        return false;
+    }
+    // An app where this driver handed over twice and never finished a job keeps the older loop.
+    let m = memo_get(&app_key(spec));
+    !(m.fallbacks >= 2 && m.ok == 0)
+}
+
+/// What this driver has learned about one app, kept in %APPDATA%\Tandem\desk_memory.json.
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+struct Memo {
+    #[serde(default)]
+    ok: u32,
+    #[serde(default)]
+    fallbacks: u32,
+    /// Moves that were part of finished jobs ("click button \"Save\""), newest last.
+    #[serde(default)]
+    worked: Vec<String>,
+}
+
+fn app_key(spec: &AgentSpec) -> String {
+    spec.window.trim().to_lowercase()
+}
+
+fn memo_path() -> Option<std::path::PathBuf> {
+    Some(crate::config::path()?.parent()?.join("desk_memory.json"))
+}
+
+fn memo_all() -> HashMap<String, Memo> {
+    memo_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn memo_get(key: &str) -> Memo {
+    memo_all().get(key).cloned().unwrap_or_default()
+}
+
+fn memo_update(key: &str, f: impl FnOnce(&mut Memo)) {
+    let mut all = memo_all();
+    let m = all.entry(key.to_string()).or_default();
+    f(m);
+    if let (Some(p), Ok(t)) = (memo_path(), serde_json::to_string_pretty(&all)) {
+        let _ = std::fs::write(p, t);
+    }
 }
 
 /// One control from a snapshot.
@@ -241,7 +284,40 @@ pub fn run(
     history: &mut Vec<String>,
     at_step: &mut usize,
 ) -> Result<AgentOut, String> {
+    let mut worked: Vec<String> = Vec::new();
+    let r = run_inner(app, shared, run_id, id, name, color, spec, history, at_step, &mut worked);
+    let key = app_key(spec);
+    match &r {
+        Ok(_) => memo_update(&key, |m| {
+            m.ok += 1;
+            for w in worked {
+                m.worked.retain(|x| *x != w);
+                m.worked.push(w);
+            }
+            let extra = m.worked.len().saturating_sub(30);
+            m.worked.drain(..extra);
+        }),
+        Err(e) if e.starts_with(FALLBACK) => memo_update(&key, |m| m.fallbacks += 1),
+        Err(_) => {}
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner(
+    app: &AppHandle,
+    shared: &Arc<Shared>,
+    run_id: u64,
+    id: usize,
+    name: &str,
+    color: &str,
+    spec: &AgentSpec,
+    history: &mut Vec<String>,
+    at_step: &mut usize,
+    worked: &mut Vec<String>,
+) -> Result<AgentOut, String> {
     let cfg = &shared.cfg;
+    let before = memo_get(&app_key(spec)).worked;
     let win = agents::find_or_launch(spec, run_id, shared)?;
     let _working = agents::WorkingIn::new(win.hwnd);
     let Some(dw) = match_window(&win.title) else {
@@ -341,7 +417,12 @@ pub fn run(
         prev = Some(lines.clone());
 
         let steps_left = cap.saturating_sub(step_no);
-        let tree = format!("CONTROLS NOW ({}):\n{}", dw.app, lines.join("\n"));
+        let tree = format!(
+            "{}CONTROLS NOW ({}):\n{}",
+            if before.is_empty() { String::new() } else { format!("MOVES THAT WORKED IN THIS APP BEFORE (find the same controls by name):\n{}\n\n", before.iter().rev().take(12).cloned().collect::<Vec<_>>().join("\n")) },
+            dw.app,
+            lines.join("\n")
+        );
         let action = brain::step(
             cfg,
             &brain::StepRequest {
@@ -534,6 +615,16 @@ pub fn run(
         match res {
             Ok(said) => {
                 tool_errs = 0;
+                if matches!(kind, "click" | "select" | "toggle" | "expand" | "collapse" | "press") {
+                    let what = if kind == "press" {
+                        format!("press {}", action.keys.clone().unwrap_or_default())
+                    } else {
+                        format!("{kind} {} \"{}\"", ctl.role, tools::short(&ctl.name, 40))
+                    };
+                    if !worked.contains(&what) {
+                        worked.push(what);
+                    }
+                }
                 crate::live::note(&format!("{name}: {said}"));
                 history.push(format!("{}. {said}", step_no + 1));
             }
