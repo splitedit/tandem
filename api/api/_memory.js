@@ -283,7 +283,7 @@ async function findPlaybooks({ app, text, n = 3, minConfidence = 0.25, lookupsTo
       const overlap = kw.filter((k) => pk.includes(k)).length;
       const sameApp = key && p.app === key;
       if (!overlap && !(sameApp && kw.some((k) => String(p.task_type || '').includes(k)))) continue;
-      const fade = Math.max(0.3, Math.pow(0.5, ageDays(p.last_success_at || p.updated_at) / 60));
+      const fade = p.source === 'manual' ? 1 : Math.max(0.3, Math.pow(0.5, ageDays(p.last_success_at || p.updated_at) / 60));
       const score = (overlap / Math.max(1, Math.min(kw.length, pk.length || 1)) + (sameApp ? 0.5 : 0)) * Number(p.confidence) * fade;
       if (score > 0.12) scored.push({ ...p, score });
     }

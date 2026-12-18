@@ -61,7 +61,7 @@ async function distill(run) {
 
 function playbookText(p) {
   const runs = Number(p.success_count) || 0;
-  const head = `${p.source === 'lookup' ? 'How-to found on the web' : 'Done before'} in ${p.app}, "${p.task_type}"` +
+  const head = `${p.source === 'lookup' ? 'How-to found on the web' : p.source === 'manual' ? 'Built-in how-to' : 'Done before'} in ${p.app}, "${p.task_type}"` +
     (runs ? ` (the person confirmed it worked ${runs} time${runs === 1 ? '' : 's'})` : ' (not yet confirmed by the person)');
   const steps = (Array.isArray(p.steps) ? p.steps : []).slice(0, 8).map((s, i) => `  ${i + 1}. ${s}`).join('\n');
   const tips = (Array.isArray(p.tips) ? p.tips : []).slice(0, 3);
