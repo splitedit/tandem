@@ -241,7 +241,7 @@ pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
         let r = client()?
             .post(url(cfg, "/api/plan")?)
             .header("x-tandem-key", &cfg.api_key)
-            .json(req)
+            .json(&with_about(req))
             .send()
             .map_err(|e| why(&e))?;
         check(r)?.json().map_err(|e| e.to_string())
@@ -250,6 +250,16 @@ pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
         VISION.store(v, Ordering::Relaxed);
     }
     Ok(p)
+}
+
+/// The request with the person's own notes ("about you") added, read fresh for every call so an
+/// edit in the Agents window counts at once.
+fn with_about<T: Serialize>(req: &T) -> serde_json::Value {
+    let mut v = serde_json::to_value(req).unwrap_or(serde_json::Value::Null);
+    if let (Some(o), Some(a)) = (v.as_object_mut(), crate::sched::about_text()) {
+        o.insert("about".into(), serde_json::Value::String(a));
+    }
+    v
 }
 
 #[derive(Serialize)]
@@ -357,7 +367,7 @@ pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
         let r = client()?
             .post(url(cfg, "/api/step")?)
             .header("x-tandem-key", &cfg.api_key)
-            .json(req)
+            .json(&with_about(req))
             .send()
             .map_err(|e| why(&e))?;
         check(r)?.json().map_err(|e| e.to_string())

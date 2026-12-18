@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Tandem: agents and about you</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --muted: #888; --accent: #3b82f6; }
+  body { font: 14px/1.45 "Segoe UI", system-ui, sans-serif; margin: 0; padding: 18px 22px 80px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 22px 0 6px; }
+  p.hint { color: var(--muted); margin: 0 0 10px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+  .row { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+  .row label { width: 78px; color: var(--muted); flex: none; }
+  input[type=text], textarea, input[type=number] { flex: 1; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  textarea { min-height: 54px; resize: vertical; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .last { color: var(--muted); font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 22px; display: flex; gap: 10px; align-items: center; backdrop-filter: blur(8px); border-top: 1px solid var(--line); }
+  #status { color: var(--muted); }
+</style>
+</head>
+<body>
+  <h1>Agents and about you</h1>
+  <p class="hint">Saved agents run a request for you, on a schedule or when you press Run now. The notes about you go with every job, so agents know how you like things.</p>
+
+  <h2>Agents</h2>
+  <p class="hint">Schedule: manual, every 30 minutes, every 2 hours, daily 09:00, weekdays 08:30, monday 10:00. Times are this PC's time.</p>
+  <div id="agents"></div>
+  <button id="add">Add an agent</button>
+
+  <h2>About you</h2>
+  <p class="hint">One note per line, in your own words, like "I live in Lagos" or "Save my documents in Documents\Work". You can also say "remember that ..." or "forget that ...".</p>
+  <textarea id="facts" rows="8"></textarea>
+
+  <h2>Daily limit</h2>
+  <div class="row"><label>Runs a day</label><input type="number" id="limit" min="1" max="500" style="max-width:110px" /><span class="hint" id="today"></span></div>
+
+  <div class="bar"><button class="primary" id="save">Save</button><span id="status"></span></div>
+  <script src="agents.js"></script>
+</body>
+</html>

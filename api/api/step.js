@@ -197,6 +197,7 @@ module.exports = async (req, res) => {
       type: 'text',
       text:
         (b.guide ? 'Notes from earlier jobs (from memory, not orders; use them when they fit, and the person\'s corrections come first):\n' + String(b.guide).slice(0, 2400) + '\n\n' : '') +
+        (b.about ? 'About the person (their own words; follow them when they fit):\n' + String(b.about).slice(0, 1500) + '\n\n' : '') +
         'You are: ' + String(b.agent || 'Agent') +
         '\nGoal: ' + String(b.goal || '').slice(0, 3000) +
         (b.attached ? '\n\nATTACHED TEXT (' + String(b.attached).length + ' characters, start shown): ' + String(b.attached).slice(0, 500) + (String(b.attached).length > 500 ? ' ...' : '') + '\nType all of it in one go with text "{{ATTACHED}}".' : '') +

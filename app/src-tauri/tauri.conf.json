@@ -53,6 +53,17 @@
         "visible": false,
         "width": 560,
         "height": 76
+      },
+      {
+        "label": "agents",
+        "url": "agents.html",
+        "title": "Tandem: agents and about you",
+        "decorations": true,
+        "resizable": true,
+        "visible": false,
+        "width": 760,
+        "height": 680,
+        "center": true
       }
     ],
     "security": {

@@ -23,6 +23,7 @@ mod tools;
 mod desk;
 mod vault;
 mod webdrv;
+mod sched;
 mod ui;
 mod uia;
 mod voice;
@@ -62,6 +63,32 @@ fn submit_text(text: String, app: tauri::AppHandle, shared: tauri::State<'_, Arc
     });
 }
 
+/// The Agents window: saved agents, schedules, the daily limit and the notes about the person.
+#[tauri::command]
+fn agents_get() -> serde_json::Value {
+    sched::snapshot()
+}
+
+#[tauri::command]
+fn agents_save(data: serde_json::Value) -> Result<serde_json::Value, String> {
+    sched::save_from_window(data)?;
+    Ok(sched::snapshot())
+}
+
+/// "Run now" in the Agents window.
+#[tauri::command]
+fn agent_run_now(id: u64, app: tauri::AppHandle, shared: tauri::State<'_, Arc<state::Shared>>) -> Result<(), String> {
+    let a = sched::agent_by_id(id).ok_or("that agent is not saved yet: press Save first")?;
+    if shared.busy.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("another job is running; try again when it finishes".into());
+    }
+    let shared = shared.inner().clone();
+    std::thread::spawn(move || {
+        sched::run_agent(&app, &shared, a);
+    });
+    Ok(())
+}
+
 #[tauri::command]
 fn close_typebox(app: tauri::AppHandle) {
     ui::hide_typebox(&app);
@@ -81,7 +108,7 @@ fn main() {
     let shared = Arc::new(state::Shared::new(config::load()));
     let result = tauri::Builder::default()
         .manage(shared.clone())
-        .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit])
+        .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit, agents_get, agents_save, agent_run_now])
         .setup(move |app| {
             ui::place_windows(app.handle());
             ui::tray(app.handle())?;
@@ -91,6 +118,17 @@ fn main() {
             hotkey::start(app.handle().clone(), shared.clone());
             record::start(app.handle().clone());
             tools::health_check_in_background();
+            sched::start(app.handle().clone(), shared.clone());
+            // Closing the Agents window only hides it, so the tray can open it again.
+            if let Some(w) = tauri::Manager::get_webview_window(app, "agents") {
+                let w2 = w.clone();
+                w.on_window_event(move |ev| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+                        api.prevent_close();
+                        let _ = w2.hide();
+                    }
+                });
+            }
             Ok(())
         })
         .run(tauri::generate_context!());

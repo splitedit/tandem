@@ -81,6 +81,16 @@ pub fn typebox_visible(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+/// Opens the Agents window (saved agents, schedules and the notes about the person).
+pub fn show_agents(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("agents") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        let _ = w.emit("agents-open", ());
+    }
+}
+
 pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Tandem", true, None::<&str>)?;
     let hint = MenuItem::with_id(
@@ -91,13 +101,15 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let typing = MenuItem::with_id(app, "type", "Type a request   Ctrl+Alt+Space", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&hint, &typing, &quit])?;
+    let agents = MenuItem::with_id(app, "agents", "Agents and about you", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&hint, &typing, &agents, &quit])?;
     let mut tray = TrayIconBuilder::with_id("tandem")
         .tooltip("Tandem: hold the Windows key and talk, or press Ctrl+Alt+Space to type")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
             "type" => show_typebox(app),
+            "agents" => show_agents(app),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {

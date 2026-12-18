@@ -141,6 +141,7 @@ module.exports = async (req, res) => {
       type: 'text',
       text:
         examples +
+        (b.about ? 'About the person (their own words; use these when they fit, never repeat them back unasked):\n' + String(b.about).slice(0, 1500) + '\n\n' : '') +
         (recent.length
           ? 'Recent jobs from memory (newest first). Use them for "do that again" or "like before", and if the same job FAILED, plan a different approach instead of repeating it:\n' + recent.join('\n') + '\n\n'
           : '') +

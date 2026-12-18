@@ -164,14 +164,20 @@ pub fn job_text(app: &AppHandle, shared: &Arc<Shared>, text: String) {
     run_job(app, shared, Said::Words(text));
 }
 
-fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) {
+/// Runs a typed request and returns what Tandem said at the end (for scheduled agents and
+/// Telegram).
+pub fn job_text_result(app: &AppHandle, shared: &Arc<Shared>, text: String) -> String {
+    run_job(app, shared, Said::Words(text))
+}
+
+fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> String {
     let run_id = shared.run_id();
     shared.busy.store(true, Ordering::SeqCst);
     shared.jobs.fetch_add(1, Ordering::SeqCst);
     let r = job_inner(app, shared, said, run_id);
     if shared.cancelled(run_id) {
         // Stop already reset the screen and the counters.
-        return;
+        return "Stopped.".into();
     }
     let left = shared.jobs.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
     if left == 0 {
@@ -182,11 +188,12 @@ fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) {
         Ok(None) => ("idle", String::new(), 0),
         Err(e) => ("error", e, 6),
     };
+    let result = msg.clone();
     if state == "idle" {
         if left == 0 && !listening(shared) {
             ui::pill(app, "idle", "", 0);
         }
-        return;
+        return result;
     }
     // Never talk while the microphone is open, or it would hear itself as a new command.
     if state == "done" && !msg.starts_with("Opened ") && !listening(shared) {
@@ -205,6 +212,7 @@ fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) {
             ui::pill(app, "idle", "", 0);
         }
     }
+    result
 }
 
 /// Only look at the screen for requests that are about it. "Open GitHub" doesn't need it, and
@@ -236,6 +244,10 @@ fn job_inner(
     };
     if text.is_empty() || shared.cancelled(run_id) {
         return Ok(None);
+    }
+    // "Remember that ..." / "forget that ..." edit the notes about the person, no agents needed.
+    if let Some(reply) = crate::sched::fact_command(&text) {
+        return Ok(Some(reply));
     }
     if listening(shared) {
         ui::pill(app, "listening", format!("“{text}”"), 0);
