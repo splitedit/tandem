@@ -27,6 +27,9 @@ the page gives them (million or billion, US dollars), the year, and the scope (w
 product or segment, actual or forecast). Pages like Statista often put the unit only in the chart title or
 axis title (for example "in billion U.S. dollars"): apply that unit to the values. If you cannot tell the
 unit or the scope of a figure, leave the figure out rather than guess. Never convert or round figures.
+Product prices: note the price of one unit with the exact product name (model, size, edition) it belongs
+to, the seller, and whether it is a bundle or several items. Never note the price of a bundle, an add-on or
+another listing on the page as the product's price.
 Never use em dashes or en dashes.`;
 
 // A note that is really a chart's axis or legend text, not a fact.

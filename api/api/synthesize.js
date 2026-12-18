@@ -27,6 +27,9 @@ How to write "text":
   them: give both with their sources and say plainly that the sources disagree, and why if the notes show it
   (a different year, region or definition). If a figure looks out of line with the others, say that the
   source states it rather than presenting it as settled.
+- Prices of a product from shops: give the price of one unit of that exact product (model and size) from
+  each shop, with the seller and the link. If a page shows a bundle, several items or a different model,
+  say so beside the price and do not present it as the product's price.
 - Leave out anything that reads like chart axis or legend text (such as "a data range of 0.45 to 0.58"),
   page navigation or cookie notices. They are not findings.
 - Never use em dashes or en dashes. Use a comma, a full stop, a colon or brackets instead.`;

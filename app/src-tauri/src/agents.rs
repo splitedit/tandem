@@ -124,7 +124,25 @@ pub fn run(
                         })
                         .filter(|(_, t)| !t.trim().is_empty())
                         .collect();
-                    let handed = if dep[i].len() == 1 {
+                    // A note writer (Notepad, Word) gets everything found before it, not only the
+                    // last agent's line: with Calculator in between, the prices, sellers and links
+                    // from the research never reached the note.
+                    let outs = if is_writer(&specs[i].window) {
+                        let mut up: Vec<usize> = (0..total).filter(|&j| j != i && reaches(&dep, i, j)).collect();
+                        up.sort_unstable();
+                        let all: Vec<(String, String)> = up
+                            .iter()
+                            .filter_map(|&d| match &results[d] {
+                                Some(Ok(out)) => Some((names[d].clone(), out.doc.clone().unwrap_or_else(|| out.said.clone()))),
+                                _ => None,
+                            })
+                            .filter(|(_, t)| !t.trim().is_empty())
+                            .collect();
+                        if all.len() > outs.len() { all } else { outs }
+                    } else {
+                        outs
+                    };
+                    let handed = if outs.len() == 1 {
                         outs.first().map(|o| o.1.clone()).unwrap_or_default()
                     } else {
                         outs.iter()
@@ -291,6 +309,133 @@ fn has_placeholder(t: &str) -> bool {
     ["not yet gathered", "not yet calculated", "not yet found", "not yet known", "not yet available", "to be filled", "[placeholder", "(placeholder", "<placeholder"]
         .iter()
         .any(|k| l.contains(k))
+}
+
+/// Buttons an agent never presses on its own: one that throws away the person's unsaved text, and
+/// one that buys or fills a cart when the task is not to buy (a Jumia popup got "closed" with Add to
+/// cart). Some(reason) when `what` (the control's name, or what is under the pointer) is one of them.
+fn forbidden_press(what: &str, goal: &str) -> Option<String> {
+    let w = what.to_lowercase().replace('\u{2019}', "'");
+    if ["don't save", "dont save", "do not save", "discard", "without saving"].iter().any(|k| w.contains(k)) {
+        return Some("did NOT press it: \"Don't save\" throws away the person's unsaved text. Never close or discard their tabs or files. Press Cancel on that prompt, then open a new tab (ctrl+n in Notepad) and work there".into());
+    }
+    let buys = [
+        "add to cart", "add to bag", "add to basket", "buy now", "buy it now", "checkout", "check out",
+        "place order", "place your order", "pay now", "proceed to pay", "proceed to checkout",
+    ];
+    let g = goal.to_lowercase();
+    let wants = ["add to cart", "add it to my cart", "add to my cart", "checkout", "check out", "place an order", "place the order"]
+        .iter()
+        .any(|k| g.contains(k));
+    if !wants && buys.iter().any(|k| w.contains(k)) {
+        return Some("did NOT press it: that button buys or adds to a cart, and this task is not to buy anything. Close a popup with Esc or its Close (X) button only, or carry on without closing it".into());
+    }
+    None
+}
+
+/// True when the agent's own note says it is choosing "Don't save" (the button itself often has no
+/// name the app can read, so the click lands on a bare pane).
+fn means_dont_save(note: &str) -> bool {
+    let n = note.to_lowercase().replace('\u{2019}', "'");
+    let says = ["don't save", "dont save", "do not save", "discard"].iter().any(|k| n.contains(k));
+    let refuses = ["never", "not press", "not click", "instead of", "avoid", "won't", "will not", "cancel"].iter().any(|k| n.contains(k));
+    says && !refuses
+}
+
+/// True when a point is outside the window the agent works in (with a little slack for the frame).
+fn outside_window(win: &input::WinInfo, x: i32, y: i32) -> bool {
+    const SLACK: i32 = 10;
+    x < win.x - SLACK || y < win.y - SLACK || x > win.x + win.w + SLACK || y > win.y + win.h + SLACK
+}
+
+/// The whole numbers of four or more digits in a text, with thousands commas taken out:
+/// "₦1,099,000 and 2256000" gives ["1099000", "2256000"].
+fn big_numbers(t: &str) -> Vec<String> {
+    let chars: Vec<char> = t.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_ascii_digit() {
+            cur.push(c);
+        } else if (c == ',' || c == ' ' || c == '\u{a0}')
+            && !cur.is_empty()
+            && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit())
+            && chars.get(i + 2).is_some_and(|d| d.is_ascii_digit())
+            && chars.get(i + 3).is_some_and(|d| d.is_ascii_digit())
+            && !chars.get(i + 4).is_some_and(|d| d.is_ascii_digit())
+        {
+            // A thousands separator: exactly three digits follow.
+        } else {
+            if cur.len() >= 4 {
+                out.push(cur.trim_start_matches('0').to_string());
+            }
+            cur.clear();
+        }
+        i += 1;
+    }
+    if cur.len() >= 4 {
+        out.push(cur.trim_start_matches('0').to_string());
+    }
+    out
+}
+
+/// Figures written short in a text, as whole numbers: "1.2M views" gives "1200000", "350K" gives
+/// "350000", "2.5 billion" gives "2500000000".
+fn scaled_numbers(t: &str) -> Vec<String> {
+    let chars: Vec<char> = t.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() || (i > 0 && (chars[i - 1].is_ascii_digit() || chars[i - 1] == '.')) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        let mut num = String::new();
+        while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.' || chars[j] == ',') {
+            if chars[j] != ',' {
+                num.push(chars[j]);
+            }
+            j += 1;
+        }
+        let mut k = j;
+        while k < chars.len() && chars[k] == ' ' {
+            k += 1;
+        }
+        let rest: String = chars[k..chars.len().min(k + 8)].iter().collect::<String>().to_lowercase();
+        let word_end = |n: usize| rest.chars().nth(n).map_or(true, |c| !c.is_alphabetic());
+        let mult: Option<f64> = if rest.starts_with("thousand") {
+            Some(1e3)
+        } else if rest.starts_with("million") {
+            Some(1e6)
+        } else if rest.starts_with("billion") {
+            Some(1e9)
+        } else if rest.starts_with('k') && word_end(1) {
+            Some(1e3)
+        } else if rest.starts_with('m') && word_end(1) {
+            Some(1e6)
+        } else if (rest.starts_with('b') && word_end(1)) || (rest.starts_with("bn") && word_end(2)) {
+            Some(1e9)
+        } else {
+            None
+        };
+        if let (Some(m), Ok(v)) = (mult, num.trim_end_matches('.').parse::<f64>()) {
+            let whole = (v * m).round();
+            if whole >= 1000.0 && whole < 1e15 {
+                out.push(format!("{}", whole as u64));
+            }
+        }
+        i = j.max(i + 1);
+    }
+    out
+}
+
+/// An app the agent writes a note in: its results come from everything found before it.
+fn is_writer(window: &str) -> bool {
+    let w = window.to_lowercase();
+    ["notepad", "wordpad", "word", "docs", "onenote", "sticky notes", "text editor"].iter().any(|k| w.contains(k))
 }
 
 /// The id of one agent's run inside a job.
@@ -506,11 +651,22 @@ fn clear_popup(win: &input::WinInfo, at: Option<(i32, i32)>) -> Result<bool, Str
     }
     // 1. Esc, with the popup itself in front, so the key can't go anywhere else.
     let mut how = String::new();
-    if input::bring_to_front(h) && input::foreground() == h {
+    if (input::bring_to_front(h) || input::foreground() == h) && input::foreground() == h {
         let _ = input::press_keys("esc");
         std::thread::sleep(Duration::from_millis(400));
         if !input::is_shown(h) {
             how = "Esc".into();
+        }
+    }
+    // 1b. Windows' own panels (Search, Start, a notification) close when the app is put back in
+    // front; one opened over Chrome after a click hit the taskbar, and stopped the agent.
+    if how.is_empty() {
+        let back = input::dialog_of(win.hwnd).map(|d| d.hwnd).unwrap_or(win.hwnd);
+        if input::bring_to_front(back) {
+            std::thread::sleep(Duration::from_millis(400));
+            if !input::is_shown(h) || intruder(win, at).is_none() {
+                how = "going back to the app".into();
+            }
         }
     }
     // 2. A button that only closes it or puts it off.
@@ -1946,6 +2102,10 @@ fn agent_inner(
     // stops the agent, in unlimited mode too.
     let mut asks_in_row: usize = 0;
     let mut last_ask: Option<(String, Option<bool>)> = None;
+    // Steps in a row that only waited or looked. Waiting on the screen is no signal (the overlay
+    // said "3 agents working" long after the others had finished): after 8 the agent is told to
+    // work from what it has, after 20 it is stopped.
+    let mut idle_in_row: usize = 0;
     // Whether the last move that ran changed the screen. Kept across skipped and refused moves (they
     // run nothing, so they say nothing about the screen), so the count is not reset by them.
     let mut last_move_changed = true;
@@ -2302,6 +2462,52 @@ fn agent_inner(
             history.push("REFUSED: that text has placeholders like \"not yet gathered\", so it was NOT written. Write only facts you have from the ATTACHED TEXT or the screen. If a fact is missing, finish with fail and say which one is missing.".into());
             continue;
         }
+        // The person's tabs and unsaved text are never thrown away: no "Don't save" (the button
+        // often has no readable name, so the agent's own note is checked too), and no closing tabs
+        // or the whole window in Notepad. A new tab is the way to an empty page.
+        let in_notepad = win.title.to_lowercase().contains("notepad");
+        let closes = |a: &brain::Action| {
+            a.kind == "key"
+                && a.keys.as_deref().is_some_and(|k| {
+                    let k = k.trim().to_lowercase().replace(' ', "");
+                    matches!(k.as_str(), "ctrl+w" | "ctrl+f4" | "alt+f4" | "alt+n")
+                })
+        };
+        if (is_click_kind(action.kind.as_str()) || action.kind == "key") && action.note.as_deref().is_some_and(means_dont_save)
+            || (in_notepad && (closes(&action) || action.then.iter().any(|n| closes(n))))
+        {
+            crate::live::note(&format!("{name}: refused to discard or close the person's tab"));
+            history.push("REFUSED: never choose \"Don't save\" and never close the person's tabs or window: their unsaved text would be lost. If a save prompt is open, press Cancel (or Esc). Then press ctrl+n for a new empty tab and write there.".into());
+            continue;
+        }
+        // Calculator works only with figures that were handed to it, written the same way: a figure
+        // that is not in the attached text (2,256,000 where the page said 1,099,000) is refused.
+        if win.title.to_lowercase().contains("calculator") {
+            if let Some(doc) = spec.attached.as_deref() {
+                // Figures handed over, the same figures written as "1.2M" or "350K", and any figure
+                // already in the goal or this agent's own steps (a result it worked out before).
+                let mut known = big_numbers(doc);
+                known.extend(scaled_numbers(doc));
+                known.extend(big_numbers(&spec.goal));
+                known.extend(history.iter().flat_map(|h| big_numbers(h)));
+                let typed: Vec<String> = std::iter::once(&action)
+                    .chain(action.then.iter())
+                    .filter(|a| a.kind == "type")
+                    .flat_map(|a| big_numbers(a.text.as_deref().unwrap_or("")))
+                    .collect();
+                let unknown: Vec<&String> = typed.iter().filter(|n| !known.contains(n)).collect();
+                if !unknown.is_empty() {
+                    let list: Vec<String> = unknown.iter().map(|n| n.to_string()).collect();
+                    crate::live::note(&format!("{name}: refused figures not in the attached text: {}", list.join(", ")));
+                    history.push(format!(
+                        "REFUSED: {} is not a figure in the ATTACHED TEXT, so nothing was typed. Use the figures exactly as the attached text gives them (figures there: {}). For a price, take the price of ONE unit of the same product from each source; if a source only gives a bundle or several items, finish with fail and say so.",
+                        list.join(", "),
+                        if known.is_empty() { "none".to_string() } else { known.iter().take(12).cloned().collect::<Vec<_>>().join(", ") }
+                    ));
+                    continue;
+                }
+            }
+        }
         // The agent's own checklist: set on the first step, ticked off as it goes.
         if checklist.is_empty() && !action.subtasks.is_empty() {
             *checklist = action.subtasks.iter().take(6).map(|t| (short(t, 200), false)).collect();
@@ -2365,6 +2571,22 @@ fn agent_inner(
             }
         } else if !matches!(action.kind.as_str(), "look" | "wait") {
             asks_in_row = 0;
+        }
+        if matches!(action.kind.as_str(), "look" | "wait") {
+            idle_in_row += 1;
+            if idle_in_row >= 20 {
+                show_window(&win, "failed");
+                crate::live::note(&format!("agent stopped (stuck): only waited or looked for {idle_in_row} steps in a row"));
+                return Err("it only waited and looked for 20 steps in a row without doing anything, so I stopped it".into());
+            }
+            if idle_in_row == 8 {
+                history.push(format!(
+                    "You have only waited or looked for {idle_in_row} steps in a row. Nothing more is coming: the overlay and other windows are not a signal, and everything handed to you is in the ATTACHED TEXT{}. Do the task now with what you have, or finish with fail and say what is missing. 12 more steps of only waiting or looking stop the task.",
+                    if spec.attached.is_some() { "" } else { " (there is none in this task)" }
+                ));
+            }
+        } else {
+            idle_in_row = 0;
         }
         if !stepping_key && !matches!(action.kind.as_str(), "look" | "wait" | "scroll" | "ask") {
             let point = match (action.id, action.x, action.y) {
@@ -2557,7 +2779,10 @@ fn agent_inner(
         let result: Result<String, String> = match action.kind.as_str() {
             "invoke" => {
                 let i = action.id.ok_or("invoke needs an id")?;
-                if shared.cfg.allow_mouse && input::is_browser_title(&win.title) {
+                if let Some(no) = target.as_ref().and_then(|n| forbidden_press(&n.name, &spec.goal)) {
+                    crate::live::note(&format!("{name}: did not press [{i}]: {no}"));
+                    Err(no)
+                } else if shared.cfg.allow_mouse && input::is_browser_title(&win.title) {
                     // Browsers, their extensions and Electron apps ignore most UI Automation
                     // presses, so a real click is what actually works there.
                     let n = target.clone().ok_or("no such control")?;
@@ -2597,7 +2822,20 @@ fn agent_inner(
                 }
                 let right = action.kind == "right_click";
                 let double = action.kind == "double_click";
-                if action.id.is_none() && edge_dead_spot(&uia, &win, px, py) {
+                let hit = what_is_at(&uia, px, py);
+                let named = target.as_ref().map(|n| n.name.clone()).unwrap_or_default();
+                if action.id.is_none() && outside_window(&win, px, py) {
+                    // A point below or beside the window lands on the taskbar or another app (one
+                    // such click opened Windows Search over Chrome and stopped the agent).
+                    crate::live::note(&format!("{name}: did not click at {px},{py}: outside the window"));
+                    Err(format!(
+                        "did NOT click at {px},{py}: that point is outside the window you work in (it spans {},{} to {},{}), so it would hit the taskbar or another app. Pick a point inside the window on the screenshot",
+                        win.x, win.y, win.x + win.w, win.y + win.h
+                    ))
+                } else if let Some(no) = forbidden_press(&format!("{named} {hit}"), &spec.goal) {
+                    crate::live::note(&format!("{name}: did not press{hit}: {no}"));
+                    Err(no)
+                } else if action.id.is_none() && edge_dead_spot(&uia, &win, px, py) {
                     // Do not click the edge: scroll the page once so the real thing comes into view,
                     // and after that send it to another result or source.
                     edge_hits += 1;
