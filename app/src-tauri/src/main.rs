@@ -20,6 +20,8 @@ mod screen;
 mod speak;
 mod state;
 mod tools;
+mod desk;
+mod vault;
 mod ui;
 mod uia;
 mod voice;

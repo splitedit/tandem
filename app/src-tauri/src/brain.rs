@@ -270,7 +270,12 @@ pub struct StepRequest<'a> {
     /// The agent's own checklist, with which items are done.
     pub checklist: Option<String>,
     /// Text handed over by an earlier agent, typed with "{{ATTACHED}}".
-    pub attached: Option<&'a str>,
+    pub attached: Option<&'a str>,    /// "desktop" when the controls are agent-desktop references, "browser" for agent-browser.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<&'a str>,
+    /// Names of saved secrets the agent may type with {{secret:NAME}} (never their values).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -336,6 +341,15 @@ pub struct Action {
     /// For kind "os": the new name (rename) or where it goes (move, copy).
     #[serde(default)]
     pub dest: Option<String>,
+    /// The control to act on, as an agent-desktop or agent-browser reference ("@s8f3:e8", "@e3").
+    #[serde(default, rename = "ref")]
+    pub ref_id: Option<String>,
+    /// A value to set or select.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// A web address to open (browser driver).
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {

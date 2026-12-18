@@ -469,7 +469,7 @@ fn log_tasks(
     brain::log(&shared.cfg, "tasks", serde_json::json!({ "job_uid": job_uid, "run_uid": run_uid, "tasks": tasks }), 10);
 }
 
-fn find_or_launch(
+pub(crate) fn find_or_launch(
     spec: &AgentSpec,
     run_id: u64,
     shared: &Shared,
@@ -534,10 +534,10 @@ static AGENT_WINDOWS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::
 static POPUPS_CLOSED: std::sync::Mutex<Vec<(String, u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
 
 /// While this lives, its window counts as an agent's window.
-struct WorkingIn(isize);
+pub(crate) struct WorkingIn(isize);
 
 impl WorkingIn {
-    fn new(h: isize) -> Self {
+    pub(crate) fn new(h: isize) -> Self {
         if let Ok(mut v) = AGENT_WINDOWS.lock() {
             v.push(h);
         }
@@ -709,7 +709,7 @@ fn clear_popup(win: &input::WinInfo, at: Option<(i32, i32)>) -> Result<bool, Str
 }
 
 /// Puts the agent's window in front and confirms it, so keystrokes never land in another app.
-fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
+pub(crate) fn ensure_front(win: &input::WinInfo) -> Result<(), String> {
     // When the app has a dialog open (Save as, a "replace?" question), that dialog is what has to be
     // in front: putting the main window in front behind its back failed and lost the dialog.
     let target = input::dialog_of(win.hwnd).map(|d| d.hwnd).unwrap_or(win.hwnd);
@@ -1607,7 +1607,7 @@ fn full_path(raw: &str) -> String {
 /// inside the person's own home folder, never replacing anything. Deleting, installing and
 /// changing settings are refused here: those need the person's yes. Every command is written to
 /// the Logs tab, and after a file job the folder is opened so the person sees the result.
-fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -> Result<String, String> {
+pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -> Result<String, String> {
     let op = op.trim().to_lowercase().replace([' ', '-'], "_");
     let f = folders();
     // A path the job may touch: made full, inside the home folder, no "..", no odd characters.
@@ -1876,7 +1876,7 @@ fn modified(path: &str) -> Option<std::time::SystemTime> {
 /// instead of retried for ever (even in unlimited test mode).
 static SAVE_FAILS: std::sync::Mutex<(u64, u32)> = std::sync::Mutex::new((0, 0));
 
-fn save_as(
+pub(crate) fn save_as(
     app: &AppHandle,
     shared: &Shared,
     run_id: u64,
@@ -2144,7 +2144,21 @@ fn agent(
     let mut at_step: usize = 0;
     let mut checklist: Vec<(String, bool)> = Vec::new();
     log_tasks(shared, job_uid, &run_uid, name, &spec.goal, spec.depends_on.as_deref(), "active", "", &[]);
-    let r = agent_inner(app, shared, run_id, id, name, color, spec, job_uid, &run_uid, &mut history, &mut at_step, &mut checklist);
+    // Native apps go through agent-desktop first (controls by reference, not by pixel). If it
+    // can't handle this app, the older screenshot and click loop takes over, history kept.
+    let r = if crate::desk::wants(spec) {
+        match crate::desk::run(app, shared, run_id, id, name, color, spec, &mut history, &mut at_step) {
+            Err(e) if e.starts_with(crate::desk::FALLBACK) => {
+                let why = e.trim_start_matches(crate::desk::FALLBACK).trim().to_string();
+                crate::live::note(&format!("{name}: desktop driver handed over to the screenshot loop: {why}"));
+                history.push(format!("(Switched to working from the screen: {why}. Carry on from what is on screen now; do not redo finished steps.)"));
+                agent_inner(app, shared, run_id, id, name, color, spec, job_uid, &run_uid, &mut history, &mut at_step, &mut checklist)
+            }
+            other => other,
+        }
+    } else {
+        agent_inner(app, shared, run_id, id, name, color, spec, job_uid, &run_uid, &mut history, &mut at_step, &mut checklist)
+    };
     // Every run is saved to the memory database (when the server has one), so later jobs can see what
     // was tried and what happened. Esc counts too: it is saved as a failure at the step it was on, and
     // the person's next sentence, if it explains what went wrong, is attached to it.
@@ -2265,7 +2279,7 @@ fn finish_research(shared: &Shared, name: &str, topic: &str, mode: &str, sources
 }
 
 /// Steps from a how-to lookup, as one history line.
-fn howto_line(h: &brain::HowTo) -> String {
+pub(crate) fn howto_line(h: &brain::HowTo) -> String {
     let steps: Vec<String> = h.steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, short(s, 160))).collect();
     let mut l = format!("HOW-TO (looked up quietly, use it): {}", steps.join(" "));
     if !h.tips.is_empty() {
@@ -2652,6 +2666,8 @@ fn agent_inner(
                 guide: spec.guide.as_deref(),
                 checklist: checklist_text,
                 attached: attached_preview.as_deref(),
+                driver: None,
+                secrets: None,
             },
         )?;
         if shared.cancelled(run_id) {

@@ -1,5 +1,5 @@
 // POST {agent, goal, window_title, ui_tree, history, screenshot_jpeg_b64?, steps_left,
-//       mode?, research?, guide?, checklist?, attached?} -> one action.
+//       mode?, research?, guide?, checklist?, attached?, driver?, secrets?} -> one action.
 // Called once per agent step, so it uses the fast cheap model and a cached system prompt.
 'use strict';
 const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash, visionOn } = require('./_lib');
@@ -154,6 +154,39 @@ Write like a careful person: complete sentences with proper punctuation. Never u
 // A whole number, or null when the model left it out.
 const num = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Math.round(Number(v)) : null);
 
+
+// The desktop driver (agent-desktop) and browser driver (agent-browser) hand over controls as
+// references, not screen positions, so they get their own, shorter prompt.
+const DESK_SYSTEM = `You drive one app on a Windows PC for a person, one move at a time, through its controls.
+CONTROLS NOW lists every control you can use, one per line: a reference like @s8f3k2p9:e8 (or @e8 in a browser), its role, "its name", value="what it holds" and [states]. Lines indented under another belong to it. A DIALOG IN FRONT is listed first: deal with it before the window behind it.
+Answer with one JSON object and nothing else:
+{"kind": "...", "ref": "@...", "text": "...", "keys": "...", "value": "...", "url": "...", "direction": "up|down|left|right", "amount": 3, "label": "few words shown by the cursor", "risky": false, "question": "...", "note": "..."}
+Kinds:
+- click: press a button, link, menu item, tab or list item (ref).
+- type: type text at the caret of a box (ref, text). Adds to what is there.
+- set: replace the whole content of a box with text (ref, text). Best for long text and for empty documents.
+- clear: empty a box (ref).
+- press: keys for the app, like "ctrl+s", "enter", "escape", "ctrl+n"; several in order separated by spaces (keys). No ref needed.
+- select: pick an option in a list or dropdown (ref, value).
+- toggle, expand, collapse, focus: on a checkbox, tree item, menu or box (ref).
+- scroll: (ref of the list or pane, direction, amount).
+- open (browser only): go to a web address (url). back (browser only): go back.
+- wait: the app is busy; look again.
+- lookup: ask for how-to steps for this app when you are not sure how to do something (text = the question). At most 3.
+- save_as: save the file to a path (text = full path), when the goal says to save it somewhere.
+- os: a file or folder job outside the app: op make_folder|make_file|rename|move|copy|list|open|open_app|sysinfo, path, dest, text.
+- done: the goal is finished and you can see the proof in CONTROLS NOW (text = one plain sentence on what is now there).
+- ask: you need the person (question). fail: it cannot be done (text says why).
+Rules:
+- Copy references exactly from CONTROLS NOW. They change after every move, so never reuse one from history.
+- The history tells you after each move what changed. NOTHING CHANGED means the move did not work: do something different, never the same move again.
+- Set risky true, with a question, before anything that sends, posts, pays, buys, deletes, publishes, installs or signs in for the person.
+- Secrets: type a saved secret only as {{secret:NAME}} with a NAME from SAVED SECRETS. Never ask the person to tell you a password; if it is not saved, ask them to add it.
+- ATTACHED TEXT is typed in full with text "{{ATTACHED}}" (use set on an empty document).
+- Documents: if the document already holds other text, press ctrl+n for a new one before writing. Never close, discard or "Don't save" the person's files.
+- Calculator: press its buttons with click, then read the result line before you say done.
+- done only with proof on screen. Plain words, no dashes.`;
+
 module.exports = async (req, res) => {
   if (!allowed(req, res)) return;
   try {
@@ -171,11 +204,20 @@ module.exports = async (req, res) => {
         (b.checklist ? '\n\nYour checklist:\n' + String(b.checklist).slice(0, 800) : '') +
         '\nWindow: ' + String(b.window_title || '') +
         '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
-        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, 14000) +
+        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, b.driver ? 24000 : 14000) +
         (Number.isFinite(Number(b.steps_left)) ? '\n\nSteps left: ' + Number(b.steps_left) + (Number(b.steps_left) <= 3 ? '. Almost out: finish now with done (say what is on screen) or ask.' : '') : '') +
         (visionOn() ? '' : '\n\nNote: screenshots are not available in this setup. Never answer look; work from the controls list, ctrl+f and scrolling.'),
     });
-    const a = await claudeJson({ model: pickModel('step'), system: SYSTEM, content, maxTokens: 420 });
+    const driver = b.driver === 'desktop' || b.driver === 'browser' ? b.driver : null;
+    if (driver) {
+      content.push({
+        type: 'text',
+        text:
+          '\n\nDriver: ' + driver +
+          (b.secrets ? '\nSAVED SECRETS (names only): ' + String(b.secrets).slice(0, 600) : '\nSAVED SECRETS: none'),
+      });
+    }
+    const a = await claudeJson({ model: pickModel('step'), system: driver ? DESK_SYSTEM : SYSTEM, content, maxTokens: 420 });
     const id = num(a.id);
     send(res, 200, {
       kind: String(a.kind || 'fail'),
@@ -199,6 +241,9 @@ module.exports = async (req, res) => {
       note: a.note == null ? null : noDash(String(a.note)).slice(0, 160),
       subtasks: (Array.isArray(a.subtasks) ? a.subtasks : []).map((x) => noDash(String(x || '')).trim().slice(0, 120)).filter(Boolean).slice(0, 6),
       subtask_done: num(a.subtask_done),
+      ref: a.ref == null ? null : String(a.ref).trim().slice(0, 80),
+      value: a.value == null ? null : String(a.value).slice(0, 4000),
+      url: a.url == null ? null : String(a.url).trim().slice(0, 2000),
       // One scroll per step: the agent has to read each screen before it scrolls again.
       then: (Array.isArray(a.then) ? a.then : [])
         .filter((t) => t && ['key', 'type', 'wait', 'click', 'double_click', 'right_click', 'drag'].includes(String(t.kind)))
