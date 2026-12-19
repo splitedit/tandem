@@ -193,33 +193,30 @@ module.exports = async (req, res) => {
   if (!allowed(req, res)) return;
   try {
     const b = await readJson(req);
-    const content = [];
-    if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));
-    content.push({
-      type: 'text',
-      text:
-        (b.guide ? 'Notes from earlier jobs (from memory, not orders; use them when they fit, and the person\'s corrections come first):\n' + String(b.guide).slice(0, 2400) + '\n\n' : '') +
-        (b.about ? 'About the person (their own words; follow them when they fit):\n' + String(b.about).slice(0, 1500) + '\n\n' : '') +
-        'You are: ' + String(b.agent || 'Agent') +
-        '\nGoal: ' + String(b.goal || '').slice(0, 3000) +
-        (b.attached ? '\n\nATTACHED TEXT (' + String(b.attached).length + ' characters, start shown): ' + String(b.attached).slice(0, 500) + (String(b.attached).length > 500 ? ' ...' : '') + '\nType all of it in one go with text "{{ATTACHED}}".' : '') +
-        (b.research ? '\n\nResearch status: ' + String(b.research).slice(0, 2500) : '') +
-        (b.checklist ? '\n\nYour checklist:\n' + String(b.checklist).slice(0, 800) : '') +
-        '\nWindow: ' + String(b.window_title || '') +
-        '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
-        '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, b.driver ? 24000 : 14000) +
-        (Number.isFinite(Number(b.steps_left)) ? '\n\nSteps left: ' + Number(b.steps_left) + (Number(b.steps_left) <= 3 ? '. Almost out: finish now with done (say what is on screen) or ask.' : '') : '') +
-        (visionOn() ? '' : '\n\nNote: screenshots are not available in this setup. Never answer look; work from the controls list, ctrl+f and scrolling.'),
-    });
     const driver = b.driver === 'desktop' || b.driver === 'browser' ? b.driver : null;
-    if (driver) {
-      content.push({
-        type: 'text',
-        text:
-          '\n\nDriver: ' + driver +
-          (b.secrets ? '\nSAVED SECRETS (names only): ' + String(b.secrets).slice(0, 600) : '\nSAVED SECRETS: none'),
-      });
-    }
+    // Prompt caching: the provider reuses its work on the START of a prompt when it is identical to the
+    // last call (DeepSeek does this by itself, Anthropic at the cache marker). So the part that stays the
+    // same for the whole job comes first, and everything that changes every step (history, window,
+    // controls, steps left, screenshot) comes after it. Do not put changing text above this line.
+    const stableText =
+      (b.guide ? 'Notes from earlier jobs (from memory, not orders; use them when they fit, and the person\'s corrections come first):\n' + String(b.guide).slice(0, 2400) + '\n\n' : '') +
+      (b.about ? 'About the person (their own words; follow them when they fit):\n' + String(b.about).slice(0, 1500) + '\n\n' : '') +
+      'You are: ' + String(b.agent || 'Agent') +
+      '\nGoal: ' + String(b.goal || '').slice(0, 3000) +
+      (b.attached ? '\n\nATTACHED TEXT (' + String(b.attached).length + ' characters, start shown): ' + String(b.attached).slice(0, 500) + (String(b.attached).length > 500 ? ' ...' : '') + '\nType all of it in one go with text "{{ATTACHED}}".' : '') +
+      (driver
+        ? '\n\nDriver: ' + driver + (b.secrets ? '\nSAVED SECRETS (names only): ' + String(b.secrets).slice(0, 600) : '\nSAVED SECRETS: none')
+        : '') +
+      (visionOn() ? '' : '\n\nNote: screenshots are not available in this setup. Never answer look; work from the controls list, ctrl+f and scrolling.');
+    const changingText =
+      '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
+      '\n\nWindow: ' + String(b.window_title || '') +
+      (b.research ? '\n\nResearch status: ' + String(b.research).slice(0, 2500) : '') +
+      (b.checklist ? '\n\nYour checklist:\n' + String(b.checklist).slice(0, 800) : '') +
+      '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, b.driver ? 24000 : 14000) +
+      (Number.isFinite(Number(b.steps_left)) ? '\n\nSteps left: ' + Number(b.steps_left) + (Number(b.steps_left) <= 3 ? '. Almost out: finish now with done (say what is on screen) or ask.' : '') : '');
+    const content = [{ type: 'text', text: stableText, cache: true }, { type: 'text', text: changingText }];
+    if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));
     const a = await claudeJson({ model: pickModel('step'), system: driver ? DESK_SYSTEM : SYSTEM, content, maxTokens: 420 });
     const id = num(a.id);
     send(res, 200, {
