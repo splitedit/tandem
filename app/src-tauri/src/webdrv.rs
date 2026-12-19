@@ -136,6 +136,39 @@ impl Sess {
         a.extend_from_slice(parts);
         tools::browser(&a, None, Duration::from_secs(timeout))
     }
+
+    /// Like `cmd`, but without pinning the session to a tab yet. Used to make the agent's own tab, so
+    /// the pin that follows lands on that tab and never on the one the person is reading.
+    fn cmd_unpinned(&self, parts: &[String], timeout: u64) -> Result<Value, String> {
+        let mut a = vec!["--session".to_string(), self.name.clone(), "--auto-connect".into()];
+        a.extend_from_slice(parts);
+        tools::browser(&a, None, Duration::from_secs(timeout))
+    }
+}
+
+/// Opens the agent's page in a tab of its own, so several browser agents (and the person) never
+/// share or navigate each other's tab. If that can't be done it falls back to the old way: `open` in
+/// the current tab. Set TANDEM_SHARED_TAB=1 to always use the old way.
+fn open_own_tab(sess: &Sess, name: &str, run_id: u64, id: usize, url: &str) -> Result<Value, String> {
+    if std::env::var_os("TANDEM_SHARED_TAB").is_some() {
+        return sess.cmd(&tools::args(&["open", url]), 60);
+    }
+    let label = format!("tandem{run_id}x{id}");
+    match sess.cmd_unpinned(&tools::args(&["tab", "new", "--label", &label, url]), 60) {
+        Ok(_) => {
+            // Make its own tab the active one; the first pinned command then binds to it.
+            let _ = sess.cmd_unpinned(&tools::args(&["tab", &label]), 30);
+            crate::live::note(&format!("{name}: working in a tab of its own"));
+            Ok(Value::Null)
+        }
+        Err(e) => {
+            crate::live::note(&format!(
+                "{name}: could not open a tab of its own ({}), using the current tab",
+                tools::short(&e, 120)
+            ));
+            sess.cmd(&tools::args(&["open", url]), 60)
+        }
+    }
 }
 
 impl Drop for Sess {
@@ -179,7 +212,7 @@ pub fn run(
         return Err(format!("{} is not on your allowed sites list (allowed_sites in config.json), so {name} did not open it", host(&url)));
     }
     let sess = Sess { name: format!("tandem_{run_id}_{id}"), recording: false };
-    if let Err(e) = sess.cmd(&tools::args(&["open", &url]), 60) {
+    if let Err(e) = open_own_tab(&sess, name, run_id, id, &url) {
         crate::live::note(&format!(
             "{name}: could not drive Chrome directly ({}). To let Tandem work inside your own Chrome, open chrome://inspect/#remote-debugging in Chrome, turn remote debugging on, and allow Chrome's prompt the first time. Using the screenshot method for now.",
             tools::short(&e, 160)
