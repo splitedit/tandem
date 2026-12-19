@@ -201,3 +201,16 @@ alter table public.tandem_notes       enable row level security;
 alter table public.tandem_apps        enable row level security;
 alter table public.tandem_playbooks   enable row level security;
 alter table public.tandem_corrections enable row level security;
+
+-- Shared cache for web searches and page reads (api/api/_cache.js). Rows expire on their own and a daily
+-- job removes the old ones. Same rule as the other tables: RLS on, no policies, only the server key reads it.
+create table if not exists public.tandem_cache (
+  key text primary key,
+  kind text not null,
+  value jsonb not null,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists tandem_cache_expires_idx on public.tandem_cache (expires_at);
+alter table public.tandem_cache enable row level security;
+select cron.schedule('prune-tandem-cache', '29 3 * * *', $$delete from public.tandem_cache where expires_at < now()$$);
