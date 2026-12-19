@@ -65,6 +65,13 @@
   // Keeps the bubble on screen: flips to the left edge of the cursor or slides up when needed.
   const place = () => {
     const bx = me.tx, by = me.ty, w = bubble.offsetWidth, h = bubble.offsetHeight;
+    // A long reply or an error sits in the bottom-right corner instead, so it never covers the
+    // page or app an agent is working in (or the one you are looking at).
+    if (bubble.classList.contains('dock')) {
+      bubble.style.left = window.innerWidth - 24 - w - bx + 'px';
+      bubble.style.top = window.innerHeight - 96 - h - by + 'px';
+      return;
+    }
     bubble.style.left = bx + 26 + w > window.innerWidth - 8 ? -(w + 6) + 'px' : '26px';
     bubble.style.top = by + 18 + h > window.innerHeight - 8 ? Math.max(-by + 8, window.innerHeight - 8 - by - h) + 'px' : '18px';
   };
@@ -108,7 +115,7 @@
     clearTimeout(hideT);
     target = plain(e.payload.text);
     if (!target.startsWith(shown)) shown = '';
-    bubble.className = 'show ' + (s === 'error' ? 'err' : '');
+    bubble.className = 'show ' + (s === 'error' ? 'err' : '') + (s === 'error' || target.length > 140 ? ' dock' : '');
     if (!timer) timer = setInterval(tick, 14);
   });
   T.event.listen('pill', (e) => {

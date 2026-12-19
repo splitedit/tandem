@@ -30,6 +30,7 @@ html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden
 
 #bubble{position:absolute;left:26px;top:18px;width:max-content;max-width:340px;display:flex;align-items:flex-start;gap:11px;padding:11px 16px 12px;border-radius:6px 18px 18px 18px;border:1px solid rgba(255,255,255,.2);background:linear-gradient(135deg,rgba(255,255,255,.18),rgba(255,255,255,.04) 42%,rgba(255,255,255,.1)),rgba(16,18,30,.52);color:#f7f8fc;font-size:14px;line-height:1.45;text-shadow:0 1px 2px rgba(8,10,24,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.38),inset 0 -1px 0 rgba(255,255,255,.07),0 8px 24px rgba(8,10,24,.26);opacity:0;transform:translateY(-4px) scale(.92);transform-origin:0 0;transition:opacity .18s,transform .35s cubic-bezier(.2,1.4,.35,1)}
 #bubble.show{opacity:1;transform:none}
+#bubble.dock{border-radius:18px;max-width:380px;transform-origin:100% 100%}
 #bubble.err{background:linear-gradient(135deg,rgba(255,255,255,.14),rgba(255,255,255,.03) 45%),rgba(60,14,24,.55);border-color:rgba(251,113,133,.5)}
 .mk{display:flex;gap:4px;align-items:center;height:20px;flex:none}
 .mk i{width:6px;height:6px;border-radius:50%;background:var(--a);animation:hop 1.1s ease-in-out infinite}

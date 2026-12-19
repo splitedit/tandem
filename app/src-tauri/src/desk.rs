@@ -441,7 +441,16 @@ fn run_inner(
                 driver: Some("desktop"),
                 secrets: secrets_line.clone(),
             },
-        )?;
+        )
+        .map_err(|e| {
+            // An AI that keeps answering in words on this path gets one more go the old way
+            // (screen and controls list) instead of ending the agent.
+            if e.to_lowercase().contains("did not answer in json") {
+                format!("{} the AI answered in words instead of a step", crate::desk::FALLBACK)
+            } else {
+                e
+            }
+        })?;
         if shared.cancelled(run_id) {
             return Err("stopped".into());
         }

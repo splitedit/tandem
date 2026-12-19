@@ -145,13 +145,14 @@ function parseAnswer(raw, finish, model, alt) {
     }
     const kind = raw.trim() ? 'prose' : 'empty';
     if (kind === 'prose') console.log(`${providerName()} (${model}) answered in prose, first 300 characters: ${raw.slice(0, 300)}`);
-    throw new ModelError(`${providerName()} (${model}) did not answer in JSON (finish: ${finish || '?'}, ${raw.length} chars)`, kind, { finish });
+    const said = raw.trim() ? `: "${raw.trim().replace(/\s+/g, ' ').slice(0, 120)}"` : '';
+    throw new ModelError(`${providerName()} (${model}) did not answer in JSON (finish: ${finish || '?'}, ${raw.length} chars)${said}`, kind, { finish, raw });
   }
 }
 
 // One model call that must answer with a single JSON object. Works with Anthropic or any
 // OpenAI-style API (DeepSeek by default). Pick the models with PLAN_MODEL and STEP_MODEL.
-async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nudge }) {
+async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nudge, repair, temperature }) {
   const p = provider();
   const sys = system + (nudge ? JSON_NUDGE : '');
   if (p === 'anthropic') {
@@ -163,7 +164,7 @@ async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nu
       model,
       max_tokens: maxTokens || 800,
       system: [{ type: 'text', text: sys, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content }],
+      messages: [{ role: 'user', content }, ...repairTurns(repair)],
     }, timeoutMs, model);
     const raw = (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
     return parseAnswer(raw, j.stop_reason, model);
@@ -184,17 +185,33 @@ async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nu
   const j = await post(base + '/chat/completions', { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, {
     model,
     max_tokens: maxTokens || 800,
-    temperature: 0,
+    temperature: temperature || 0,
     response_format: { type: 'json_object' },
     ...extraBody(),
     messages: [
       { role: 'system', content: sys + '\nRespond with a single valid JSON object only.' },
       { role: 'user', content: userContent },
+      ...repairTurns(repair),
     ],
   }, timeoutMs, model);
   const ch = (j.choices || [])[0] || {};
   const msg = ch.message || {};
   return parseAnswer(String(msg.content || ''), ch.finish_reason, model, msg.reasoning_content);
+}
+
+// After an answer in words, the model is shown its own answer and asked to give the same thing as
+// the JSON object the instructions ask for. Asking the same question again gets the same words back.
+function repairTurns(raw) {
+  if (!raw) return [];
+  return [
+    { role: 'assistant', content: String(raw).slice(0, 2000) },
+    {
+      role: 'user',
+      content:
+        'That was not JSON. Give your answer again as one JSON object in exactly the format the instructions ask for, ' +
+        'with no words outside it. If you meant that the job is finished, cannot be done or needs the person, use that kind of action.',
+    },
+  ];
 }
 
 // Replies use plain punctuation. Turns any em dash (and a spaced en dash) into a comma.
@@ -232,28 +249,40 @@ async function claudeJson(opts) {
   const deadline = Date.now() + (Number(opts.budgetMs) || 52000);
   let tokens = base * 3;
   let nudge = false;
-  let formatRetry = false;
+  let repair = null;
+  let temperature = 0;
+  let formatTries = 0;
+  let netTries = 0;
   let lastErr;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     const left = deadline - Date.now();
     if (attempt > 0 && left < 4000) break;
     try {
-      return await claudeJsonOnce({ ...opts, maxTokens: tokens, nudge, timeoutMs: Math.min(perCall, Math.max(3000, left)) });
+      return await claudeJsonOnce({ ...opts, maxTokens: tokens, nudge, repair, temperature, timeoutMs: Math.min(perCall, Math.max(3000, left)) });
     } catch (e) {
       lastErr = e;
       const kind = e && e.kind;
       if (kind === 'prose' || kind === 'empty') {
-        if (formatRetry) break;
-        formatRetry = true;
+        // 1st: show the model its own words and ask for them as JSON. 2nd: start over with a
+        // little randomness, since the same question at temperature 0 gets the same answer.
+        formatTries += 1;
+        if (formatTries > 2) break;
         nudge = true;
         if (kind === 'empty' || e.finish === 'length') tokens = base * 8;
+        if (formatTries === 1 && kind === 'prose' && e.raw) {
+          repair = e.raw;
+        } else {
+          repair = null;
+          temperature = 0.6;
+        }
+        console.log(`model answered in words, trying again (${formatTries === 1 && repair ? 'asking for JSON' : 'fresh answer'})`);
         continue;
       }
       if (!['network', 'timeout', 'busy', 'server'].includes(kind)) throw e;
-      const tries = attempt + 1;
-      if (tries >= 3) break;
-      console.log(`model call failed (${e.message}), trying again (${tries + 1} of 3)`);
-      await sleep(kind === 'busy' ? 2500 * tries : 800 * tries);
+      netTries += 1;
+      if (netTries >= 3) break;
+      console.log(`model call failed (${e.message}), trying again (${netTries + 1} of 3)`);
+      await sleep(kind === 'busy' ? 2500 * netTries : 800 * netTries);
     }
   }
   throw lastErr;

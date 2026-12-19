@@ -110,7 +110,11 @@ pub fn run(
                     }
                     if let Some(&d) = dep[i].iter().find(|&&d| matches!(results[d], Some(Err(_)))) {
                         started[i] = true;
-                        let why = format!("skipped because {} did not finish", names[d]);
+                        // When that agent was itself skipped, name the one that really failed.
+                        let why = match &results[d] {
+                            Some(Err(e)) if e.starts_with("skipped because ") => e.clone(),
+                            _ => format!("skipped because {} did not finish", names[d]),
+                        };
                         log_tasks(shared, job_uid, &run_uid_of(job_uid, i), &names[i], &spec.goal, Some(&names[d]), "skipped", &why, &[]);
                         results[i] = Some(Err(why));
                         progress = true;
@@ -203,7 +207,8 @@ pub fn run(
 
     let mut ok = 0;
     let mut notes = Vec::new();
-    for r in results.into_iter().flatten() {
+    for (i, r) in results.into_iter().enumerate() {
+        let Some(r) = r else { continue };
         match r {
             Ok(out) => {
                 ok += 1;
@@ -212,7 +217,8 @@ pub fn run(
                 }
             }
             Err(e) if e == "stopped" || e == "never started" => {}
-            Err(e) => notes.push(format!("Couldn't finish: {e}")),
+            // The full error stays in the Logs tab; what you see names the agent in plain words.
+            Err(e) => notes.push(format!("{} couldn't finish: {}.", names[i], plain_error(&e))),
         }
     }
     (ok, total, notes)
@@ -2277,7 +2283,7 @@ fn finish_research(shared: &Shared, name: &str, topic: &str, mode: &str, sources
         return Err(format!("the notes about {topic} came back empty"));
     }
     Ok(AgentOut {
-        said: format!("Read {} sources about {topic}.", sources.len()),
+        said: format!("Read {} sources about {}.", sources.len(), short_topic(&topic)),
         doc: Some(sum.text),
     })
 }
@@ -3579,4 +3585,38 @@ fn agent_inner(
         "it took more than {} steps without finishing",
         budget.steps.unwrap_or(MAX_STEPS)
     ))
+}
+
+/// The first sentence of a research goal, short enough for the bubble ("the PS5 price on Jumia...").
+fn short_topic(topic: &str) -> String {
+    let first = topic.split(['.', '\n']).next().unwrap_or(topic).trim();
+    let t: String = first.chars().take(70).collect();
+    if first.chars().count() > 70 {
+        format!("{}...", t.trim_end())
+    } else {
+        t
+    }
+}
+
+/// An agent's error as a sentence for you; the raw server text is already in the Logs tab.
+fn plain_error(e: &str) -> String {
+    let low = e.to_lowercase();
+    if low.contains("did not answer in json") {
+        return "the AI kept answering in words instead of picking a step, even after being asked again".into();
+    }
+    if low.contains("did not answer within") || low.starts_with("timed out") {
+        return "the AI took too long to answer".into();
+    }
+    if low.contains("connection failed") || low.contains("fetch failed") || low.starts_with("could not connect") {
+        return "the connection to the AI dropped".into();
+    }
+    if low.contains("server said 429") || low.contains("error 429") {
+        return "the AI service was busy".into();
+    }
+    let e = e.trim().trim_end_matches('.');
+    let mut t: String = e.chars().take(160).collect();
+    if e.chars().count() > 160 {
+        t.push_str("...");
+    }
+    t
 }
