@@ -475,6 +475,43 @@ fn log_tasks(
     brain::log(&shared.cfg, "tasks", serde_json::json!({ "job_uid": job_uid, "run_uid": run_uid, "tasks": tasks }), 10);
 }
 
+/// Agents that have to work from the screen, and anything that opens a window, take turns, so one
+/// never pulls another's window to the front in the middle of its step. Agents that work through
+/// agent-desktop or agent-browser don't need the screen and never wait here (except to press keys).
+/// Set TANDEM_NO_TURNS=1 to switch turn-taking off.
+static SCREEN_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// How many agents are waiting for their turn right now: the one that just finished lets them go first.
+static SCREEN_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn screen_turn(
+    shared: &Shared,
+    run_id: u64,
+) -> Result<Option<std::sync::MutexGuard<'static, ()>>, String> {
+    use std::sync::atomic::Ordering;
+    use std::sync::TryLockError;
+    if std::env::var_os("TANDEM_NO_TURNS").is_some() {
+        return Ok(None);
+    }
+    if SCREEN_WAITING.load(Ordering::SeqCst) > 0 {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    SCREEN_WAITING.fetch_add(1, Ordering::SeqCst);
+    let got = loop {
+        match SCREEN_TURN.try_lock() {
+            Ok(g) => break Ok(g),
+            Err(TryLockError::Poisoned(p)) => break Ok(p.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                if shared.cancelled(run_id) {
+                    break Err("stopped".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+    };
+    SCREEN_WAITING.fetch_sub(1, Ordering::SeqCst);
+    got.map(Some)
+}
+
 pub(crate) fn find_or_launch(
     spec: &AgentSpec,
     run_id: u64,
@@ -507,6 +544,9 @@ pub(crate) fn find_or_launch(
             return Ok(w);
         }
     }
+    // A new window comes up in front of whatever another agent is doing, so opening one takes its
+    // turn on the screen. The turn is kept until the window has appeared.
+    let _turn = screen_turn(shared, run_id)?;
     open(launch)?;
     // Big apps such as video editors can take many seconds to show their window.
     for n in 0..300 {
@@ -2479,6 +2519,15 @@ fn agent_inner(
         if let Some(w) = input::info(win.hwnd) {
             win = w;
         }
+        // Only one agent works from the screen at a time: this step (window to the front, look, ask,
+        // act) is its turn. The turn ends with the step, wherever the step ends.
+        let _turn = match screen_turn(shared, run_id) {
+            Ok(t) => t,
+            Err(e) => {
+                show_window(&win, "failed");
+                return Err(e);
+            }
+        };
         // A system dialog, notification or another app's popup that came up over the app is closed
         // safely before the step, or the agent stops and says what it says.
         let popup = {

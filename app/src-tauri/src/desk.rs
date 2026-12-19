@@ -655,6 +655,8 @@ fn run_inner(
             }
             "press" => {
                 let keys = action.keys.clone().or(action.text.clone()).unwrap_or_default();
+                // Keys go to whatever is in front, so this window waits for its turn on the screen first.
+                let _turn = agents::screen_turn(shared, run_id)?;
                 if let Err(e) = agents::ensure_front(&win) {
                     Err(e)
                 } else {
