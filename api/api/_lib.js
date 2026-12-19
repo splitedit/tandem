@@ -106,6 +106,7 @@ class ModelError extends Error {
 const JSON_NUDGE = '\nAnswer with one JSON object only: start with { and end with }. No words before or after it.';
 
 async function post(url, headers, body, ms, model) {
+  const t0 = Date.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   let r;
@@ -133,7 +134,41 @@ async function post(url, headers, body, ms, model) {
     throw new ModelError(`${providerName()} (${model}) error ${r.status}: ${(j ? JSON.stringify(j) : text).slice(0, 300)}`, kind);
   }
   if (!j) throw new ModelError(`${providerName()} (${model}) sent back something that is not JSON: ${text.slice(0, 200)}`, 'server');
+  logUsage(model, j, Date.now() - t0);
   return j;
+}
+
+// One line per model call, so Vercel's logs show what each call cost and whether the prompt cache hit.
+// Search the logs for LLM_USAGE. DeepSeek reports cache_hit / cache_miss (input tokens read from the
+// cache vs not); Anthropic reports cache_read / cache_write. Missing fields are simply left out.
+function logUsage(model, j, ms) {
+  try {
+    const u = j && j.usage;
+    if (!u) return;
+    console.log('LLM_USAGE ' + JSON.stringify({
+      model,
+      ms,
+      in: u.prompt_tokens != null ? u.prompt_tokens : u.input_tokens,
+      out: u.completion_tokens != null ? u.completion_tokens : u.output_tokens,
+      cache_hit: u.prompt_cache_hit_tokens,
+      cache_miss: u.prompt_cache_miss_tokens,
+      cache_read: u.cache_read_input_tokens,
+      cache_write: u.cache_creation_input_tokens,
+    }));
+  } catch (_) { /* logging must never break a call */ }
+}
+
+// A text block marked { cache: true } ends the part of the prompt that stays the same between calls.
+// Anthropic needs an explicit marker there; the other providers cache the start of the prompt by themselves.
+function anthropicContent(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((b) => {
+    if (b && b.cache) {
+      const { cache, ...rest } = b;
+      return { ...rest, cache_control: { type: 'ephemeral' } };
+    }
+    return b;
+  });
 }
 
 function parseAnswer(raw, finish, model, alt) {
@@ -164,7 +199,7 @@ async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nu
       model,
       max_tokens: maxTokens || 800,
       system: [{ type: 'text', text: sys, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content }, ...repairTurns(repair)],
+      messages: [{ role: 'user', content: anthropicContent(content) }, ...repairTurns(repair)],
     }, timeoutMs, model);
     const raw = (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
     return parseAnswer(raw, j.stop_reason, model);
