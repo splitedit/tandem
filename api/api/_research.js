@@ -7,6 +7,7 @@
 //   with none of them working, DuckDuckGo's plain HTML results are used.
 'use strict';
 const { claudeJson, noDash, pickModel } = require('./_lib');
+const { cached } = require('./_cache');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
@@ -94,7 +95,7 @@ async function duckduckgo(q) {
 
 // Try each search service in order; the next one takes over when one errors, times out,
 // returns nothing, or is out of credits.
-async function search(q) {
+async function searchLive(q) {
   const chain = [];
   if (process.env.TAVILY_API_KEY) chain.push(['tavily', tavily]);
   if (process.env.FIRECRAWL_API_KEY) chain.push(['firecrawl', firecrawlSearch]);
@@ -147,7 +148,7 @@ async function firecrawlRead(url, max = 5000) {
 
 // prefer: 'firecrawl' reads with Firecrawl first (for the research agent, which reads pages a person
 // chose to open); the default tries a quick plain fetch first.
-async function readPage(url, prefer, max = 5000) {
+async function readPageLive(url, prefer, max = 5000) {
   if (prefer === 'firecrawl') {
     const fc = await firecrawlRead(url, max);
     if (fc && fc.text.length > 200) return fc;
@@ -259,6 +260,21 @@ function isSearchPage(u) {
   } catch (e) {
     return false;
   }
+}
+
+// Searches and page reads repeat (the same question twice, the same source for two questions), so both
+// go through the shared cache. Searches are kept 30 minutes, pages 6 hours. Pages with a login or token
+// in the address are never saved. TANDEM_NO_CACHE=1 turns the cache off.
+async function search(q) {
+  const norm = String(q || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!norm) return searchLive(q);
+  return cached('search', norm, 30 * 60, () => searchLive(q), (r) => r && Array.isArray(r.results) && r.results.length > 0 && r.via !== 'none');
+}
+
+async function readPage(url, prefer, max = 5000) {
+  const u = String(url || '');
+  if (!u || /\/\/[^/]*@|[?&](token|key|sig|signature|auth|session|password|pwd|code)=/i.test(u)) return readPageLive(url, prefer, max);
+  return cached('page', { u: cleanUrl(u), prefer: prefer || '', max }, 6 * 3600, () => readPageLive(url, prefer, max), (r) => r && typeof r.text === 'string' && r.text.length > 200);
 }
 
 module.exports = { research, search, readPage, readPlain, firecrawlRead, cleanUrl, isSearchPage };
