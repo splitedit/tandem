@@ -170,6 +170,8 @@ Kinds:
 - select: pick an option in a list or dropdown (ref, value).
 - toggle, expand, collapse, focus: on a checkbox, tree item, menu or box (ref).
 - scroll: (ref of the list or pane, direction, amount).
+- drill (desktop only): when CONTROLS NOW starts with OVERVIEW OF A BIG APP and the control you need is not listed, drill into the region that holds it (ref of a region marked "+N inside"). The next list shows only that region.
+- zoom_out (desktop only): go back from a region to the overview. No ref needed.
 - open (browser only): go to a web address (url). back (browser only): go back.
 - wait: the app is busy; look again.
 - lookup: ask for how-to steps for this app when you are not sure how to do something (text = the question). At most 3.

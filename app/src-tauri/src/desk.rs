@@ -23,6 +23,9 @@ use tauri::AppHandle;
 pub const FALLBACK: &str = "FALLBACK:";
 
 const SNAP_LINES: usize = 320;
+/// A window whose full list is at least this long is read as a short map instead, and drilled into.
+const LAYER_LINES: usize = 150;
+const MAP_NOTE: &str = "OVERVIEW OF A BIG APP: only its main regions are listed, each marked (+N inside). Controls shown here can be used directly. To reach one that is not shown, drill into the region that holds it (ref of that region). Say zoom_out to come back here.\n";
 
 /// Whether this agent should be driven through agent-desktop.
 pub fn wants(spec: &AgentSpec) -> bool {
@@ -139,6 +142,11 @@ fn flatten(node: &Value, depth: usize, out: &mut Snap) {
                 line.push_str(&format!(" [{}]", st.join(",")));
             }
         }
+        // In a map of a big app, a region that was cut short says how much is inside it.
+        let more = n(node, "children_count");
+        if more > 0 && node.get("subtree_truncated").and_then(|x| x.as_bool()).unwrap_or(true) {
+            line.push_str(&format!(" (+{more} inside)"));
+        }
         out.lines.push(line);
         if !r.is_empty() {
             let b = node.get("bounds").cloned().unwrap_or(Value::Null);
@@ -162,6 +170,10 @@ fn snapshot(app_name: &str, wid: &str) -> Result<Snap, DeskErr> {
         a.push("--app".into());
         a.push(app_name.into());
     }
+    read_snap(a)
+}
+
+fn read_snap(a: Vec<String>) -> Result<Snap, DeskErr> {
     let data = tools::desktop(&a, None, Duration::from_secs(20))?;
     let mut out = Snap { lines: Vec::new(), by_ref: HashMap::new() };
     if let Some(t) = data.get("tree") {
@@ -171,6 +183,21 @@ fn snapshot(app_name: &str, wid: &str) -> Result<Snap, DeskErr> {
         out.lines.push("(more controls not shown: scroll or use a menu to reach them)".into());
     }
     Ok(out)
+}
+
+/// A shallow map of a big app: its main regions, each marked with how much is inside.
+fn snapshot_skeleton(app_name: &str, wid: &str) -> Result<Snap, DeskErr> {
+    let mut a = tools::args(&["snapshot", "--skeleton", "-i", "--compact", "--include-bounds", "--window-id", wid]);
+    if !app_name.is_empty() {
+        a.push("--app".into());
+        a.push(app_name.into());
+    }
+    read_snap(a)
+}
+
+/// One region of the app read in full, from a region reference taken in an earlier snapshot.
+fn snapshot_root(root: &str) -> Result<Snap, DeskErr> {
+    read_snap(tools::args(&["snapshot", "--root", root, "-i", "--compact", "--include-bounds"]))
 }
 
 /// The agent-desktop window that matches the window the agent works in, and any other windows of
@@ -366,6 +393,13 @@ fn run_inner(
     let mut asks_in_row = 0usize;
     let mut lookups = 0usize;
     let mut first = true;
+    // Big apps (Slack, VS Code) are read as a short map and drilled into, instead of a long list
+    // every step. TANDEM_NO_LAYERS=1 turns this off; any failure falls back to the full list.
+    let layers_ok = std::env::var("TANDEM_NO_LAYERS").is_err();
+    let mut layered = false;
+    let mut skel_bad = false;
+    let mut region: Option<(String, String)> = None;
+    let mut last_view = String::new();
 
     for step_no in 0..cap {
         if shared.cancelled(run_id) {
@@ -374,21 +408,73 @@ fn run_inner(
         *at_step = step_no + 1;
         // Read the window, and the program's own dialog first when one is open.
         let dlg = dialog_of(&dw);
-        let main = match snapshot(&dw.app, &dw.id) {
-            Ok(s) => s,
-            Err(e) => {
-                if first {
-                    return Err(format!("{FALLBACK} could not read the app's controls: {}", e.line()));
+        // Which view of the app this step shows: the whole list, a map of a big app, or one region.
+        let mut view = String::from("full");
+        let mut view_note = String::new();
+        let mut layered_main: Option<Snap> = None;
+        if layers_ok {
+            if let Some((root, rname)) = region.clone() {
+                match snapshot_root(&root) {
+                    Ok(s) if !s.lines.is_empty() => {
+                        view = format!("region:{root}");
+                        view_note = format!("ZOOMED INTO \"{}\". Say zoom_out to see the whole app again.\n", tools::short(&rname, 60));
+                        layered_main = Some(s);
+                    }
+                    _ => {
+                        region = None;
+                        history.push(format!("{}. the region \"{}\" changed or is gone: back to the overview", step_no + 1, tools::short(&rname, 40)));
+                    }
                 }
-                tool_errs += 1;
-                if tool_errs >= 3 {
-                    return Err(format!("{FALLBACK} reading the controls kept failing: {}", e.line()));
-                }
-                std::thread::sleep(Duration::from_millis(500));
-                continue;
             }
+            if layered_main.is_none() && layered && !skel_bad {
+                match snapshot_skeleton(&dw.app, &dw.id) {
+                    Ok(s) if s.by_ref.len() >= 2 => {
+                        view = "map".into();
+                        view_note = MAP_NOTE.into();
+                        layered_main = Some(s);
+                    }
+                    _ => {
+                        layered = false;
+                        skel_bad = true;
+                    }
+                }
+            }
+        }
+        let mut main = match layered_main {
+            Some(s) => s,
+            None => match snapshot(&dw.app, &dw.id) {
+                Ok(s) => s,
+                Err(e) => {
+                    if first {
+                        return Err(format!("{FALLBACK} could not read the app's controls: {}", e.line()));
+                    }
+                    tool_errs += 1;
+                    if tool_errs >= 3 {
+                        return Err(format!("{FALLBACK} reading the controls kept failing: {}", e.line()));
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+            },
         };
         first = false;
+        // A long full list: switch to the map from here on.
+        if layers_ok && !skel_bad && !layered && view == "full" && main.lines.len() >= LAYER_LINES {
+            match snapshot_skeleton(&dw.app, &dw.id) {
+                Ok(s) if s.by_ref.len() >= 2 => {
+                    layered = true;
+                    view = "map".into();
+                    view_note = MAP_NOTE.into();
+                    main = s;
+                }
+                _ => skel_bad = true,
+            }
+        }
+        // Lines from a different view are not compared: the whole list would look like a change.
+        if view != last_view {
+            prev = None;
+            last_view = view.clone();
+        }
         let mut lines: Vec<String> = Vec::new();
         let mut by_ref = main.by_ref;
         if let Some((did, dtitle)) = &dlg {
@@ -418,8 +504,9 @@ fn run_inner(
 
         let steps_left = cap.saturating_sub(step_no);
         let tree = format!(
-            "{}CONTROLS NOW ({}):\n{}",
+            "{}{}CONTROLS NOW ({}):\n{}",
             if before.is_empty() { String::new() } else { format!("MOVES THAT WORKED IN THIS APP BEFORE (find the same controls by name):\n{}\n\n", before.iter().rev().take(12).cloned().collect::<Vec<_>>().join("\n")) },
+            view_note,
             dw.app,
             lines.join("\n")
         );
@@ -503,7 +590,7 @@ fn run_inner(
             }
         }
 
-        let needs_ref = matches!(kind, "click" | "type" | "set" | "clear" | "select" | "toggle" | "expand" | "collapse" | "scroll" | "focus");
+        let needs_ref = matches!(kind, "click" | "type" | "set" | "clear" | "select" | "toggle" | "expand" | "collapse" | "scroll" | "focus" | "drill");
         if needs_ref && ctl.is_none() {
             history.push(format!("{}. {kind} {r}: no such control in CONTROLS NOW. Copy a reference exactly from the list.", step_no + 1));
             continue;
@@ -609,6 +696,18 @@ fn run_inner(
             "select" => {
                 let v = action.value.clone().or(action.text.clone()).unwrap_or_default();
                 act(&mut denied, "select", &ctl.r, &[v.clone()], None, &ctl, &dw).map(|_| format!("selected {v}"))
+            }
+            "drill" => {
+                if layers_ok {
+                    region = Some((ctl.r.clone(), ctl.name.clone()));
+                    Ok(format!("zoomed into \"{}\"", tools::short(&ctl.name, 40)))
+                } else {
+                    Err("drill is not available; use the controls listed".into())
+                }
+            }
+            "zoom_out" => {
+                region = None;
+                Ok("zoomed out to the overview".into())
             }
             "scroll" => {
                 let d = action.direction.clone().unwrap_or_else(|| "down".into());
