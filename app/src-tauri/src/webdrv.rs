@@ -2,7 +2,8 @@
 //! Labs, Apache-2.0), which reads the page's accessibility tree over the Chrome DevTools Protocol
 //! and acts on elements by reference (@e3) instead of by pixel.
 //!
-//! It attaches to the Chrome the person already uses (--auto-connect), so their sign-ins work, and
+//! It attaches to Tandem's debugging Chrome (--cdp, see chrome_debug.rs), or with chrome_debug off to
+//! the Chrome the person already uses (--auto-connect), so their sign-ins work, and
 //! pins its own tab (--pin-tab) so it never takes over the tab they are reading. That needs remote
 //! debugging switched on once in Chrome (chrome://inspect/#remote-debugging, Chrome 144 or newer)
 //! and the person's OK on Chrome's first prompt. Without it, or when anything here can't cope, the
@@ -140,7 +141,9 @@ struct Sess {
 
 impl Sess {
     fn cmd(&self, parts: &[String], timeout: u64) -> Result<Value, String> {
-        let mut a = vec!["--session".to_string(), self.name.clone(), "--auto-connect".into(), "--pin-tab".into()];
+        let mut a = vec!["--session".to_string(), self.name.clone()];
+        a.extend(crate::chrome_debug::target_args());
+        a.push("--pin-tab".into());
         a.extend_from_slice(parts);
         tools::browser(&a, None, Duration::from_secs(timeout))
     }
@@ -148,7 +151,8 @@ impl Sess {
     /// Like `cmd`, but without pinning the session to a tab yet. Used to make the agent's own tab, so
     /// the pin that follows lands on that tab and never on the one the person is reading.
     fn cmd_unpinned(&self, parts: &[String], timeout: u64) -> Result<Value, String> {
-        let mut a = vec!["--session".to_string(), self.name.clone(), "--auto-connect".into()];
+        let mut a = vec!["--session".to_string(), self.name.clone()];
+        a.extend(crate::chrome_debug::target_args());
         a.extend_from_slice(parts);
         tools::browser(&a, None, Duration::from_secs(timeout))
     }
@@ -230,8 +234,13 @@ pub fn run(
     };
     let url = start.clone().unwrap_or_default();
     if let Err(e) = opened {
+        let how = if crate::chrome_debug::on() {
+            "The debugging Chrome did not answer on its port; check chrome_debug_dir in config.json"
+        } else {
+            "To let Tandem work inside your own Chrome, open chrome://inspect/#remote-debugging in Chrome, turn remote debugging on, and allow Chrome's prompt the first time"
+        };
         crate::live::note(&format!(
-            "{name}: could not drive Chrome directly ({}). To let Tandem work inside your own Chrome, open chrome://inspect/#remote-debugging in Chrome, turn remote debugging on, and allow Chrome's prompt the first time. Using the screenshot method for now.",
+            "{name}: could not drive Chrome directly ({}). {how}. Using the screenshot method for now.",
             tools::short(&e, 160)
         ));
         crate::chrome_setup::nudge(app);

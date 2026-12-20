@@ -22,6 +22,7 @@ mod macros;
 mod quick;
 mod replay;
 mod chrome_setup;
+mod chrome_debug;
 mod metrics;
 mod record;
 mod screen;
@@ -120,6 +121,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let shared = Arc::new(state::Shared::new(config::load()));
+    chrome_debug::init(&shared.cfg);
     let result = tauri::Builder::default()
         .manage(shared.clone())
         .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit, agents_get, agents_save, agent_run_now])

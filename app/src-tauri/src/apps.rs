@@ -323,6 +323,10 @@ pub fn launch_and_wait(app: &App, max: Duration) -> Result<bool, String> {
 pub fn launch(app: &App) -> Result<(), String> {
     // A browser that is already open is brought to the front, never opened again as a second window.
     if let Some(b) = browser_name(app) {
+        // "Open Chrome" shows the debugging Chrome, never the everyday one.
+        if b == "chrome" && crate::chrome_debug::on() && crate::chrome_debug::show().is_ok() {
+            return Ok(());
+        }
         let existing = crate::input::windows()
             .into_iter()
             .find(|w| crate::input::is_browser_title(&w.title) && w.title.to_lowercase().contains(b));

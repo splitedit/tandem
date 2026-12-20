@@ -315,6 +315,11 @@ pub fn browser_search(cmd: &str) -> Option<BrowserHit> {
 #[cfg(windows)]
 pub fn open_in(exe: &str, url: &str) -> Result<(), String> {
     check_url(url)?;
+    if exe.eq_ignore_ascii_case("chrome.exe") && crate::chrome_debug::on() {
+        if crate::chrome_debug::open_url(url).is_ok() {
+            return Ok(());
+        }
+    }
     crate::shell::open(exe, &format!("\"{url}\"")).or_else(|_| open_url(url))
 }
 
@@ -329,6 +334,10 @@ pub fn open_in(_exe: &str, url: &str) -> Result<(), String> {
 #[cfg(windows)]
 pub fn open_url(url: &str) -> Result<(), String> {
     check_url(url)?;
+    // With the debugging Chrome on, every web address goes there, not to the default browser.
+    if crate::chrome_debug::on() && crate::chrome_debug::open_url(url).is_ok() {
+        return Ok(());
+    }
     crate::shell::open(url, "")
 }
 

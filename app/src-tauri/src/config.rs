@@ -85,6 +85,17 @@ pub struct Config {
     /// Record a video of each Chrome job in %APPDATA%\Tandem\recordings. Set false to stop.
     #[serde(default = "yes")]
     pub record_browser: bool,
+    /// Use Tandem's own debugging Chrome (started with remote debugging, profile folder in
+    /// "chrome_debug_dir") for everything in Chrome. It's much faster than screenshots. Set
+    /// "chrome_debug": false to use your normal Chrome instead.
+    #[serde(default = "yes")]
+    pub chrome_debug: bool,
+    /// The debugging Chrome's profile folder (a copy of your Chrome profiles keeps your sign-ins).
+    #[serde(default = "debug_dir")]
+    pub chrome_debug_dir: String,
+    /// The debugging Chrome's port.
+    #[serde(default = "debug_port")]
+    pub chrome_debug_port: u16,
     /// Telegram bot token from @BotFather. Empty = Telegram off.
     #[serde(default)]
     pub telegram_token: String,
@@ -95,6 +106,14 @@ pub struct Config {
 
 fn yes() -> bool {
     true
+}
+
+fn debug_dir() -> String {
+    "C:\\ChromeDebug".into()
+}
+
+fn debug_port() -> u16 {
+    9222
 }
 
 fn one() -> f32 {
@@ -136,6 +155,9 @@ impl Default for Config {
             allowed_sites: Vec::new(),
             confirm_words: Vec::new(),
             record_browser: true,
+            chrome_debug: true,
+            chrome_debug_dir: debug_dir(),
+            chrome_debug_port: debug_port(),
             telegram_token: String::new(),
             telegram_chat: 0,
         }

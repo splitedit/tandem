@@ -48,7 +48,9 @@ fn connected() -> bool {
         return false;
     }
     // The same read the browser driver starts with: it only works when Chrome lets Tandem in.
-    let a = crate::tools::args(&["--session", "tandem_probe", "--auto-connect", "snapshot", "-i"]);
+    let mut a = crate::tools::args(&["--session", "tandem_probe"]);
+    a.extend(crate::chrome_debug::target_args());
+    a.extend(crate::tools::args(&["snapshot", "-i"]));
     crate::tools::browser(&a, None, Duration::from_secs(6)).is_ok()
 }
 
@@ -61,7 +63,7 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
         let (done, asked) = state();
-        if done || asked > 0 || !chrome_installed() {
+        if crate::chrome_debug::on() || done || asked > 0 || !chrome_installed() {
             return;
         }
         // Wait for a quiet moment: never in the middle of a job.
@@ -81,6 +83,10 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
 
 /// A Chrome job just fell back to screenshots: ask again, at most once a day.
 pub fn nudge(app: &AppHandle) {
+    // The debugging Chrome needs no switch: Tandem starts it itself.
+    if crate::chrome_debug::on() {
+        return;
+    }
     let (done, asked) = state();
     if now_secs().saturating_sub(asked) < 24 * 3600 && asked > 0 && !done {
         return;
