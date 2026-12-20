@@ -42,11 +42,21 @@ module.exports = async (req, res) => {
       const why = (await r.text().catch(() => '')).slice(0, 160);
       return send(res, 502, { error: 'Deepgram speech failed (' + r.status + (why ? ': ' + why : '') + ')' });
     }
-    const buf = Buffer.from(await r.arrayBuffer());
+    // Passed on piece by piece as Deepgram makes it, so the app starts playing the first words
+    // while the rest is still being spoken into audio.
     res.statusCode = 200;
     res.setHeader('content-type', 'application/octet-stream');
-    res.setHeader('content-length', String(buf.length));
-    res.end(buf);
+    res.setHeader('cache-control', 'no-store');
+    if (!r.body || typeof r.body.getReader !== 'function') {
+      return res.end(Buffer.from(await r.arrayBuffer()));
+    }
+    const reader = r.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.length) res.write(Buffer.from(value));
+    }
+    res.end();
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });
   }

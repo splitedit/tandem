@@ -4,7 +4,7 @@
 // Agents can run in stages: an agent with depends_on waits for those agents and gets their results
 // (for example Notepad waits for the Chrome research and writes its summary).
 'use strict';
-const { visionOn, allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash } = require('./_lib');
+const { visionOn, allowed, readJson, send, claudeJson, groqJson, imageBlock, pickModel, noDash } = require('./_lib');
 const { research } = require('./_research');
 const { recentRuns, enabled } = require('./_memory');
 const { guideFor, plannerExamples } = require('./_learn');
@@ -182,6 +182,14 @@ function tidyAgents(agents) {
   return out;
 }
 
+// A question about the world, not a job on the PC: starts with a question word and names nothing to
+// do on screen.
+function plainQuestion(t) {
+  const s = String(t || '').trim().toLowerCase().replace(/^(hey |okay |ok )?(tandem|remy)[, ]+/, '');
+  if (!/^(what|what's|whats|who|who's|when|where|why|how|which|is|are|was|were|does|do|did|can|could|should|tell me)\b/.test(s)) return false;
+  return !/\b(open|click|type|write|send|email|this|that|screen|window|tab|file|folder|my|search|play|save|close|download|install|research|compare)\b/.test(s);
+}
+
 module.exports = async (req, res) => {
   if (!allowed(req, res)) return;
   try {
@@ -209,7 +217,11 @@ module.exports = async (req, res) => {
         '\n\nControls of the window in front:\n' + String(b.ui_tree || '').slice(0, 20000),
     });
     const t0 = Date.now();
-    const plan = await claudeJson({ model: pickModel('plan'), system: SYSTEM, content, maxTokens: 900 });
+    // A plain question with no screen to look at ("what is the capital of Ghana") is answered by the
+    // fast model on Groq when it is set up; anything else, or a Groq failure, goes to the main model.
+    const plan = (!b.screenshot_jpeg_b64 && plainQuestion(transcript)
+      ? await groqJson({ system: SYSTEM, content, maxTokens: 900 }, process.env.QUESTION_MODEL || 'openai/gpt-oss-120b')
+      : null) || (await claudeJson({ model: pickModel('plan'), system: SYSTEM, content, maxTokens: 900 }));
     // The AI's own planning time, so the app can tell it apart from network time.
     const modelMs = Date.now() - t0;
     const q = typeof plan.research === 'string' && plan.research.trim() && plan.research.trim().toLowerCase() !== 'null' ? plan.research.trim() : null;

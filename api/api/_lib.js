@@ -471,4 +471,18 @@ async function quickJson(opts) {
   return claudeJson({ ...opts, model: main });
 }
 
-module.exports = { allowed, readRaw, readJson, send, claudeJson, quickJson, imageBlock, pickModel, noDash, visionOn };
+// One call on Groq (QUICK_PROVIDER=groq with GROQ_API_KEY), text only, or null when it isn't set up,
+// fails or is slow; the caller then asks the main model as usual.
+async function groqJson(opts, model) {
+  if (!model || !quickVia(model)) return null;
+  const blocks = Array.isArray(opts.content) ? opts.content : [];
+  if (blocks.some((b) => b && b.type === 'image')) return null;
+  try {
+    return await claudeJsonOnce({ ...opts, model, via: quickVia(model), maxTokens: (opts.maxTokens || 900) * 2, timeoutMs: opts.timeoutMs || 5000, temperature: 0 });
+  } catch (e) {
+    console.log('Groq failed, using the main model: ' + String((e && e.message) || e).slice(0, 200));
+    return null;
+  }
+}
+
+module.exports = { allowed, readRaw, readJson, send, claudeJson, quickJson, groqJson, imageBlock, pickModel, noDash, visionOn };

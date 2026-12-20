@@ -659,7 +659,8 @@ fn run_inner(
                 })
             }
             "wait" => {
-                std::thread::sleep(Duration::from_millis(1200));
+                // Until the screen changes and settles, at most 1.2 s.
+                let _ = crate::screen::wait_change(1200, &|| shared.cancelled(run_id));
                 Ok("waited".into())
             }
             "lookup" => {

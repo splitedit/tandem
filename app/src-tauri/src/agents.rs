@@ -570,6 +570,17 @@ pub(crate) fn find_or_launch(
     ))
 }
 
+/// Whether the screen turn can be lent out while this agent waits for the AI: someone is waiting
+/// for it, and no other agent works in this same window.
+fn turn_can_lend(hwnd: isize) -> bool {
+    use std::sync::atomic::Ordering;
+    if SCREEN_WAITING.load(Ordering::SeqCst) == 0 {
+        return false;
+    }
+    let same = AGENT_WINDOWS.lock().map(|v| v.iter().filter(|h| **h == hwnd).count()).unwrap_or(2);
+    same <= 1
+}
+
 /// Errors that start with this stop the agent: a popup is in the way and can't be closed safely.
 const POPUP_STOP: &str = "A popup got in the way";
 
@@ -699,7 +710,7 @@ fn clear_popup(win: &input::WinInfo, at: Option<(i32, i32)>) -> Result<bool, Str
     let mut how = String::new();
     if (input::bring_to_front(h) || input::foreground() == h) && input::foreground() == h {
         let _ = input::press_keys("esc");
-        std::thread::sleep(Duration::from_millis(400));
+        let _ = crate::screen::wait_change(400, &|| false);
         if !input::is_shown(h) {
             how = "Esc".into();
         }
@@ -1030,7 +1041,8 @@ fn quick(
                 .map(|_| format!("scrolled {dir} {amount}"))
         }
         "wait" => {
-            std::thread::sleep(Duration::from_millis(500));
+            // Until the screen changes and settles, at most half a second.
+            let _ = crate::screen::wait_change(500, &|| false);
             Ok("waited".into())
         }
         other => Err(format!("{other} can't follow another action")),
@@ -1808,8 +1820,16 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
                 return Err("open_app needs just an installed app's name, like \"Paint\"".into());
             }
             crate::live::note(&format!("{name}: opening the app \"{app}\" (silent, no window of its own)"));
-            open(app)?;
-            std::thread::sleep(Duration::from_millis(1500));
+            // Done once its window shows (at most 1.5 s), not after a fixed wait.
+            match crate::apps::find(app) {
+                Some(found) => {
+                    crate::apps::launch_and_wait(&found, Duration::from_millis(1500))?;
+                }
+                None => {
+                    open(app)?;
+                    let _ = crate::screen::wait_change(1500, &|| false);
+                }
+            }
             return Ok(format!("opened the app {app}"));
         }
         "sysinfo" | "system_info" | "windows_version" => (
@@ -2053,7 +2073,8 @@ fn save_as_inner(
     };
     if !dir.is_empty() {
         box_text(&dir, true)?;
-        std::thread::sleep(Duration::from_millis(800));
+        // The box moves to that folder: carry on once it has (at most 0.8 s).
+        let _ = crate::screen::wait_change(800, &|| false);
         if input::dialog_of(win.hwnd).is_none() {
             return Err(format!("the Save as box closed while I was moving it to {dir}. Nothing was saved. Look at the screen before trying again"));
         }
@@ -2591,7 +2612,7 @@ fn agent_inner(
         }
         // Only one agent works from the screen at a time: this step (window to the front, look, ask,
         // act) is its turn. The turn ends with the step, wherever the step ends.
-        let _turn = match screen_turn(shared, run_id) {
+        let mut _turn = match screen_turn(shared, run_id) {
             Ok(t) => t,
             Err(e) => {
                 show_window(&win, "failed");
@@ -2802,6 +2823,12 @@ fn agent_inner(
             None => 99,
         };
         let t_ask = std::time::Instant::now();
+        // While this agent waits for the AI (one to three seconds) another agent waiting for the screen
+        // takes its turn, unless it works in this same window. The turn is taken back before acting.
+        let lent = first_move.is_none() && _turn.is_some() && turn_can_lend(win.hwnd);
+        if lent {
+            _turn = None;
+        }
         let mut action = match first_move.take() {
             Some(a) => {
                 crate::live::note(&format!("{name}: first move from the plan ({}), no extra AI call", a.kind));
@@ -2827,6 +2854,18 @@ fn agent_inner(
                 },
             )?,
         };
+        if lent {
+            _turn = match screen_turn(shared, run_id) {
+                Ok(t) => t,
+                Err(e) => {
+                    show_window(&win, "failed");
+                    return Err(e);
+                }
+            };
+            if let Some(w) = input::info(win.hwnd) {
+                win = w;
+            }
+        }
         last_point_click = action.id.is_none() && action.x.is_some() && action.y.is_some();
         {
             // The older screen loop: only the time spent asking is recorded here.
@@ -3451,7 +3490,7 @@ fn agent_inner(
                 }
             }
             "wait" => {
-                std::thread::sleep(Duration::from_millis(700));
+                let _ = crate::screen::wait_change(700, &|| shared.cancelled(run_id));
                 Ok("waited".into())
             }
             "read" => {

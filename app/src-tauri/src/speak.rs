@@ -55,32 +55,136 @@ pub fn say(cfg: &Config, text: &str) {
     }
     let mine = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let cfg = cfg.clone();
-    std::thread::spawn(move || match crate::brain::speech(&cfg, &t) {
-        Ok(bytes) => {
-            // Cut off while the audio was coming: nothing to say any more.
-            if GEN.load(Ordering::SeqCst) != mine {
-                return;
-            }
-            SPEAKING.store(true, Ordering::SeqCst);
-            let r = play(&bytes, mine);
-            SPEAKING.store(false, Ordering::SeqCst);
-            SPOKE_AT.store(crate::metrics::now_ms(), Ordering::SeqCst);
-            if let Err(e) = r {
-                crate::live::note(&format!("speaking failed: {e}"));
-            }
+    std::thread::spawn(move || {
+        SPEAKING.store(true, Ordering::SeqCst);
+        // A short reply said before ("Opening Notepad.") is kept on this PC and plays at once.
+        let key = cache_key(&cfg, &t);
+        let r = match cache_get(&key) {
+            Some(bytes) => play(Feed::whole(&bytes), mine),
+            None => match crate::brain::speech_stream(&cfg, &t) {
+                // The audio plays while it is still arriving, instead of after all of it has come.
+                Ok(resp) => {
+                    let feed = Feed::new();
+                    let filler = feed.clone();
+                    let keep = t.chars().count() <= CACHE_MAX_CHARS;
+                    let reader = std::thread::spawn(move || {
+                        let all = filler.fill_from(resp, mine);
+                        if keep {
+                            if let Some(all) = all {
+                                cache_put(&key, &all);
+                            }
+                        }
+                    });
+                    let r = play(feed, mine);
+                    let _ = reader.join();
+                    r
+                }
+                Err(e) => Err(format!("speech not available: {e}")),
+            },
+        };
+        SPEAKING.store(false, Ordering::SeqCst);
+        SPOKE_AT.store(crate::metrics::now_ms(), Ordering::SeqCst);
+        if let Err(e) = r {
+            crate::live::note(&format!("speaking failed: {e}"));
         }
-        Err(e) => crate::live::note(&format!("speech not available: {e}")),
     });
 }
 
-fn play(bytes: &[u8], mine: u64) -> Result<(), String> {
-    let pcm: Vec<f32> = bytes
-        .chunks_exact(2)
-        .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
-        .collect();
-    if pcm.is_empty() {
-        return Err("no audio came back".into());
+/// Replies up to this long are kept on disk to be played again with no wait.
+const CACHE_MAX_CHARS: usize = 80;
+const CACHE_MAX_FILES: usize = 400;
+
+fn cache_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var("APPDATA").ok()?).join("Tandem").join("voice"))
+}
+
+fn cache_key(cfg: &Config, text: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cfg.api_base.hash(&mut h);
+    text.trim().to_lowercase().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+fn cache_get(key: &str) -> Option<Vec<u8>> {
+    let b = std::fs::read(cache_dir()?.join(format!("{key}.pcm"))).ok()?;
+    (b.len() >= 2).then_some(b)
+}
+
+fn cache_put(key: &str, bytes: &[u8]) {
+    let Some(d) = cache_dir() else { return };
+    let _ = std::fs::create_dir_all(&d);
+    if std::fs::read_dir(&d).map(|r| r.count()).unwrap_or(0) >= CACHE_MAX_FILES {
+        return;
     }
+    let _ = std::fs::write(d.join(format!("{key}.pcm")), bytes);
+}
+
+/// The 24 kHz samples to play, growing while they arrive.
+#[derive(Clone)]
+struct Feed {
+    samples: Arc<std::sync::Mutex<Vec<f32>>>,
+    done: Arc<AtomicBool>,
+}
+
+impl Feed {
+    fn new() -> Self {
+        Feed { samples: Arc::new(std::sync::Mutex::new(Vec::new())), done: Arc::new(AtomicBool::new(false)) }
+    }
+
+    fn whole(bytes: &[u8]) -> Self {
+        let f = Feed::new();
+        if let Ok(mut v) = f.samples.lock() {
+            v.extend(to_f32(bytes));
+        }
+        f.done.store(true, Ordering::SeqCst);
+        f
+    }
+
+    /// Reads the audio as it comes. Returns all of it when it arrived whole (to keep), else None.
+    fn fill_from(&self, mut r: impl std::io::Read, mine: u64) -> Option<Vec<u8>> {
+        let mut all = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut odd: Option<u8> = None;
+        let mut whole = true;
+        loop {
+            if GEN.load(Ordering::SeqCst) != mine {
+                whole = false;
+                break;
+            }
+            match r.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    all.extend_from_slice(&buf[..n]);
+                    let mut chunk: Vec<u8> = Vec::with_capacity(n + 1);
+                    if let Some(b) = odd.take() {
+                        chunk.push(b);
+                    }
+                    chunk.extend_from_slice(&buf[..n]);
+                    if chunk.len() % 2 == 1 {
+                        odd = chunk.pop();
+                    }
+                    if let Ok(mut v) = self.samples.lock() {
+                        v.extend(to_f32(&chunk));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    whole = false;
+                    break;
+                }
+            }
+        }
+        self.done.store(true, Ordering::SeqCst);
+        (whole && all.len() >= 2).then_some(all)
+    }
+}
+
+fn to_f32(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
+    bytes.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+}
+
+fn play(feed: Feed, mine: u64) -> Result<(), String> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("no speaker found")?;
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
@@ -89,65 +193,89 @@ fn play(bytes: &[u8], mine: u64) -> Result<(), String> {
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
 
-    // Linear resampling from 24 kHz to whatever the speaker runs at.
+    // Linear resampling from 24 kHz to whatever the speaker runs at, done as it plays. While the next
+    // audio hasn't arrived yet, silence is played and the place is kept.
     let ratio = f64::from(RATE_IN) / f64::from(out_rate);
-    let n_out = (pcm.len() as f64 / ratio) as usize;
-    let mut mono = Vec::with_capacity(n_out);
-    for i in 0..n_out {
-        let p = i as f64 * ratio;
-        let a = p as usize;
-        let f = (p - a as f64) as f32;
-        let s0 = pcm[a.min(pcm.len() - 1)];
-        let s1 = pcm.get(a + 1).copied().unwrap_or(s0);
-        mono.push(s0 + (s1 - s0) * f);
-    }
-    let total = mono.len();
-    let samples = Arc::new(mono);
-    let pos = Arc::new(AtomicUsize::new(0));
-    let feed = {
-        let samples = samples.clone();
-        let pos = pos.clone();
+    let played = Arc::new(AtomicUsize::new(0));
+    let next = {
+        let samples = feed.samples.clone();
+        let done = feed.done.clone();
+        let played = played.clone();
+        let mut p = 0f64;
         move || -> f32 {
             if GEN.load(Ordering::SeqCst) != mine {
                 return 0.0;
             }
-            let i = pos.fetch_add(1, Ordering::SeqCst);
-            samples.get(i).copied().unwrap_or(0.0)
+            let Ok(v) = samples.try_lock() else { return 0.0 };
+            let a = p as usize;
+            let finished = done.load(Ordering::SeqCst);
+            if a + 1 >= v.len() && !finished {
+                return 0.0;
+            }
+            let Some(&s0) = v.get(a) else {
+                played.store(a, Ordering::SeqCst);
+                return 0.0;
+            };
+            let s1 = v.get(a + 1).copied().unwrap_or(s0);
+            let f = (p - a as f64) as f32;
+            p += ratio;
+            played.store(p as usize, Ordering::SeqCst);
+            s0 + (s1 - s0) * f
         }
     };
     let err = |e| eprintln!("Tandem speaker: {e}");
     let stream = match format {
-        cpal::SampleFormat::F32 => device.build_output_stream(
-            &config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                for frame in data.chunks_mut(channels) {
-                    let s = feed();
-                    for o in frame {
-                        *o = s;
+        cpal::SampleFormat::F32 => {
+            let mut next = next;
+            device.build_output_stream(
+                &config,
+                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    for frame in data.chunks_mut(channels) {
+                        let s = next();
+                        for o in frame {
+                            *o = s;
+                        }
                     }
-                }
-            },
-            err,
-            None,
-        ),
-        cpal::SampleFormat::I16 => device.build_output_stream(
-            &config,
-            move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
-                for frame in data.chunks_mut(channels) {
-                    let s = (feed().clamp(-1.0, 1.0) * 32767.0) as i16;
-                    for o in frame {
-                        *o = s;
+                },
+                err,
+                None,
+            )
+        }
+        cpal::SampleFormat::I16 => {
+            let mut next = next;
+            device.build_output_stream(
+                &config,
+                move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                    for frame in data.chunks_mut(channels) {
+                        let s = (next().clamp(-1.0, 1.0) * 32767.0) as i16;
+                        for o in frame {
+                            *o = s;
+                        }
                     }
-                }
-            },
-            err,
-            None,
-        ),
+                },
+                err,
+                None,
+            )
+        }
         other => return Err(format!("speaker format {other:?} isn't supported")),
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    while GEN.load(Ordering::SeqCst) == mine && pos.load(Ordering::SeqCst) < total {
+    let started = std::time::Instant::now();
+    loop {
+        if GEN.load(Ordering::SeqCst) != mine {
+            break;
+        }
+        let len = feed.samples.lock().map(|v| v.len()).unwrap_or(0);
+        if feed.done.load(Ordering::SeqCst) && played.load(Ordering::SeqCst) + 1 >= len {
+            if len == 0 {
+                return Err("no audio came back".into());
+            }
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(30));
     }
     if GEN.load(Ordering::SeqCst) == mine {

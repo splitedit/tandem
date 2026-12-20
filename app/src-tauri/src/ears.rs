@@ -692,6 +692,7 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
             ui::pill(&app, "done", format!("Listening. Just say what you need, like \"open Chrome\", or start with \"{}\".", capital(&wake)), 0);
         }
         let mut ears = Ears {
+            over_voice: false,
             spoke_end: None,
             app,
             shared,
@@ -739,6 +740,8 @@ fn capital(s: &str) -> String {
 
 struct Ears {
     app: AppHandle,
+    /// The speech being heard started while Tandem was talking.
+    over_voice: bool,
     /// When the last stretch of speech ended, for the timing log (speech end to action).
     spoke_end: Option<Instant>,
     shared: Arc<Shared>,
@@ -769,9 +772,17 @@ struct Ears {
 }
 
 impl Ears {
-    /// Times to stay out of the way: the Windows key is held, or Tandem itself is talking.
+    /// Times to stay out of the way: the Windows key is held. While Tandem talks it keeps listening,
+    /// but only "stop" or a request that starts with the wake word counts then (see `over_voice`).
     fn hold_off(&self) -> bool {
-        flow::listening(&self.shared) || crate::speak::busy()
+        flow::listening(&self.shared)
+    }
+
+    /// Said while Tandem was talking: only the wake word or "stop" are taken, since the microphone
+    /// also hears Tandem's own voice. Whatever is taken cuts Tandem off.
+    fn heard_over_voice(&self, text: &str) -> bool {
+        let wake = norm(&wake_name());
+        after_wake(text, &wake).is_some() || is_interrupt(text, &wake)
     }
 
     /// Whether the stream stays open between requests: Nova-3 does (Flux opens one per request).
@@ -862,6 +873,7 @@ impl Ears {
                 continue;
             }
             let head: Vec<u8> = pre.drain(..).collect();
+            self.over_voice = crate::speak::busy();
             match self.segment(&tap, &mut vad, head) {
                 Ok(text) => {
                     errors = 0;
@@ -1158,6 +1170,7 @@ impl Ears {
             return;
         }
         self.interrupted = true;
+        crate::speak::stop();
         crate::fast::cancel_queued();
         if self.shared.busy.load(Ordering::SeqCst) {
             flow::stop_all(&self.app, &self.shared);
@@ -1178,6 +1191,13 @@ impl Ears {
     /// One stretch of speech: joined to the one before when that stopped mid-sentence, and acted
     /// on once the sentence is complete, or after a moment of quiet.
     fn turn(&mut self, text: String) {
+        if self.over_voice && !text.trim().is_empty() {
+            if !self.heard_over_voice(&text) {
+                live::note(&format!("always listening: ignored while Tandem was talking: \"{}\"", short(&text)));
+                return;
+            }
+            crate::speak::stop();
+        }
         let joined = match self.pending.take() {
             Some(p) if text.trim().is_empty() => {
                 self.pending = Some(p);
@@ -1286,6 +1306,9 @@ impl Ears {
     /// does everything after it, so requests keep their order. An app named in the request being
     /// spoken ("open Notepad...") is opened the moment its name is complete.
     fn act_early(&mut self, so_far: &str, stable: bool) {
+        if self.over_voice && !self.heard_over_voice(so_far) {
+            return;
+        }
         let Some((cmd, how)) = self.command_how(so_far) else { return };
         // Said with no wake word: nothing is done until the sentence is complete and sure. The rest of
         // a sentence that stopped mid-way also waits, so nothing is done twice.
@@ -1341,6 +1364,9 @@ impl Ears {
     /// You have probably finished: draft the plan now (draft.rs), for a single request that will
     /// go to the planner. Nothing is done on screen until the words are final.
     fn draft(&self, raw: &str, now: bool) {
+        if self.over_voice && !self.heard_over_voice(raw) {
+            return;
+        }
         let Some(cmd) = self.command_of(raw) else { return };
         if is_pause(&cmd) || live::split_commands(&cmd).len() != 1 || live::open_target(&cmd).is_some() {
             return;
