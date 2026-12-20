@@ -90,7 +90,7 @@ fn app_of(title: &str) -> String {
     let pick = parts
         .iter()
         .rev()
-        .find(|p| !p.contains('\\') && !p.contains('/') && !p.rsplit('.').next().is_some_and(|e| e.len() <= 5 && e != *p))
+        .find(|p| !p.contains('\\') && !p.contains('/') && !p.rsplit('.').next().is_some_and(|e| e.len() <= 5 && e != **p))
         .or(parts.first())
         .copied()
         .unwrap_or("");
