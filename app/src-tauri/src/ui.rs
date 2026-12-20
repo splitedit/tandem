@@ -96,7 +96,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let hint = MenuItem::with_id(
         app,
         "hint",
-        "Say \"Tandem\" or hold the Windows key",
+        "Say \"Remy\" or hold the Windows key",
         false,
         None::<&str>,
     )?;
@@ -106,7 +106,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let resume = MenuItem::with_id(app, "resume_listen", "Resume listening", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&hint, &typing, &pause, &resume, &agents, &quit])?;
     let mut tray = TrayIconBuilder::with_id("tandem")
-        .tooltip("Tandem: say \"Tandem\" and your request, hold the Windows key and talk, or press Ctrl+Alt+Space to type")
+        .tooltip("Tandem: say \"Remy\" and your request, hold the Windows key and talk, or press Ctrl+Alt+Space to type")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => app.exit(0),

@@ -390,6 +390,7 @@ fn job_inner(
             "plan",
             serde_json::json!({
                 "said": said_short, "screen_ms": screen_ms, "ask_ms": ask_ms, "model_ms": plan.model_ms, "drafted": drafted,
+                "from_speech_end_ms": crate::draft::since_speech_end(),
                 "net_ms": plan.model_ms.map(|m| ask_ms.saturating_sub(m)),
                 "agents": plan.agents.len(), "open": plan.open.is_some(),
             }),

@@ -324,6 +324,22 @@ impl Session {
             ui::pill(&self.app, "listening", format!("“{tail}”"), 0);
         }
 
+        // While you are still talking: keep a plan drafted for the request in progress (draft.rs),
+        // so it is ready the moment you stop. Nothing runs from it before the words are final.
+        if let Some(last) = split_commands(&heard).last() {
+            if open_target(last).is_none() {
+                let c = crate::cleanup::clean(last);
+                if speech_final {
+                    crate::draft::start(&self.shared, &c);
+                } else {
+                    crate::draft::maybe_start(&self.shared, &c);
+                }
+            }
+        }
+        if speech_final {
+            crate::draft::mark_speech_end();
+        }
+
         // Open an app the moment its name is complete, even mid-sentence.
         self.open_early(&heard);
 

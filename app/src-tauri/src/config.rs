@@ -32,7 +32,7 @@ pub struct Config {
     /// Set "always_listen": false to use only the Windows key.
     #[serde(default = "yes")]
     pub always_listen: bool,
-    /// The word that starts a request when always listening ("Tandem, open Notepad"). An empty
+    /// The word that starts a request when always listening ("Remy, open Notepad"). An empty
     /// "wake_word" acts on all speech near the PC, which is not recommended.
     #[serde(default = "wake")]
     pub wake_word: String,
@@ -82,7 +82,7 @@ fn one() -> f32 {
 }
 
 fn wake() -> String {
-    "tandem".into()
+    "remy".into()
 }
 
 fn follow_up() -> u64 {

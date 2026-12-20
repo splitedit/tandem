@@ -43,6 +43,13 @@ const MAX_SEGMENT: Duration = Duration::from_secs(45);
 /// A transcript the service itself is unsure of is noise, not a request.
 const MIN_CONFIDENCE: f64 = 0.35;
 
+/// The wake word as said ("Remy"), for messages.
+static WAKE: Mutex<String> = Mutex::new(String::new());
+
+fn wake_name() -> String {
+    WAKE.lock().ok().map(|w| w.clone()).filter(|w| !w.is_empty()).unwrap_or_else(|| "Remy".into())
+}
+
 pub fn paused() -> bool {
     PAUSED.load(Ordering::SeqCst)
 }
@@ -53,17 +60,18 @@ pub fn set_paused(app: &AppHandle, p: bool) {
     if p {
         ui::pill(app, "done", "Listening paused. Turn it back on from the tray, or hold the Windows key and say \"start listening\".", 0);
     } else {
-        ui::pill(app, "done", "Listening. Start with \"Tandem\".", 0);
+        ui::pill(app, "done", format!("Listening. Start with \"{}\".", wake_name()), 0);
     }
 }
 
 /// "start listening" said or typed while paused (through the Windows key or the type box).
 pub fn resume_command(app: &AppHandle, text: &str) -> Option<String> {
     let n = norm(text);
-    let n = n.strip_prefix("tandem ").unwrap_or(&n);
+    let lead = format!("{} ", wake_name().to_lowercase());
+    let n = n.strip_prefix(lead.as_str()).or_else(|| n.strip_prefix("tandem ")).unwrap_or(&n);
     if matches!(n, "start listening" | "resume listening" | "listen again" | "wake up" | "turn listening on") {
         set_paused(app, false);
-        return Some("Listening again. Start with \"Tandem\".".into());
+        return Some(format!("Listening again. Start with \"{}\".", wake_name()));
     }
     None
 }
@@ -72,7 +80,8 @@ pub fn resume_command(app: &AppHandle, text: &str) -> Option<String> {
 /// "stop listening" said or typed through the Windows key or the type box.
 pub fn pause_command(app: &AppHandle, text: &str) -> bool {
     let n = norm(text);
-    let n = n.strip_prefix("tandem ").unwrap_or(&n);
+    let lead = format!("{} ", wake_name().to_lowercase());
+    let n = n.strip_prefix(lead.as_str()).or_else(|| n.strip_prefix("tandem ")).unwrap_or(&n);
     if matches!(n, "stop listening" | "pause listening" | "stop listening to me" | "turn listening off") {
         set_paused(app, true);
         return true;
@@ -103,6 +112,18 @@ const TANDEM_SOUNDS: &[&str] = &[
     "tell them", "turn them", "tan them", "ten them", "tend them", "then them", "tam them", "tan dem", "tandum",
     "tanden", "tandom", "tandam", "tandems", "tamden", "tandon", "tandy", "random", "trying to", "tandum's",
 ];
+
+/// What speech recognition often writes when you say "Remy".
+const REMY_SOUNDS: &[&str] = &["remi", "rémi", "rémy", "ramy", "remmy", "rammy", "remy's", "romy", "rimi", "reamy", "raimi", "rimmy", "remie", "remey", "rammi", "re me"];
+
+/// The known mishearings for a wake word, when there is a list for it.
+fn sounds_like(wake: &str) -> &'static [&'static str] {
+    match wake {
+        "tandem" => TANDEM_SOUNDS,
+        "remy" => REMY_SOUNDS,
+        _ => &[],
+    }
+}
 
 /// Words a request to Tandem usually starts with. A wake word that was only heard approximately
 /// counts only when one of these follows it, so ordinary talk ("tell them I'm coming") is ignored.
@@ -149,9 +170,9 @@ fn after_wake(text: &str, wake: &str) -> Option<String> {
         }
         // A near miss: one word close to the wake word, or a known mishearing of "tandem".
         let two = words.get(i + 1).map(|n| format!("{b} {}", norm(n)));
-        let near1 = wake.chars().count() >= 5 && distance(&b, wake) <= 1;
-        let sounds2 = wake == "tandem" && two.as_deref().is_some_and(|t| TANDEM_SOUNDS.contains(&t));
-        let sounds1 = wake == "tandem" && TANDEM_SOUNDS.contains(&b.as_str());
+        let near1 = wake.chars().count() >= 4 && distance(&b, wake) <= 1;
+        let sounds2 = two.as_deref().is_some_and(|t| sounds_like(wake).contains(&t));
+        let sounds1 = sounds_like(wake).contains(&b.as_str());
         if near1 || sounds1 {
             if starts_command(&words[i + 1..]) {
                 return Some(words[i + 1..].join(" "));
@@ -310,6 +331,9 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
+    if let Ok(mut w) = WAKE.lock() {
+        *w = capital(shared.cfg.wake_word.trim());
+    }
     // Requests run one after another, like the commands of one spoken sentence.
     let (tx, rx) = mpsc::channel::<(u64, String)>();
     {
@@ -330,7 +354,7 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
         if !wake.is_empty() {
             ui::pill(&app, "done", format!("Listening. Start with \"{}\".", capital(&wake)), 0);
         }
-        let mut ears = Ears { app, shared, tx, last_request: None };
+        let mut ears = Ears { app, shared, tx, last_request: None, early_sent: 0, early_opened: Vec::new() };
         loop {
             if paused() {
                 std::thread::sleep(Duration::from_millis(400));
@@ -364,6 +388,10 @@ struct Ears {
     shared: Arc<Shared>,
     tx: mpsc::Sender<(u64, String)>,
     last_request: Option<Instant>,
+    /// Requests of the sentence being spoken that were already acted on (counted from the start).
+    early_sent: usize,
+    /// Apps opened while you were still saying the sentence ("open Chrome and ...").
+    early_opened: Vec<String>,
 }
 
 impl Ears {
@@ -425,6 +453,8 @@ impl Ears {
     /// Streams one stretch of speech and returns what was said ("" for noise).
     fn segment(&mut self, tap: &voice::LiveTap, vad: &mut Vad, head: Vec<u8>) -> Result<String, String> {
         let started = Instant::now();
+        self.early_sent = 0;
+        self.early_opened.clear();
         let (mut ws, flux) = connect(&self.shared)?;
         let connect_ms = crate::metrics::ms(started);
         // Quiet speech is raised (up to 6 times) before it is sent, from how loud the start was.
@@ -479,19 +509,27 @@ impl Ears {
                                     }
                                 }
                                 interim.clear();
-                                // A short pause: draft the plan while the silence is confirmed.
+                                // Requests already complete in what you said: done now, as you talk.
+                                self.act_early(&finals.join(" "), true);
+                                // A short pause: draft the plan now, while the silence is confirmed.
                                 if v.get("speech_final").and_then(|b| b.as_bool()).unwrap_or(false) {
-                                    self.draft(&finals.join(" "));
+                                    self.draft(&finals.join(" "), true);
+                                } else {
+                                    self.draft(&finals.join(" "), false);
                                 }
                             } else {
                                 interim = text;
+                                self.act_early(&format!("{} {}", finals.join(" "), interim), false);
+                                // While you are still talking: keep a plan drafted for what you have
+                                // said so far, so it is ready the moment you stop.
+                                self.draft(&format!("{} {}", finals.join(" "), interim), false);
                             }
                         }
                         // Flux.
                         Some("TurnInfo") => {
                             let tr = v.get("transcript").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
                             match v.get("event").and_then(|x| x.as_str()).unwrap_or("") {
-                                "EagerEndOfTurn" => self.draft(&tr),
+                                "EagerEndOfTurn" => self.draft(&tr, true),
                                 "TurnResumed" => crate::draft::drop_draft(),
                                 "EndOfTurn" => {
                                     if !tr.is_empty() {
@@ -509,7 +547,11 @@ impl Ears {
                                     turn_done = true;
                                     end_ms = Some(crate::metrics::ms(started));
                                 }
-                                _ => interim = tr,
+                                _ => {
+                                    self.act_early(&tr, false);
+                                    self.draft(&tr, false);
+                                    interim = tr;
+                                }
                             }
                         }
                         Some("Error") | Some("FatalError") => {
@@ -534,6 +576,7 @@ impl Ears {
             }
         }
         let _ = ws.close(None);
+        crate::draft::mark_speech_end();
         if !interim.trim().is_empty() {
             finals.push(std::mem::take(&mut interim));
         }
@@ -581,9 +624,54 @@ impl Ears {
         if cmd.is_empty() { None } else { Some(cmd) }
     }
 
+    /// Acts while you are still talking. Each request that is complete in the words already final
+    /// ("open Chrome" in "open Chrome and search ...") runs at once when it only opens an app or a
+    /// page; anything else (typing, closing, sending) waits for the end of the sentence, and so
+    /// does everything after it, so requests keep their order. An app named in the request being
+    /// spoken ("open Notepad...") is opened the moment its name is complete.
+    fn act_early(&mut self, so_far: &str, stable: bool) {
+        let Some(cmd) = self.command_of(so_far) else { return };
+        if is_pause(&cmd) || crate::fast::is_stop(&cmd) || crate::fast::is_negation(&cmd) {
+            return;
+        }
+        let cmds = live::split_commands(&cmd);
+        if stable {
+            while self.early_sent + 1 < cmds.len() {
+                let c = cmds[self.early_sent].trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
+                let safe = live::open_target(&c).is_some() || crate::web::url_for(&c).is_some();
+                if !safe {
+                    break;
+                }
+                self.early_sent += 1;
+                self.last_request = Some(Instant::now());
+                if self.early_opened.contains(&norm(&c)) {
+                    continue;
+                }
+                crate::metrics::write("fast", serde_json::json!({ "route": "early", "from": "ears", "said": c }));
+                self.dispatch(c);
+            }
+        }
+        // The request being spoken names an installed app exactly: open it now.
+        if let Some(last) = cmds.get(self.early_sent) {
+            let last = last.trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
+            let key = norm(&last);
+            if !self.early_opened.contains(&key) {
+                if let Some(found) = live::open_target(&last).and_then(apps::find_exact) {
+                    if apps::launch(&found).is_ok() {
+                        self.last_request = Some(Instant::now());
+                        self.early_opened.push(key);
+                        self.shared.talk_push(format!("Tandem: Opened {}.", found.name));
+                        ui::say(&self.app, "agents", &format!("Opening {}", found.name));
+                        crate::metrics::write("fast", serde_json::json!({ "route": "early_open", "from": "ears", "app": found.name }));
+                    }
+                }
+            }
+        }
+    }
+
     /// You have probably finished: draft the plan now (draft.rs), for a single request that will
     /// go to the planner. Nothing is done on screen until the words are final.
-    fn draft(&self, raw: &str) {
+    fn draft(&self, raw: &str, now: bool) {
         let Some(cmd) = self.command_of(raw) else { return };
         if is_pause(&cmd) || live::split_commands(&cmd).len() != 1 || live::open_target(&cmd).is_some() {
             return;
@@ -592,7 +680,11 @@ impl Ears {
         if fg != 0 && !crate::input::is_own(fg) {
             self.shared.foreground.store(fg, Ordering::SeqCst);
         }
-        crate::draft::start(&self.shared, &cmd);
+        if now {
+            crate::draft::start(&self.shared, &cmd);
+        } else {
+            crate::draft::maybe_start(&self.shared, &cmd);
+        }
     }
 
     /// What was heard: a request for Tandem, or talk that isn't for it.
@@ -660,8 +752,19 @@ impl Ears {
             ui::pill(&self.app, "done", "Cancelled what was waiting.", 0);
             return;
         }
-        ui::pill(&self.app, "thinking", format!("“{cmd}”"), 0);
-        for c in live::split_commands(&cmd) {
+        // What was already done while you talked is not done twice.
+        let rest: Vec<String> = live::split_commands(&cmd)
+            .into_iter()
+            .skip(self.early_sent)
+            .filter(|c| !self.early_opened.contains(&norm(c.trim().trim_end_matches(['.', ',', '!', '?']))))
+            .collect();
+        self.early_sent = 0;
+        self.early_opened.clear();
+        if rest.is_empty() {
+            return;
+        }
+        ui::pill(&self.app, "thinking", format!("“{}”", rest.join(", then ")), 0);
+        for c in rest {
             self.dispatch(c);
         }
     }
