@@ -22,6 +22,10 @@ Decide:
 Fast path: if the request is only to open a website, app or file ("open GitHub", "go to YouTube",
 "launch Notepad"), put it in "open" (a full https URL, a program name such as notepad, or a file
 path) and return "agents": []. That is instant, so always prefer it over an agent for plain opening.
+But when the request asks for anything after opening (draw, type, write, work out, tell me, read, find,
+change a setting), "open" alone does NOT do it: plan an agent for that app with the whole job as its goal.
+Never open a terminal, Command Prompt, PowerShell or Windows Terminal window to start an app: put the
+app's own name in "open" or in an agent's "launch".
 Searching a named site works the same way: "search YouTube for lofi beats", "find running shoes on
 Amazon" -> put the site's own search address in "open", for example
 https://www.youtube.com/results?search_query=lofi+beats or https://www.amazon.com/s?k=running+shoes,
@@ -146,6 +150,7 @@ module.exports = async (req, res) => {
           ? 'Recent jobs from memory (newest first). Use them for "do that again" or "like before", and if the same job FAILED, plan a different approach instead of repeating it:\n' + recent.join('\n') + '\n\n'
           : '') +
         (Array.isArray(b.previous) && b.previous.length ? 'Conversation so far (oldest first):\n' + b.previous.slice(-8).join('\n') + '\n\n' : '') +
+        (b.now ? 'Date and time on the person\'s PC now: ' + String(b.now).slice(0, 60) + '\n\n' : '') +
         'Request: ' + transcript +
         '\n\nWindow in front: ' + String(b.foreground || '') +
         '\n\nOpen windows:\n- ' + (Array.isArray(b.windows) ? b.windows.slice(0, 30).join('\n- ') : '') +

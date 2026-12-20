@@ -57,6 +57,26 @@ pub fn warm(cfg: &Config) {
     }
 }
 
+/// The date and time on this PC, like "Sunday 20 December 2026, 14:05".
+pub fn local_now() -> String {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetLocalTime only fills in and returns a SYSTEMTIME.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        const MONTHS: [&str; 12] = [
+            "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+        ];
+        let day = DAYS.get(usize::from(t.wDayOfWeek)).copied().unwrap_or("");
+        let month = MONTHS.get(usize::from(t.wMonth).saturating_sub(1)).copied().unwrap_or("");
+        format!("{day} {} {month} {}, {:02}:{:02}", t.wDay, t.wYear, t.wHour, t.wMinute)
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
 /// Shown when there is no server key: the installer carries none, so it has to be added once.
 pub const NO_KEY: &str = "Tandem has no server key. Add \"api_key\": \"your key\" to %APPDATA%\\Tandem\\config.json, then restart Tandem.";
 
@@ -265,6 +285,10 @@ pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
 /// edit in the Agents window counts at once.
 fn with_about<T: Serialize>(req: &T) -> serde_json::Value {
     let mut v = serde_json::to_value(req).unwrap_or(serde_json::Value::Null);
+    // The PC's own date and time, so "today's date" is never guessed by the AI.
+    if let Some(o) = v.as_object_mut() {
+        o.insert("now".into(), serde_json::Value::String(local_now()));
+    }
     if let (Some(o), Some(a)) = (v.as_object_mut(), crate::sched::about_text()) {
         o.insert("about".into(), serde_json::Value::String(a));
     }

@@ -148,6 +148,13 @@ impl Shared {
         }
     }
 
+    /// Forgets the conversation so far, so the next request starts fresh (used between benchmark jobs).
+    pub fn talk_clear(&self) {
+        if let Ok(mut t) = self.talk.lock() {
+            t.clear();
+        }
+    }
+
     pub fn talk_snapshot(&self) -> Vec<String> {
         self.talk.lock().map(|t| t.clone()).unwrap_or_default()
     }

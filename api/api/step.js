@@ -211,6 +211,7 @@ module.exports = async (req, res) => {
     const changingText =
       '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
       '\n\nWindow: ' + String(b.window_title || '') +
+      (b.now ? '\nDate and time on this PC now: ' + String(b.now).slice(0, 60) + ' (use this for "today", never guess a date)' : '') +
       (b.research ? '\n\nResearch status: ' + String(b.research).slice(0, 2500) : '') +
       (b.checklist ? '\n\nYour checklist:\n' + String(b.checklist).slice(0, 800) : '') +
       '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, b.driver ? 24000 : 14000) +

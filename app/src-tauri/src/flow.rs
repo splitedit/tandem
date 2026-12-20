@@ -11,6 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
 
+/// How many jobs have started agents (the benchmark checks that a job did more than open an app).
+pub static AGENT_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// How long you pause before what you said so far is acted on.
 const PAUSE_MS: u64 = 380;
 
@@ -309,6 +312,12 @@ fn job_inner(
         }
     }
 
+    // "Close Calculator": closed right here, no AI (browsers excepted, so no tabs are lost).
+    if let Some(msg) = crate::fast::close_app(&text) {
+        crate::metrics::write("fast", serde_json::json!({ "route": "close", "said": text.chars().take(120).collect::<String>() }));
+        shared.talk_push(format!("Tandem: {msg}"));
+        return Ok(Some(msg));
+    }
     let said_short: String = text.chars().take(120).collect();
     let t_screen = std::time::Instant::now();
     let fg = shared.foreground.load(Ordering::SeqCst);
@@ -394,6 +403,7 @@ fn job_inner(
     // Every job gets its own id, so "good", Esc and corrections can be tied to its runs.
     let job_uid = crate::state::new_uid();
     shared.job_started(&job_uid);
+    AGENT_RUNS.fetch_add(1, Ordering::SeqCst);
     let (ok, total, notes) = agents::run(app, shared, run_id, &job_uid, plan.agents);
     if shared.cancelled(run_id) {
         return Ok(None);

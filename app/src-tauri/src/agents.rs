@@ -2165,12 +2165,20 @@ pub fn open(target: &str) -> Result<(), String> {
             return crate::apps::launch(&app);
         }
     }
-    // `start` opens programs, files and links the same way the Run box does.
-    std::process::Command::new("cmd")
-        .args(["/C", "start", "", target])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("couldn't open {target}: {e}"))
+    // Opened the way the Run box does (ShellExecute), through a hidden PowerShell. Never through
+    // cmd: on Windows 11 that pops up a Windows Terminal window, which can't open Store apps and
+    // stays on screen. "explorer.exe shell:Downloads" style targets keep their argument.
+    let t = target.trim();
+    let (file, args) = match t.split_once(' ') {
+        Some((f, a)) if f.to_lowercase().ends_with(".exe") => (f, a.trim()),
+        _ => (t, ""),
+    };
+    let script = if args.is_empty() {
+        format!("Start-Process -FilePath {}", lit(file))
+    } else {
+        format!("Start-Process -FilePath {} -ArgumentList {}", lit(file), lit(args))
+    };
+    powershell(&script).map(|_| ()).map_err(|e| format!("couldn't open {target}: {e}"))
 }
 
 #[allow(clippy::too_many_arguments)]

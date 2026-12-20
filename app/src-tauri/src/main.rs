@@ -23,6 +23,7 @@ mod speak;
 mod state;
 mod tools;
 mod desk;
+mod fast;
 mod vault;
 mod webdrv;
 mod sched;

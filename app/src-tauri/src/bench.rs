@@ -13,7 +13,16 @@ use tauri::AppHandle;
 pub struct Task {
     pub name: String,
     pub say: String,
+    /// The job only counts as worked if agents did something, not just opened the app.
+    #[serde(default)]
+    pub needs_agent: bool,
 }
+
+/// Starter jobs whose work happens inside the app, so opening it is not enough.
+const NEEDS_AGENT: [&str; 7] = [
+    "notepad type", "notepad write note", "calculator multiply", "calculator percent", "paint rectangle",
+    "settings version", "notepad date",
+];
 
 /// Safe starter jobs: nothing is sent, bought or deleted. Several open apps, so close them after.
 const DEFAULT_TASKS: [(&str, &str); 20] = [
@@ -63,7 +72,18 @@ pub fn load() -> Vec<Task> {
     let Some(d) = dir() else { return defaults() };
     let p = d.join("benchmarks.json");
     if let Some(v) = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str::<Vec<Task>>(&s).ok()) {
-        let v: Vec<Task> = v.into_iter().filter(|t| !t.say.trim().is_empty()).collect();
+        let defaults = defaults();
+        let v: Vec<Task> = v
+            .into_iter()
+            .filter(|t| !t.say.trim().is_empty())
+            .map(|mut t| {
+                // A list written by an older build has no needs_agent: take it from the starter job.
+                if !t.needs_agent {
+                    t.needs_agent = defaults.iter().any(|d| d.needs_agent && d.say.eq_ignore_ascii_case(&t.say));
+                }
+                t
+            })
+            .collect();
         if !v.is_empty() {
             return v;
         }
@@ -79,7 +99,7 @@ pub fn load() -> Vec<Task> {
 fn defaults() -> Vec<Task> {
     DEFAULT_TASKS
         .iter()
-        .map(|(n, s)| Task { name: n.to_string(), say: s.to_string() })
+        .map(|(n, s)| Task { name: n.to_string(), say: s.to_string(), needs_agent: NEEDS_AGENT.contains(n) })
         .collect()
 }
 
@@ -103,19 +123,30 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>) -> String {
             break;
         }
         crate::ui::say(app, "agents", &format!("Benchmark {}/{}: {}", i + 1, tasks.len(), t.say));
+        // Each job starts fresh: what the last job said must not steer this one.
+        shared.talk_clear();
+        let agents_before = crate::flow::AGENT_RUNS.load(std::sync::atomic::Ordering::SeqCst);
         let t0 = Instant::now();
         let (ended, said) = crate::flow::job_text_outcome(app, shared, t.say.clone());
         let ms = crate::metrics::ms(t0);
+        let agents_ran = crate::flow::AGENT_RUNS.load(std::sync::atomic::Ordering::SeqCst) > agents_before;
         if ended == "stopped" || shared.cancelled(run0) {
             break;
         }
         ran += 1;
         total_ms += ms;
-        let ok = ended == "done";
+        let only_opened = ended == "done" && t.needs_agent && !agents_ran;
+        let ok = ended == "done" && !only_opened;
         if ok {
             passed += 1;
         }
-        let cause = if ok { "" } else { crate::metrics::cause(&said) };
+        let cause = if ok {
+            ""
+        } else if only_opened {
+            "only_opened_no_agent"
+        } else {
+            crate::metrics::cause(&said)
+        };
         crate::metrics::write(
             "bench",
             serde_json::json!({ "event": "job", "n": i + 1, "job": t.name, "ms": ms, "ended": ended, "passed": ok, "cause": cause }),
@@ -160,5 +191,6 @@ mod tests {
     #[test]
     fn twenty_starter_jobs() {
         assert_eq!(defaults().len(), 20);
+        assert_eq!(defaults().iter().filter(|t| t.needs_agent).count(), 7);
     }
 }
