@@ -4,6 +4,8 @@
 //   op "step"            one action: {run_uid, job_uid, agent, step_no, window_title, url, screen_fp, action{}, result, note}
 //   op "tasks"           a run's task list: {run_uid, job_uid, tasks: [{position, kind, title, status, depends_on, result}]}
 //   op "app"             an app was used: {name, window, kind: browser|native|web}
+//   op "app_get"         what any Tandem PC learned about an app: {app, version, lang} -> {found, knowledge}
+//   op "app_put"         share what this PC learned: {app, version, lang, items[], help[], shortcuts[{say, keys}]}
 //   op "feedback"        the person said "good" right after a job: {job_uid}. Also sent with auto: true when a job
 //                        finished done and no correction came within 2 minutes (counted the same as "good").
 //   op "correction"      the person said what went wrong: {job_uid, text, attach: true when it explains an earlier Esc}.
@@ -116,7 +118,7 @@ async function onCorrection(input) {
 module.exports = async (req, res) => {
   if (!allowed(req, res)) return;
   try {
-    if (!mem.enabled()) return send(res, 200, { ok: true, stored: false });
+    if (!mem.enabled()) return send(res, 200, { ok: true, stored: false, found: false });
     const b = await readJson(req);
     const op = String(b.op || 'run');
     let out;
@@ -124,6 +126,10 @@ module.exports = async (req, res) => {
     else if (op === 'step') out = (await mem.logStep(b), { stored: true });
     else if (op === 'tasks') out = (await mem.saveTasks(b), { stored: true });
     else if (op === 'app') out = (await mem.touchApp(b), { stored: true });
+    else if (op === 'app_get') {
+      const k = await mem.getAppKnowledge(b);
+      out = k ? { found: true, knowledge: k } : { found: false };
+    } else if (op === 'app_put') out = (await mem.putAppKnowledge(b), { stored: true });
     else if (op === 'feedback') out = await onFeedback(b);
     else if (op === 'correction') out = await onCorrection(b);
     else return send(res, 400, { error: 'unknown op' });

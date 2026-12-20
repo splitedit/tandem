@@ -214,3 +214,30 @@ create table if not exists public.tandem_cache (
 create index if not exists tandem_cache_expires_idx on public.tandem_cache (expires_at);
 alter table public.tandem_cache enable row level security;
 select cron.schedule('prune-tandem-cache', '29 3 * * *', $$delete from public.tandem_cache where expires_at < now()$$);
+
+-- 9. App knowledge, shared by everyone who uses Tandem (Phase 5): what an app's menus, shortcuts and help
+-- pages offer, read once on a first visit by whoever opens the app first, then reused by every PC. One row per
+-- app, app version (major number) and Windows language. Same rule as the other tables: only the server key.
+create table if not exists public.tandem_app_knowledge (
+  id          bigint generated always as identity primary key,
+  app         text not null,
+  version     text not null default '',
+  lang        text not null default '',
+  items       jsonb not null default '[]'::jsonb,
+  help        jsonb not null default '[]'::jsonb,
+  shortcuts   jsonb not null default '[]'::jsonb,
+  learned_by  text,
+  uses        integer not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create unique index if not exists tandem_app_knowledge_key_idx on public.tandem_app_knowledge (app, version, lang);
+alter table public.tandem_app_knowledge enable row level security;
+grant select, insert, update, delete on public.tandem_app_knowledge to service_role;
+grant usage, select on all sequences in schema public to service_role;
+create or replace function public.tandem_used_app_knowledge(p_id bigint) returns void
+language sql security definer set search_path = public as $$
+  update public.tandem_app_knowledge set uses = uses + 1 where id = p_id;
+$$;
+revoke all on function public.tandem_used_app_knowledge(bigint) from public, anon, authenticated;
+grant execute on function public.tandem_used_app_knowledge(bigint) to service_role;

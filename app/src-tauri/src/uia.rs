@@ -344,6 +344,19 @@ mod imp {
             out
         }
 
+        /// The name of the first text in the window that starts with `prefix` ("Display is 360" in
+        /// Calculator), so a result is read from the app itself, not taken on trust.
+        pub fn text_starting(&self, hwnd: isize, prefix: &str) -> Option<String> {
+            let root = self.auto.element_from_handle(Handle::from(HWND(hwnd as *mut core::ffi::c_void))).ok()?;
+            let c = self.auto.create_property_condition(UIProperty::ControlType, Variant::from(ControlType::Text as i32), None).ok()?;
+            let p = prefix.to_lowercase();
+            root.find_all(TreeScope::Descendants, &c)
+                .ok()?
+                .into_iter()
+                .filter_map(|e| e.get_name().ok())
+                .find(|n| n.to_lowercase().starts_with(&p))
+        }
+
         /// The text of the window's main document or big text box (Notepad, WordPad, a text editor),
         /// so an agent knows what is already written before it types. None when there is no such
         /// control or it can't be read.
@@ -582,6 +595,9 @@ mod imp {
             Err("Windows only".into())
         }
         pub fn focused_text(&self) -> Option<String> {
+            None
+        }
+        pub fn text_starting(&self, _h: isize, _p: &str) -> Option<String> {
             None
         }
         pub fn explore_app(&self, _h: isize, _budget_ms: u128) -> Vec<String> {

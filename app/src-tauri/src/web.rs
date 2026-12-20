@@ -279,6 +279,10 @@ pub fn browser_search(cmd: &str) -> Option<BrowserHit> {
             if let Some(hit) = search_only(after) {
                 return Some(BrowserHit { exe, browser: pretty, hit });
             }
+            // "open Chrome and go to github.com": the site, straight in that browser.
+            if let Some(hit) = url_for(after).or_else(|| url_for(&format!("open {after}"))) {
+                return Some(BrowserHit { exe, browser: pretty, hit });
+            }
         }
     }
     // "search X in chrome"

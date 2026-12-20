@@ -4,8 +4,11 @@
 //! clicked, saved or deleted. In the background it also asks the server's how-to lookup for the
 //! app's keyboard shortcuts from help pages on the web.
 //!
-//! What it learns is kept in %APPDATA%\Tandem\apps\<app>.txt (plain text, safe to edit or delete)
-//! and given to every agent that works in that app afterwards. Shortcuts for safe commands
+//! What it learns is shared with every Tandem PC through Supabase (table tandem_app_knowledge, one row
+//! per app, app version and Windows language), so an app only has to be learned once, by whoever opens
+//! it first. Before reading the menus itself, Tandem asks for that row. A copy is kept in
+//! %APPDATA%\Tandem\apps\<app>.txt (plain text, safe to edit or delete), so it also works offline,
+//! and it is given to every agent that works in that app afterwards. Shortcuts for safe commands
 //! ("Find", "New tab", "Zoom in") also become spoken shortcuts in macros.json, so saying the
 //! command's name with that app in front presses the keys at once, with no AI.
 use crate::input::{self, WinInfo};
@@ -73,6 +76,51 @@ pub fn first_visit(shared: &Arc<Shared>, win: &WinInfo) -> Option<String> {
     if path.exists() {
         return notes(win);
     }
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let (version, lang) = (app_version(win.hwnd), ui_lang());
+    // 1. Learned already on some PC: taken from Supabase, nothing on screen is touched.
+    if let Some(k) = crate::brain::app_knowledge(&shared.cfg, &key, &version, &lang) {
+        let strs = |f: &str| -> Vec<String> {
+            k.get(f).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+        };
+        let items = strs("items");
+        let help = strs("help");
+        if !items.is_empty() || !help.is_empty() {
+            let other = k.get("same_version").and_then(|v| v.as_bool()) == Some(false);
+            let mut text = format!(
+                "WHAT {} OFFERS (learned by Tandem{}):\n",
+                key.to_uppercase(),
+                if other { ", from another version of the app" } else { "" }
+            );
+            for l in &items {
+                text.push_str(&format!("- {l}\n"));
+            }
+            if !help.is_empty() {
+                text.push_str("\nFROM HELP PAGES ON THE WEB:\n");
+                for h in &help {
+                    text.push_str(&format!("- {h}\n"));
+                }
+            }
+            let _ = std::fs::write(&path, &text);
+            let cuts: Vec<(String, String)> = k
+                .get("shortcuts")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| Some((s.get("say")?.as_str()?.to_string(), s.get("keys")?.as_str()?.to_string())))
+                        .filter(|(say, keys)| macro_of(&format!("x > {say} ({keys})")).is_some())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let added = crate::macros::add_learned(&key.replace('-', " "), &cuts);
+            crate::live::note(&format!("{key}: already learned on another PC, {} items, {added} spoken shortcuts", items.len()));
+            crate::metrics::write("learn", serde_json::json!({ "app": key, "from": "shared", "items": items.len() }));
+            return Some(text);
+        }
+    }
+    // 2. Nobody has learned it yet: read its menus here, then share them.
     let lines = {
         let _g = input::INPUT_LOCK.lock();
         input::bring_to_front(win.hwnd);
@@ -92,17 +140,26 @@ pub fn first_visit(shared: &Arc<Shared>, win: &WinInfo) -> Option<String> {
             text.push('\n');
         }
     }
-    if let Some(d) = path.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
     let _ = std::fs::write(&path, &text);
-    let added = add_macros(&key, &lines);
+    let found: Vec<(String, String)> = lines.iter().filter_map(|l| macro_of(l)).collect();
+    let added = crate::macros::add_learned(&key.replace('-', " "), &found);
+    if !lines.is_empty() {
+        crate::brain::log(
+            &shared.cfg,
+            "app_put",
+            serde_json::json!({
+                "app": key, "version": version, "lang": lang, "items": lines,
+                "shortcuts": found.iter().map(|(s, k)| serde_json::json!({ "say": s, "keys": k })).collect::<Vec<_>>(),
+            }),
+            10,
+        );
+    }
     crate::live::note(&format!(
-        "learned {key} on a first visit: {} menu items and shortcuts, {added} new spoken shortcuts",
+        "learned {key} on a first visit: {} menu items and shortcuts, {added} new spoken shortcuts, shared with every Tandem PC",
         lines.len()
     ));
-    crate::metrics::write("learn", serde_json::json!({ "app": key, "items": lines.len(), "macros": added }));
-    help_pages(shared, &key, &win.title, path.clone());
+    crate::metrics::write("learn", serde_json::json!({ "app": key, "from": "menus", "items": lines.len(), "macros": added }));
+    help_pages(shared, &key, &win.title, path.clone(), version, lang);
     Some(text)
 }
 
@@ -123,7 +180,7 @@ pub fn give(shared: &Arc<Shared>, win: &WinInfo, history: &mut Vec<String>) {
 
 /// The app's shortcuts from help pages on the web, through the server's how-to lookup (cached as a
 /// playbook there). Added to the notes when it arrives; nothing on screen is touched.
-fn help_pages(shared: &Arc<Shared>, key: &str, title: &str, path: PathBuf) {
+fn help_pages(shared: &Arc<Shared>, key: &str, title: &str, path: PathBuf, version: String, lang: String) {
     let cfg = shared.cfg.clone();
     let key = key.to_string();
     let title = title.to_string();
@@ -141,12 +198,97 @@ fn help_pages(shared: &Arc<Shared>, key: &str, title: &str, path: PathBuf) {
                     t.push_str(&add);
                     let _ = std::fs::write(&path, t);
                 }
+                let help: Vec<&String> = h.steps.iter().chain(h.tips.iter()).take(10).collect();
+                crate::brain::log(&cfg, "app_put", serde_json::json!({ "app": key, "version": version, "lang": lang, "help": help }), 10);
                 crate::live::note(&format!("learned {key}: added shortcuts from help pages"));
             }
             Ok(_) => crate::live::note(&format!("learned {key}: the help pages had nothing to add")),
             Err(e) => crate::live::note(&format!("learned {key}: help page lookup failed ({})", e.chars().take(100).collect::<String>())),
         }
     });
+}
+
+/// The app's major version ("11" for Notepad 11.2408), from its program file. Empty when it can't be read.
+#[cfg(windows)]
+fn app_version(hwnd: isize) -> String {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn CloseHandle(h: *mut c_void) -> i32;
+        fn QueryFullProcessImageNameW(h: *mut c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+    }
+    #[link(name = "version")]
+    extern "system" {
+        fn GetFileVersionInfoSizeW(file: *const u16, handle: *mut u32) -> u32;
+        fn GetFileVersionInfoW(file: *const u16, handle: u32, len: u32, data: *mut c_void) -> i32;
+        fn VerQueryValueW(block: *const c_void, sub: *const u16, buf: *mut *mut c_void, len: *mut u32) -> i32;
+    }
+    let pid = input::pid_of(hwnd);
+    if pid == 0 {
+        return String::new();
+    }
+    // SAFETY: plain Win32 calls with buffers that live for the whole call; every handle is closed.
+    unsafe {
+        let h = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if h.is_null() {
+            return String::new();
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(h);
+        if ok == 0 || size == 0 {
+            return String::new();
+        }
+        buf.truncate(size as usize);
+        buf.push(0);
+        let mut dummy = 0u32;
+        let len = GetFileVersionInfoSizeW(buf.as_ptr(), &mut dummy);
+        if len == 0 {
+            return String::new();
+        }
+        let mut data = vec![0u8; len as usize];
+        if GetFileVersionInfoW(buf.as_ptr(), 0, len, data.as_mut_ptr() as *mut c_void) == 0 {
+            return String::new();
+        }
+        let root: Vec<u16> = "\\".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut p: *mut c_void = std::ptr::null_mut();
+        let mut plen = 0u32;
+        if VerQueryValueW(data.as_ptr() as *const c_void, root.as_ptr(), &mut p, &mut plen) == 0 || p.is_null() || plen < 16 {
+            return String::new();
+        }
+        // VS_FIXEDFILEINFO: signature, struct version, then the file version's high word pair.
+        let ms = *(p as *const u32).add(2);
+        let major = ms >> 16;
+        if major == 0 { String::new() } else { major.to_string() }
+    }
+}
+
+#[cfg(not(windows))]
+fn app_version(_hwnd: isize) -> String {
+    String::new()
+}
+
+/// The Windows language, like "en-US", since menus are named in it.
+#[cfg(windows)]
+fn ui_lang() -> String {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
+    }
+    let mut buf = [0u16; 85];
+    // SAFETY: the buffer is 85 wide characters, as LOCALE_NAME_MAX_LENGTH asks.
+    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 1 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..(n - 1) as usize])
+}
+
+#[cfg(not(windows))]
+fn ui_lang() -> String {
+    String::new()
 }
 
 /// Commands that are never made into spoken shortcuts: they change or lose work, or reach people.
@@ -188,12 +330,6 @@ fn macro_of(line: &str) -> Option<(String, String)> {
         return None;
     }
     Some((say, combo.join("+")))
-}
-
-fn add_macros(app_key: &str, lines: &[String]) -> usize {
-    let app = app_key.replace('-', " ");
-    let found: Vec<(String, String)> = lines.iter().filter_map(|l| macro_of(l)).collect();
-    crate::macros::add_learned(&app, &found)
 }
 
 #[cfg(test)]

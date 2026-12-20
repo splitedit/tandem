@@ -263,6 +263,10 @@ pub struct AgentSpec {
     /// The playbooks in `guide`, so the run's result can be credited to them.
     #[serde(default)]
     pub playbook_ids: Vec<i64>,
+    /// The agent's first move, chosen by the planner when it needs no control from the list (a
+    /// shortcut, or typing into the box that has the focus), so it is done with no extra AI call.
+    #[serde(default)]
+    pub first: Option<Action>,
     /// Text handed over by the agent this one waited for (the research summary). Set by the app.
     #[serde(skip)]
     pub attached: Option<String>,
@@ -428,6 +432,23 @@ pub struct Action {
     pub model_ms: Option<u64>,
 }
 
+/// A planned first move that is safe to do without reading the window's controls: a shortcut, with up
+/// to three follow-ups that press keys, type into what has the focus or wait, nothing risky, no control id, point or reference.
+pub fn first_ok(a: &Action) -> bool {
+    let plain = |x: &Action| {
+        matches!(x.kind.as_str(), "key" | "type" | "wait")
+            && !x.risky
+            && x.id.is_none()
+            && x.x.is_none()
+            && x.y.is_none()
+            && x.to_id.is_none()
+            && x.ref_id.is_none()
+            && (x.kind != "key" || x.keys.as_deref().is_some_and(|k| !k.trim().is_empty()))
+            && (x.kind != "type" || x.text.as_deref().is_some_and(|t| !t.is_empty()))
+    };
+    plain(a) && a.kind == "key" && a.then.len() <= 3 && a.then.iter().all(|t| plain(t) && t.then.is_empty())
+}
+
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
     let a: Action = retry(&format!("{}: asking the AI for the next step", req.agent), 3, || {
         let r = client()?
@@ -459,6 +480,18 @@ pub fn speech(cfg: &Config, text: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| why(&e))?;
     let bytes = check(r)?.bytes().map_err(|e| e.to_string())?;
     Ok(bytes.to_vec())
+}
+
+/// What any Tandem PC already learned about an app (menus, shortcuts, help tips), from the shared
+/// table in Supabase. None when nobody has, or the server can't say within a few seconds.
+pub fn app_knowledge(cfg: &Config, app: &str, version: &str, lang: &str) -> Option<serde_json::Value> {
+    let body = serde_json::json!({ "op": "app_get", "app": app, "version": version, "lang": lang, "install_id": cfg.install_id });
+    let v: serde_json::Value = post_json(cfg, "/api/memory", &body, 4).ok()?.json().ok()?;
+    if v.get("found").and_then(|f| f.as_bool()) == Some(true) {
+        v.get("knowledge").cloned()
+    } else {
+        None
+    }
 }
 
 pub fn remember(cfg: &Config, record: serde_json::Value) {

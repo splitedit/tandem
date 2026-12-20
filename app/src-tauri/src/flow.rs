@@ -381,6 +381,14 @@ fn job_inner(
         shared.talk_push(format!("Tandem: {msg}"));
         return Ok(Some(msg));
     }
+    // Jobs Windows can do directly (a folder, the Windows version, a sum in Calculator, "open Notepad
+    // and type ..."): done here, with no AI and no clicking through windows.
+    if let Some(r) = crate::direct::run(&text) {
+        crate::metrics::write("fast", serde_json::json!({ "route": "direct", "said": text.chars().take(120).collect::<String>(), "ok": r.is_ok() }));
+        let msg = match &r { Ok(m) | Err(m) => m.clone() };
+        shared.talk_push(format!("Tandem: {msg}"));
+        return r.map(Some);
+    }
     let said_short: String = text.chars().take(120).collect();
     // A plan drafted while you were still talking (draft.rs) is used when it was for these exact
     // words; otherwise the screen is read and the plan asked for now.

@@ -396,7 +396,58 @@ async function openUnknownCorrection(jobUid) {
   return found[0] || null;
 }
 
+// ---- app knowledge, shared by every install (Phase 5) ----
+
+const KEY_RE = /^(ctrl|alt|shift|tab|space|home|end|up|down|left|right|f([1-9]|1[0-2])|[a-z0-9])(\+(ctrl|alt|shift|tab|space|home|end|up|down|left|right|f([1-9]|1[0-2])|[a-z0-9])){0,3}$/;
+const RISKY = /save|delete|remove|close|exit|quit|print|send|publish|share|upload|clear|discard|revert|replace all|format|erase|sign|log ?out|install|buy|pay|restart|shut|empty|reset|overwrite|export|import|new window|cut/i;
+const lines = (v, max, len) => (Array.isArray(v) ? v : []).map((s) => short(s, len)).filter(Boolean).slice(0, max);
+
+// What is known about an app: the row for this version and language, or the newest for the same app
+// and language. Counts the use.
+async function getAppKnowledge({ app, version, lang }) {
+  const a = short(app, 80).toLowerCase();
+  if (!a) return null;
+  const l = short(lang, 20);
+  const v = short(version, 40);
+  const found = await rows(`tandem_app_knowledge?select=id,app,version,lang,items,help,shortcuts,updated_at&app=eq.${enc(a)}&lang=eq.${enc(l)}&order=updated_at.desc&limit=5`, 1500);
+  const hit = found.find((r) => r.version === v) || found[0] || null;
+  if (!hit) return null;
+  rpc('tandem_used_app_knowledge', { p_id: hit.id }).catch(() => {});
+  return { app: hit.app, version: hit.version, lang: hit.lang, same_version: hit.version === v, items: hit.items || [], help: hit.help || [], shortcuts: hit.shortcuts || [] };
+}
+
+// Saves what a PC learned about an app for everyone. Only short menu-like lines and plain, safe
+// shortcuts are kept; help lines are only written when there are some, so a later save without them
+// keeps the ones already there.
+async function putAppKnowledge(k) {
+  const app = short(k.app, 80).toLowerCase();
+  if (!app) return;
+  const row = {
+    app,
+    version: short(k.version, 40),
+    lang: short(k.lang, 20),
+    updated_at: new Date().toISOString(),
+    learned_by: nullable(k.install_id, 80),
+  };
+  const items = lines(k.items, 200, 120);
+  if (items.length) row.items = items;
+  const help = lines(k.help, 12, 240);
+  if (help.length) row.help = help;
+  const cuts = (Array.isArray(k.shortcuts) ? k.shortcuts : [])
+    .map((s) => ({ say: short(s && s.say, 40).toLowerCase(), keys: short(s && s.keys, 30).toLowerCase() }))
+    .filter((s) => s.say && /^[a-z0-9' ]+$/.test(s.say) && !RISKY.test(s.say) && KEY_RE.test(s.keys))
+    .slice(0, 60);
+  if (cuts.length) row.shortcuts = cuts;
+  if (!row.items && !row.help && !row.shortcuts) return;
+  await call('tandem_app_knowledge?on_conflict=app,version,lang', {
+    method: 'POST',
+    headers: { prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify(row),
+  }, 5000);
+}
+
 module.exports = {
+  getAppKnowledge, putAppKnowledge,
   enabled, short, keywordsOf, appKey, topicKey,
   saveRun, recentRuns, runsOfJob, latestRun, patch,
   logStep, saveTasks, saveNote, resumeNotes, touchApp,

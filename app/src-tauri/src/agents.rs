@@ -2161,12 +2161,41 @@ fn save_as_inner(
     Err(format!("pressed Save, but {path} did not appear on disk within 8 seconds.{what}"))
 }
 
+/// %NAME% replaced by that environment variable, when it is set.
+fn expand_vars(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) if j > 0 && after[..j].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                match std::env::var(&after[..j]) {
+                    Ok(v) => out.push_str(&v),
+                    Err(_) => out.push_str(&rest[i..i + j + 2]),
+                }
+                rest = &after[j + 1..];
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn open(target: &str) -> Result<(), String> {
     // A web address goes straight to the default browser, checked first, with no shell involved
     // (so search links with & and % in them work).
     if crate::web::is_web_address(target) {
         return crate::web::open_url(target.trim());
     }
+    // %USERNAME%, %USERPROFILE% and the like become the real folders first ("C:\\Users\\%USERNAME%\\Downloads"
+    // used to be refused outright).
+    let expanded = expand_vars(target);
+    let target = expanded.as_str();
     // The target comes from an AI model, so it never gets to chain commands.
     if target.chars().any(|c| "&|<>^%\"`\r\n".contains(c)) {
         return Err(format!("won't open \"{target}\""));
@@ -2508,6 +2537,9 @@ fn agent_inner(
     // Normally an agent gets MAX_STEPS tries. In unlimited test mode it has no limit: it runs until it
     // is done, fails, or the person presses Esc. Research has its own budget (see Budget).
     let mut steps_done: usize = 0;
+    // A first move the planner already chose (a shortcut, typing into the box that has the focus):
+    // done with no extra AI call. Only moves that need no control from the list are taken.
+    let mut first_move = spec.first.clone().filter(crate::brain::first_ok);
     loop {
         let step_no = steps_done;
         steps_done += 1;
@@ -2744,25 +2776,31 @@ fn agent_inner(
             None => 99,
         };
         let t_ask = std::time::Instant::now();
-        let mut action = brain::step(
-            cfg,
-            &brain::StepRequest {
-                agent: name,
-                goal: &spec.goal,
-                window_title: &win.title,
-                ui_tree: &format!("{}{}{}", pc_facts(&win, dialog.as_ref()), doc_text(&uia, &win), snap.text),
-                history: &history,
-                screenshot_jpeg_b64: shot,
-                steps_left,
-                mode: topic.as_ref().map(|_| mode.as_str()),
-                research: research_status,
-                guide: spec.guide.as_deref(),
-                checklist: checklist_text,
-                attached: attached_preview.as_deref(),
-                driver: None,
-                secrets: None,
-            },
-        )?;
+        let mut action = match first_move.take() {
+            Some(a) => {
+                crate::live::note(&format!("{name}: first move from the plan ({}), no extra AI call", a.kind));
+                a
+            }
+            None => brain::step(
+                cfg,
+                &brain::StepRequest {
+                    agent: name,
+                    goal: &spec.goal,
+                    window_title: &win.title,
+                    ui_tree: &format!("{}{}{}", pc_facts(&win, dialog.as_ref()), doc_text(&uia, &win), snap.text),
+                    history: &history,
+                    screenshot_jpeg_b64: shot,
+                    steps_left,
+                    mode: topic.as_ref().map(|_| mode.as_str()),
+                    research: research_status,
+                    guide: spec.guide.as_deref(),
+                    checklist: checklist_text,
+                    attached: attached_preview.as_deref(),
+                    driver: None,
+                    secrets: None,
+                },
+            )?,
+        };
         {
             // The older screen loop: only the time spent asking is recorded here.
             let ask_ms = crate::metrics::ms(t_ask);
