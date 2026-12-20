@@ -39,6 +39,14 @@ pub struct Config {
     /// Seconds after a request in which you can go on without the wake word.
     #[serde(default = "follow_up")]
     pub follow_up_secs: u64,
+    /// false (the default): a sentence that is clearly a request ("open Chrome", "search jollof
+    /// rice") is acted on without the wake word. true: only speech that starts with the wake word.
+    #[serde(default)]
+    pub wake_word_required: bool,
+    /// Seconds after the wake word in which every sentence counts as a request (each request
+    /// starts the count again). "Remy, sleep" ends it.
+    #[serde(default = "awake")]
+    pub awake_secs: u64,
     /// "flux": true makes always listening use Deepgram Flux, which ends a turn the moment you
     /// finish speaking. Off by default: in testing it misheard more than Nova-3 ("jollof rice" as
     /// "jolla forest"). If Flux can't be reached, Nova-3 is used by itself.
@@ -90,6 +98,10 @@ fn wake() -> String {
     "remy".into()
 }
 
+fn awake() -> u64 {
+    120
+}
+
 fn follow_up() -> u64 {
     10
 }
@@ -105,6 +117,8 @@ impl Default for Config {
             always_listen: true,
             wake_word: wake(),
             follow_up_secs: follow_up(),
+            wake_word_required: false,
+            awake_secs: awake(),
             flux: false,
             mic_sensitivity: 1.0,
             whisper: true,

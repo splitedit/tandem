@@ -70,7 +70,7 @@ pub fn set_paused(app: &AppHandle, p: bool) {
     if p {
         ui::pill(app, "done", "Listening paused. Turn it back on from the tray, or hold the Windows key and say \"start listening\".", 0);
     } else {
-        ui::pill(app, "done", format!("Listening. Start with \"{}\".", wake_name()), 0);
+        ui::pill(app, "done", format!("Listening. Just say what you need, or start with \"{}\".", wake_name()), 0);
     }
 }
 
@@ -216,13 +216,66 @@ fn after_wake(text: &str, wake: &str) -> Option<String> {
     None
 }
 
-/// Ignored speech that sounds like a request ("close this pop up"): worth a hint on screen.
-fn looks_like_request(text: &str) -> bool {
-    text.split_whitespace().take(4).any(|w| {
-        let n = norm(w);
-        ["open", "close", "type", "search", "play", "pause", "minimize", "maximize", "launch", "click", "scroll"].contains(&n.as_str())
-    })
+/// Verbs a request to Tandem starts with when it is said with no wake word ("open Chrome",
+/// "search jollof rice"). Questions and ordinary talk don't start this way.
+const ACT_VERBS: &[&str] = &[
+    "open", "launch", "start", "close", "quit", "exit", "search", "google", "type", "dictate", "play", "pause",
+    "mute", "unmute", "skip", "scroll", "click", "minimize", "minimise", "maximize", "maximise", "zoom", "undo",
+    "redo", "copy", "paste", "refresh", "reload", "screenshot", "save", "go", "switch", "create", "make", "write",
+    "send", "find", "show", "set", "turn", "take", "download", "upload", "rename", "delete", "move", "translate",
+    "summarize", "summarise", "draft", "reply", "look", "bring", "run", "stop", "email", "record", "export",
+    "cut", "split", "render", "ripple", "select", "add", "remove", "lock",
+];
+
+/// A sentence shaped like a request with no wake word: (verb, the words after it). It must start
+/// with a request verb (after "please", "can you" and the like), be at most 25 words, and not be a
+/// plain question ("Did you close it?").
+fn command_shape(text: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || words.len() > 25 {
+        return None;
+    }
+    let mut i = 0;
+    let mut polite = false;
+    while i < words.len() {
+        let w = norm(words[i]);
+        let two = words.get(i + 1).map(|n| format!("{w} {}", norm(n))).unwrap_or_default();
+        if matches!(two.as_str(), "can you" | "could you" | "would you" | "will you") {
+            polite = true;
+            i += 2;
+            continue;
+        }
+        if matches!(w.as_str(), "please" | "now" | "okay" | "ok" | "so" | "and" | "then" | "also" | "just" | "hey" | "um" | "uh") {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if !polite && text.trim_end().ends_with('?') {
+        return None;
+    }
+    let v = norm(words.get(i)?);
+    if !ACT_VERBS.contains(&v.as_str()) {
+        return None;
+    }
+    // "go" only as "go to ..." or "go back".
+    let rest = words[i + 1..].join(" ");
+    if v == "go" && !(norm(&rest).starts_with("to ") || norm(&rest).starts_with("back")) {
+        return None;
+    }
+    Some((v, rest))
 }
+
+/// "Remy, sleep", "that's all": the awake window ends.
+fn is_sleep(cmd: &str) -> bool {
+    matches!(
+        norm(cmd).as_str(),
+        "sleep" | "go to sleep" | "that's all" | "thats all" | "that's it" | "thats it" | "nothing else" | "you can sleep" | "rest"
+    )
+}
+
+/// A request said with no wake word is acted on only when the speech service was this sure of it.
+const SURE_CONFIDENCE: f64 = 0.6;
 
 /// Makes quiet speech louder before it goes to the speech service, so you never have to shout.
 fn amplify(pcm: &mut [u8], gain: f32) {
@@ -422,7 +475,7 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
         std::thread::sleep(Duration::from_secs(2));
         let wake = shared.cfg.wake_word.trim().to_string();
         if !wake.is_empty() {
-            ui::pill(&app, "done", format!("Listening. Start with \"{}\".", capital(&wake)), 0);
+            ui::pill(&app, "done", format!("Listening. Just say what you need, like \"open Chrome\", or start with \"{}\".", capital(&wake)), 0);
         }
         let mut ears = Ears {
             app,
@@ -436,6 +489,8 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
             ws_retry: None,
             ws_fails: 0,
             browser: None,
+            awake_until: None,
+            last_conf: 1.0,
         };
         loop {
             if paused() {
@@ -484,6 +539,10 @@ struct Ears {
     /// A browser just opened by a request ("open Chrome and search ..."): a search that follows
     /// soon after opens in it. Program, name, when.
     browser: Option<(&'static str, &'static str, Instant)>,
+    /// After the wake word: until when every sentence counts as a request (reset by each request).
+    awake_until: Option<Instant>,
+    /// How sure the speech service was of the last stretch of speech (0 to 1).
+    last_conf: f64,
 }
 
 impl Ears {
@@ -784,6 +843,7 @@ impl Ears {
                 "words": text.split_whitespace().count(), "confidence": avg,
             }),
         );
+        self.last_conf = avg;
         if avg < MIN_CONFIDENCE {
             if !text.trim().is_empty() {
                 live::note(&format!("always listening: dropped, the speech service was unsure ({avg:.2}): {}", short(&text)));
@@ -841,28 +901,71 @@ impl Ears {
         out
     }
 
-    /// The request in `raw`, if it is one for Tandem (wake word, or a follow-up): what comes
-    /// after the wake word, cleaned of ums.
-    fn command_of(&self, raw: &str) -> Option<String> {
+    /// In the two minutes after the wake word, every sentence counts as a request.
+    fn awake(&self) -> bool {
+        self.awake_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// A sentence said with no wake word that is clearly a request: it starts like one ("open",
+    /// "search", "close", "type"...), and one that opens, closes or goes somewhere names something
+    /// real (an installed app, a website, a search, or "this" window or tab).
+    fn is_command(&self, text: &str) -> bool {
+        let Some((verb, rest)) = command_shape(text) else { return false };
+        match verb.as_str() {
+            "open" | "launch" | "start" | "close" | "quit" | "exit" | "go" | "switch" => {
+                let first = live::split_commands(&format!("{verb} {rest}")).into_iter().next().unwrap_or_default();
+                let target = norm(&rest);
+                let target = target.trim_start_matches("to ").trim_start_matches("the ");
+                let here = ["this", "that", "it", "window", "tab", "popup", "pop up", "back", "app", "program"]
+                    .iter()
+                    .any(|w| target == *w || target.starts_with(&format!("{w} ")));
+                let name = live::open_target(&format!("open {}", first.split_once(' ').map(|x| x.1).unwrap_or("")))
+                    .map(|n| n.trim_start_matches("to ").to_string());
+                here
+                    || name.as_deref().and_then(apps::find_exact).is_some()
+                    || crate::web::url_for(&first).is_some()
+                    || crate::web::browser_search(text).is_some()
+            }
+            _ => true,
+        }
+    }
+
+    /// Who a sentence is for: a request for Tandem (and how it was known), or None for talk that
+    /// isn't for it. With the wake word, in the awake window or just after a request, any sentence
+    /// counts; otherwise only a clear request the speech service was sure of ("command").
+    fn request_in(&self, text: &str, conf: f64) -> Option<(String, &'static str)> {
+        let wake = norm(&self.shared.cfg.wake_word);
+        if wake.is_empty() {
+            return Some((text.to_string(), "always"));
+        }
+        if let Some(rest) = after_wake(text, &wake) {
+            return Some((rest, "wake"));
+        }
+        if self.awake() {
+            return Some((text.to_string(), "awake"));
+        }
+        if self.last_request.is_some_and(|t| t.elapsed() < Duration::from_secs(self.shared.cfg.follow_up_secs)) {
+            return Some((text.to_string(), "follow_up"));
+        }
+        if !self.shared.cfg.wake_word_required && conf >= SURE_CONFIDENCE && self.is_command(text) {
+            return Some((text.to_string(), "command"));
+        }
+        None
+    }
+
+    /// The request in `raw`, if it is one for Tandem, cleaned of ums, and how it was known.
+    fn command_how(&self, raw: &str) -> Option<(String, &'static str)> {
         let text = crate::cleanup::clean(raw);
         if text.split_whitespace().count() == 0 {
             return None;
         }
-        let wake = norm(&self.shared.cfg.wake_word);
-        let follow = self
-            .last_request
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(self.shared.cfg.follow_up_secs));
-        let cmd = if wake.is_empty() {
-            text
-        } else {
-            match after_wake(&text, &wake) {
-                Some(rest) => rest,
-                None if follow => text,
-                None => return None,
-            }
-        };
+        let (cmd, how) = self.request_in(&text, 1.0)?;
         let cmd = cmd.trim().trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ':')).trim().to_string();
-        if cmd.is_empty() { None } else { Some(cmd) }
+        if cmd.is_empty() { None } else { Some((cmd, how)) }
+    }
+
+    fn command_of(&self, raw: &str) -> Option<String> {
+        self.command_how(raw).map(|x| x.0)
     }
 
     /// Acts while you are still talking. Each request that is complete in the words already final
@@ -871,7 +974,11 @@ impl Ears {
     /// does everything after it, so requests keep their order. An app named in the request being
     /// spoken ("open Notepad...") is opened the moment its name is complete.
     fn act_early(&mut self, so_far: &str, stable: bool) {
-        let Some(cmd) = self.command_of(so_far) else { return };
+        let Some((cmd, how)) = self.command_how(so_far) else { return };
+        // Said with no wake word: nothing is done until the sentence is complete and sure.
+        if how == "command" {
+            return;
+        }
         if is_pause(&cmd) || crate::fast::is_stop(&cmd) || crate::fast::is_negation(&cmd) {
             return;
         }
@@ -935,38 +1042,31 @@ impl Ears {
         if text.split_whitespace().count() == 0 {
             return;
         }
-        let wake = norm(&self.shared.cfg.wake_word);
-        let follow = self
-            .last_request
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(self.shared.cfg.follow_up_secs));
-        let (addressed, cmd) = if wake.is_empty() {
-            (true, text.clone())
-        } else {
-            match after_wake(&text, &wake) {
-                Some(rest) => (true, rest),
-                None => (follow, text.clone()),
-            }
-        };
+        let found = self.request_in(&text, self.last_conf);
+        let how = found.as_ref().map(|f| f.1).unwrap_or("ignored");
         let short: String = text.chars().take(120).collect();
         crate::metrics::write(
             "ears",
-            serde_json::json!({ "event": "heard", "for_tandem": addressed, "follow_up": follow && !wake.is_empty(), "said": short }),
+            serde_json::json!({ "event": "heard", "for_tandem": found.is_some(), "how": how, "confidence": self.last_conf, "said": short }),
         );
-        if !addressed {
+        let Some((cmd, how)) = found else {
             let raw_short: String = raw.chars().take(120).collect();
             if raw_short.trim() == short.trim() {
                 live::note(&format!("always listening: not for Tandem, ignored: {short}"));
             } else {
                 live::note(&format!("always listening: not for Tandem, ignored: {short} (heard as: {raw_short})"));
             }
-            // It sounded like a request: say how to make Tandem act on it.
-            if looks_like_request(&text) {
-                let w = capital(&self.shared.cfg.wake_word);
-                ui::pill(&self.app, "done", format!("I heard \"{short}\". Start with \"{w}\" so I know it's for me."), 0);
-            }
             return;
+        };
+        // The wake word keeps Tandem listening to everything for a while; each request resets it.
+        if how == "wake" || how == "awake" {
+            self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
         }
-        self.last_request = Some(Instant::now());
+        // A request said with no wake word doesn't open the follow-up window: talk after it is
+        // still judged on its own.
+        if how != "command" {
+            self.last_request = Some(Instant::now());
+        }
         // The window you are working in now (the Windows key path records it on key press).
         let fg = crate::input::foreground();
         if fg != 0 && !crate::input::is_own(fg) {
@@ -979,6 +1079,12 @@ impl Ears {
         }
         if is_pause(&cmd) {
             set_paused(&self.app, true);
+            return;
+        }
+        if how != "command" && is_sleep(&cmd) {
+            self.awake_until = None;
+            self.last_request = None;
+            ui::pill(&self.app, "done", format!("Okay. Say \"{}\" or just tell me what you need.", wake_name()), 0);
             return;
         }
         if crate::fast::is_stop(&cmd) {
@@ -1092,6 +1198,21 @@ mod tests {
         assert_eq!(after_wake("so let me think about it", "remy"), None);
         assert_eq!(after_wake("I said let me open the door", "remy"), None);
         assert_eq!(after_wake("one two three four five six Remy open Chrome", "remy"), None);
+    }
+
+    #[test]
+    fn requests_without_the_wake_word() {
+        let v = |s: &str| command_shape(s).map(|x| x.0);
+        assert_eq!(v("Open Chrome and search jollof rice."), Some("open".into()));
+        assert_eq!(v("Can you open Notepad?"), Some("open".into()));
+        assert_eq!(v("Please close Calculator"), Some("close".into()));
+        assert_eq!(v("Okay, search jollof rice"), Some("search".into()));
+        assert_eq!(v("Go to youtube.com"), Some("go".into()));
+        assert_eq!(v("Did you close it?"), None);
+        assert_eq!(v("I think we should open a restaurant"), None);
+        assert_eq!(v("What time is it"), None);
+        assert_eq!(v("Go home now"), None);
+        assert!(is_sleep("that's all"));
     }
 
     #[test]
