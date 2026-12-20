@@ -16,6 +16,7 @@ mod flow;
 mod guard;
 mod hotkey;
 mod input;
+mod learn;
 mod live;
 mod macros;
 mod metrics;

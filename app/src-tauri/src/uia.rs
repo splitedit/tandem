@@ -235,6 +235,115 @@ mod imp {
             None
         }
 
+        /// What an app offers, read on a first visit without clicking anything: every menu in its
+        /// menu bar is opened through UI Automation (Expand, never Invoke), its items and their
+        /// shortcuts are read, and it is closed again. Ribbon tabs and buttons that show a shortcut or
+        /// a tooltip are read too. Nothing is chosen, saved or deleted. Lines like
+        /// "File > Save as... (Ctrl+Shift+S)". Stops after `budget_ms`.
+        pub fn explore_app(&self, hwnd: isize, budget_ms: u128) -> Vec<String> {
+            let started = Instant::now();
+            let mut out: Vec<String> = Vec::new();
+            let Ok(root) = self.auto.element_from_handle(Handle::from(HWND(hwnd as *mut core::ffi::c_void))) else {
+                return out;
+            };
+            let cond = |t: ControlType| self.auto.create_property_condition(UIProperty::ControlType, Variant::from(t as i32), None).ok();
+            let clean = |s: String| -> String {
+                s.replace('&', "").replace(['\n', '\r'], " ").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(70).collect()
+            };
+            // Win32 menus put the shortcut after a tab in the name ("Save\tCtrl+S").
+            let item_line = |el: &UIElement| -> Option<(String, String)> {
+                let raw = el.get_name().unwrap_or_default();
+                let (name, in_name) = match raw.split_once('\t') {
+                    Some((n, k)) => (n.to_string(), k.trim().to_string()),
+                    None => (raw.clone(), String::new()),
+                };
+                let name = clean(name);
+                if name.trim().is_empty() {
+                    return None;
+                }
+                let key = el.get_accelerator_key().ok().filter(|k| !k.trim().is_empty()).unwrap_or(in_name);
+                Some((name, clean(key)))
+            };
+            // 1. The menu bar.
+            if let Some(c) = cond(ControlType::MenuBar) {
+                let bars = root.find_all(TreeScope::Descendants, &c).unwrap_or_default();
+                let mi = cond(ControlType::MenuItem);
+                let menu = cond(ControlType::Menu);
+                for bar in bars.iter().take(2) {
+                    let tops = mi.as_ref().and_then(|m| bar.find_all(TreeScope::Children, m).ok()).unwrap_or_default();
+                    // The title bar's own "System" menu is not the app's.
+                    if tops.len() == 1 && tops[0].get_name().unwrap_or_default().eq_ignore_ascii_case("system") {
+                        continue;
+                    }
+                    for top in tops.iter().take(12) {
+                        if started.elapsed().as_millis() > budget_ms {
+                            return out;
+                        }
+                        let Some((tname, _)) = item_line(top) else { continue };
+                        let Ok(p) = top.get_pattern::<UIExpandCollapsePattern>() else {
+                            out.push(tname);
+                            continue;
+                        };
+                        if p.expand().is_err() {
+                            out.push(tname);
+                            continue;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                        // The items are under the menu item (new apps) or in a popup menu window (Win32).
+                        let mut items = mi.as_ref().and_then(|m| top.find_all(TreeScope::Descendants, m).ok()).unwrap_or_default();
+                        if items.is_empty() {
+                            if let (Ok(desk), Some(mc), Some(m)) = (self.auto.get_root_element(), menu.as_ref(), mi.as_ref()) {
+                                for pop in desk.find_all(TreeScope::Children, mc).unwrap_or_default() {
+                                    items.extend(pop.find_all(TreeScope::Descendants, m).unwrap_or_default());
+                                }
+                            }
+                        }
+                        for it in items.iter().take(40) {
+                            if let Some((n, k)) = item_line(it) {
+                                out.push(if k.is_empty() { format!("{tname} > {n}") } else { format!("{tname} > {n} ({k})") });
+                            }
+                        }
+                        let _ = p.collapse();
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                    }
+                }
+            }
+            // 2. Ribbon tabs, and buttons that show a shortcut or a tooltip.
+            let mut seen: std::collections::HashSet<String> = out.iter().cloned().collect();
+            for t in [ControlType::TabItem, ControlType::Button, ControlType::SplitButton, ControlType::MenuItem] {
+                if started.elapsed().as_millis() > budget_ms || out.len() >= 160 {
+                    break;
+                }
+                let Some(c) = cond(t) else { continue };
+                for el in root.find_all(TreeScope::Descendants, &c).unwrap_or_default().iter().take(300) {
+                    if started.elapsed().as_millis() > budget_ms || out.len() >= 160 {
+                        break;
+                    }
+                    let Some((n, mut k)) = item_line(el) else { continue };
+                    let help = clean(el.get_help_text().unwrap_or_default());
+                    if k.is_empty() {
+                        // Tooltips like "Bold (Ctrl+B)".
+                        if let (Some(a), Some(b)) = (help.find('('), help.rfind(')')) {
+                            let inner = &help[a + 1..b.max(a + 1)];
+                            if inner.contains("Ctrl") || inner.contains("Alt") || inner.contains("Shift") || inner.starts_with('F') {
+                                k = inner.to_string();
+                            }
+                        }
+                    }
+                    let line = match t {
+                        ControlType::TabItem => format!("tab: {n}"),
+                        _ if !k.is_empty() => format!("{n} ({k})"),
+                        _ => continue,
+                    };
+                    if seen.insert(line.clone()) {
+                        out.push(line);
+                    }
+                }
+            }
+            out.truncate(160);
+            out
+        }
+
         /// The text of the window's main document or big text box (Notepad, WordPad, a text editor),
         /// so an agent knows what is already written before it types. None when there is no such
         /// control or it can't be read.
@@ -474,6 +583,9 @@ mod imp {
         }
         pub fn focused_text(&self) -> Option<String> {
             None
+        }
+        pub fn explore_app(&self, _h: isize, _budget_ms: u128) -> Vec<String> {
+            Vec::new()
         }
         pub fn document_text(&self, _h: isize) -> Option<String> {
             None

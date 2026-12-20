@@ -347,6 +347,7 @@ fn run_inner(
     let before = memo_get(&app_key(spec)).worked;
     let win = agents::find_or_launch(spec, run_id, shared)?;
     let _working = agents::WorkingIn::new(win.hwnd);
+    crate::learn::give(shared, &win, history);
     let Some(dw) = match_window(&win.title) else {
         return Err(format!("{FALLBACK} agent-desktop could not see the window \"{}\"", win.title));
     };

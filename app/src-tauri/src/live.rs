@@ -545,15 +545,64 @@ pub fn split_commands(text: &str) -> Vec<String> {
     if !cur.is_empty() {
         out.push(cur.join(" "));
     }
-    out.into_iter()
+    let pieces: Vec<String> = out
+        .into_iter()
         .map(|s| s.trim().trim_end_matches(',').trim().to_string())
         .filter(|s| !s.is_empty())
-        .collect()
+        .collect();
+    join_leftovers(pieces)
+}
+
+/// Words a request or a question can start with (besides the joining verbs above).
+const STARTS: &[&str] = &[
+    "press", "clear", "erase", "hit", "pick", "choose", "select", "tap", "enter", "submit", "undo", "redo",
+    "refresh", "reload", "minimize", "minimise", "maximize", "maximise", "zoom", "stop", "remove", "rename",
+    "upload", "reply", "draft", "email", "translate", "explain", "remind", "record", "cut", "split", "render",
+    "ripple", "lock", "sign", "log", "fill", "book", "call", "message", "text", "screenshot", "bring", "take",
+    "get", "give", "list", "next", "back", "skip", "mute", "unmute", "quit", "exit", "dictate", "highlight",
+    "use", "change", "show", "how", "why", "where", "which", "is", "are", "can", "could", "would", "will",
+    "please", "do", "does", "did", "should", "what's", "whats", "no", "don't", "dont", "wait", "cancel",
+    "never", "scratch", "hey", "tandem", "remy", "now", "okay", "ok", "also", "and", "then", "first",
+];
+
+/// A sentence that is not a request of its own ("This is the option.") belongs to the one before
+/// it: it is joined on, so it never becomes a job by itself. After a search it is dropped, so the
+/// search words stay as they were said.
+fn join_leftovers(pieces: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in pieces {
+        let first = norm(&p).split_whitespace().next().unwrap_or("").to_string();
+        let own = VERBS.contains(&first.as_str()) || STARTS.contains(&first.as_str());
+        let typing = out.last().is_some_and(|prev: &String| {
+            let pv = norm(prev);
+            ["type ", "write ", "dictate "].iter().any(|v| pv.starts_with(v)) && !VERBS.contains(&first.as_str())
+        });
+        match out.last_mut() {
+            Some(prev) if !own || typing => {
+                let pv = norm(prev);
+                let searchy = ["search", "google", "look up", "find"].iter().any(|v| pv.starts_with(v));
+                if !searchy {
+                    prev.push(' ');
+                    prev.push_str(&p);
+                }
+            }
+            _ => out.push(p),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftovers_join_the_sentence_before() {
+        assert_eq!(split_commands("Search join page. This is the option."), vec!["Search join page."]);
+        assert_eq!(split_commands("Type hello. How are you."), vec!["Type hello. How are you."]);
+        assert_eq!(split_commands("Type hello there. The rest of it."), vec!["Type hello there. The rest of it."]);
+        assert_eq!(split_commands("Open Notepad. Type hi."), vec!["Open Notepad.", "Type hi."]);
+    }
 
     #[test]
     fn splits_on_command_words_only() {

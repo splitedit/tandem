@@ -32,6 +32,10 @@ pub struct Config {
     /// Set "always_listen": false to use only the Windows key.
     #[serde(default = "yes")]
     pub always_listen: bool,
+    /// Phase 5: the first time an agent works in an app, read its menus and shortcuts (never
+    /// choosing anything) and keep them for later jobs. Set "learn_apps": false to turn it off.
+    #[serde(default = "yes")]
+    pub learn_apps: bool,
     /// The word that starts a request when always listening ("Remy, open Notepad"). An empty
     /// "wake_word" acts on all speech near the PC, which is not recommended.
     #[serde(default = "wake")]
@@ -115,6 +119,7 @@ impl Default for Config {
             allow_mouse: true,
             unlimited: false,
             always_listen: true,
+            learn_apps: true,
             wake_word: wake(),
             follow_up_secs: follow_up(),
             wake_word_required: false,

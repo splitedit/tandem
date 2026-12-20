@@ -2375,6 +2375,7 @@ fn agent_inner(
     let uia = crate::uia::Uia::new()?;
     let mut win = find_or_launch(spec, run_id, shared)?;
     let _working = WorkingIn::new(win.hwnd);
+    crate::learn::give(shared, &win, history);
     let cfg = &shared.cfg;
     brain::log(
         cfg,

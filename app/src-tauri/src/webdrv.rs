@@ -33,7 +33,15 @@ pub fn wants(spec: &AgentSpec) -> bool {
     if goal.starts_with("RESEARCH:") || goal.contains("SHOW ONLY") {
         return false;
     }
-    start_url(spec).is_some()
+    start_url(spec).is_some() || in_open_chrome(spec)
+}
+
+/// A job in a Chrome window that is already open ("click on the search bar", "pick the sixth
+/// option"): worked in the tab you are on, through Chrome itself, instead of by screenshots.
+fn in_open_chrome(spec: &AgentSpec) -> bool {
+    let named = |s: &str| s.to_lowercase().contains("chrome");
+    let chrome = named(&spec.window) || named(&spec.name) || spec.launch.as_deref().is_some_and(named);
+    chrome && input::find_window("Chrome").is_some()
 }
 
 /// The web address the agent starts on: its launch address when it has one.
@@ -205,14 +213,23 @@ pub fn run(
     at_step: &mut usize,
 ) -> Result<AgentOut, String> {
     let cfg = &shared.cfg;
-    let Some(url) = start_url(spec) else {
+    let start = start_url(spec);
+    if start.is_none() && !in_open_chrome(spec) {
         return Err(format!("{FALLBACK} no web address to start on"));
-    };
-    if !site_allowed(cfg, &url) {
-        return Err(format!("{} is not on your allowed sites list (allowed_sites in config.json), so {name} did not open it", host(&url)));
+    }
+    if let Some(url) = &start {
+        if !site_allowed(cfg, url) {
+            return Err(format!("{} is not on your allowed sites list (allowed_sites in config.json), so {name} did not open it", host(url)));
+        }
     }
     let sess = Sess { name: format!("tandem_{run_id}_{id}"), recording: false };
-    if let Err(e) = open_own_tab(&sess, name, run_id, id, &url) {
+    // No address: the job is in the tab you have open. The first pinned command binds to it.
+    let opened = match &start {
+        Some(url) => open_own_tab(&sess, name, run_id, id, url),
+        None => sess.cmd(&tools::args(&["snapshot", "-i"]), 20).map(|_| Value::Null),
+    };
+    let url = start.clone().unwrap_or_default();
+    if let Err(e) = opened {
         crate::live::note(&format!(
             "{name}: could not drive Chrome directly ({}). To let Tandem work inside your own Chrome, open chrome://inspect/#remote-debugging in Chrome, turn remote debugging on, and allow Chrome's prompt the first time. Using the screenshot method for now.",
             tools::short(&e, 160)
@@ -231,7 +248,11 @@ pub fn run(
             }
         }
     }
-    crate::live::note(&format!("{name}: browser driver in your Chrome on {}", host(&url)));
+    if start.is_some() {
+        crate::live::note(&format!("{name}: browser driver in your Chrome on {}", host(&url)));
+    } else {
+        crate::live::note(&format!("{name}: browser driver in the Chrome tab you have open"));
+    }
 
     let show = |title: &str, status: &str, cur: Option<(&str,)>| {
         if let Some(w) = input::find_window(title).or_else(|| input::find_window("Chrome")) {

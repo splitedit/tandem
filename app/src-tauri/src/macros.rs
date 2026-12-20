@@ -175,6 +175,27 @@ pub fn run(fg: isize, text: &str) -> Option<String> {
     Some(format!("Pressed {}.", m.keys))
 }
 
+/// Shortcuts read from an app's own menus on a first visit (learn.rs): each becomes a spoken
+/// shortcut for that app, unless one with the same words is already there. Returns how many were added.
+pub fn add_learned(app: &str, found: &[(String, String)]) -> usize {
+    if app.trim().is_empty() || found.is_empty() {
+        return 0;
+    }
+    let mut v = load();
+    let mut added = 0;
+    for (say, keys) in found {
+        let taken = v.iter().any(|m| m.app == app && m.say.iter().any(|s| norm(s) == norm(say)));
+        if !taken {
+            v.push(Macro { app: app.to_string(), say: vec![say.clone()], keys: keys.clone() });
+            added += 1;
+        }
+    }
+    if added > 0 {
+        save(&v);
+    }
+    added
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

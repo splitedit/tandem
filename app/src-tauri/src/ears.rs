@@ -224,13 +224,32 @@ const ACT_VERBS: &[&str] = &[
     "redo", "copy", "paste", "refresh", "reload", "screenshot", "save", "go", "switch", "create", "make", "write",
     "send", "find", "show", "set", "turn", "take", "download", "upload", "rename", "delete", "move", "translate",
     "summarize", "summarise", "draft", "reply", "look", "bring", "run", "stop", "email", "record", "export",
-    "cut", "split", "render", "ripple", "select", "add", "remove", "lock",
+    "cut", "split", "render", "ripple", "select", "add", "remove", "lock", "press", "clear", "erase",
+];
+
+/// More request verbs that count only after the wake word, in the awake window or just after a
+/// request ("press enter", "pick the sixth one"). Said cold, they are too common in ordinary talk.
+const AWAKE_VERBS: &[&str] = &[
+    "hit", "pick", "choose", "tap", "enter", "submit", "check", "uncheck", "highlight", "fill", "accept",
+    "use", "change", "next", "back", "skip", "read", "tell", "explain", "put", "give", "get", "list", "remind",
+    "call", "message", "text", "book", "sign", "log", "upload", "empty", "delete", "rename", "replace",
 ];
 
 /// A sentence shaped like a request with no wake word: (verb, the words after it). It must start
 /// with a request verb (after "please", "can you" and the like), be at most 25 words, and not be a
 /// plain question ("Did you close it?").
 fn command_shape(text: &str) -> Option<(String, String)> {
+    shape(text, false)
+}
+
+/// Like `command_shape`; with `awake` set, the wider verb list counts and "go" may go anywhere
+/// ("go up to the YouTube tab").
+fn shape(text: &str, awake: bool) -> Option<(String, String)> {
+    shape_at(text, awake).map(|(_, v, rest)| (v, rest))
+}
+
+/// The request verb's word position, the verb and the words after it.
+fn shape_at(text: &str, awake: bool) -> Option<(usize, String, String)> {
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.is_empty() || words.len() > 25 {
         return None;
@@ -245,7 +264,11 @@ fn command_shape(text: &str) -> Option<(String, String)> {
             i += 2;
             continue;
         }
-        if matches!(w.as_str(), "please" | "now" | "okay" | "ok" | "so" | "and" | "then" | "also" | "just" | "hey" | "um" | "uh") {
+        if matches!(
+            w.as_str(),
+            "please" | "now" | "okay" | "ok" | "so" | "and" | "then" | "also" | "just" | "hey" | "um" | "uh" | "no"
+                | "yes" | "yeah" | "alright" | "right" | "first" | "oh"
+        ) {
             i += 1;
             continue;
         }
@@ -255,15 +278,37 @@ fn command_shape(text: &str) -> Option<(String, String)> {
         return None;
     }
     let v = norm(words.get(i)?);
-    if !ACT_VERBS.contains(&v.as_str()) {
+    if !ACT_VERBS.contains(&v.as_str()) && !(awake && AWAKE_VERBS.contains(&v.as_str())) {
         return None;
     }
-    // "go" only as "go to ..." or "go back".
+    // Said cold, "go" only as "go to ..." or "go back".
     let rest = words[i + 1..].join(" ");
-    if v == "go" && !(norm(&rest).starts_with("to ") || norm(&rest).starts_with("back")) {
+    if v == "go" && !awake && !(norm(&rest).starts_with("to ") || norm(&rest).starts_with("back")) {
         return None;
     }
-    Some((v, rest))
+    Some((i, v, rest))
+}
+
+/// The request inside talk around it: "No. No. Go back on YouTube tab." -> "Go back on YouTube tab.",
+/// "You can see the sixth option. Click on join glitch." -> "Click on join glitch." It starts at the
+/// first sentence shaped like a request, from its verb, and keeps everything after it.
+fn request_part(text: &str, awake: bool) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut start = 0usize;
+    let mut sentences = 0usize;
+    while start < words.len() && sentences < 8 {
+        let tail = words[start..].join(" ");
+        if let Some((at, _, _)) = shape_at(&tail, awake) {
+            return Some(words[start + at..].join(" "));
+        }
+        // On to the next sentence.
+        match words[start..].iter().position(|w| w.ends_with(['.', '!', '?', ','])) {
+            Some(p) => start += p + 1,
+            None => break,
+        }
+        sentences += 1;
+    }
+    None
 }
 
 /// "Remy, sleep", "that's all": the awake window ends.
@@ -345,6 +390,12 @@ fn is_small_talk(cmd: &str) -> bool {
             | "great" | "alright" | "all right" | "yes" | "yeah" | "yep" | "no" | "hmm" | "wow" | "bye" | "good"
             | "hello" | "hi" | "hey" | "so" | "like" | "right" | "sure" | "fine" | "good job" | "well done"
     ) || n.starts_with("can you hear me")
+        || n.starts_with("did you hear")
+        || n.starts_with("you hear me")
+        || n.starts_with("can you hear")
+        || n.starts_with("do you hear")
+        || n == "hello can you hear me"
+        || n == "are you awake"
         || n.starts_with("are you there")
         || n.starts_with("are you listening")
         || n.starts_with("do you hear me")
@@ -577,7 +628,10 @@ fn connect(shared: &Shared) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, boo
 /// The wake word, so it is heard right (the installed apps' names are added by connect_best).
 fn extra_terms(shared: &Shared) -> Vec<String> {
     let wake: String = shared.cfg.wake_word.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    if wake.is_empty() { Vec::new() } else { vec![capital(&wake)] }
+    let mut v: Vec<String> = if wake.is_empty() { Vec::new() } else { vec![capital(&wake)] };
+    // Site names that are often misheard ("you to" for YouTube).
+    v.extend(["YouTube", "Google", "WhatsApp", "Gmail"].iter().map(|s| s.to_string()));
+    v
 }
 
 pub fn start(app: AppHandle, shared: Arc<Shared>) {
@@ -1272,8 +1326,8 @@ impl Ears {
         let bare = cmd.trim().trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ':')).trim().to_string();
         // Small talk ("thank you", "oh", "can you hear me") is never a job, even with the wake word.
         if is_small_talk(&bare) {
-            if how == "wake" && norm(&bare).contains("hear") {
-                ui::pill(&self.app, "done", "Yes, I can hear you.", 0);
+            if norm(&bare).contains("hear") || norm(&bare).contains("listening") || norm(&bare).contains("awake") {
+                ui::pill(&self.app, "done", "Yes, I'm listening.", 0);
             }
             live::note(&format!("always listening: small talk, nothing to do: {short}"));
             if how == "wake" {
@@ -1281,12 +1335,30 @@ impl Ears {
             }
             return;
         }
+        // Talk around a request ("No. No. Go back on YouTube tab.", "It's you. Click on join glitch."):
+        // only the request is kept, starting from its verb.
+        let awake_like = how != "command";
+        let bare = if real_question(&bare) {
+            bare
+        } else {
+            match request_part(&bare, awake_like) {
+                Some(p) => {
+                    let p = p.trim().trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ':')).trim().to_string();
+                    if norm(&p) != norm(&bare) {
+                        live::note(&format!("always listening: kept the request in: {short} -> {p}"));
+                    }
+                    p
+                }
+                None => bare,
+            }
+        };
         // In the awake window, only requests and real questions count; a few words to someone
         // else ("who is Charles?") don't.
-        if (how == "awake" || how == "follow_up") && command_shape(&bare).is_none() && !real_question(&bare) {
+        if (how == "awake" || how == "follow_up") && shape(&bare, true).is_none() && !real_question(&bare) {
             live::note(&format!("always listening: not a request, ignored: {short}"));
             return;
         }
+        let cmd = bare.clone();
         // The wake word keeps Tandem listening to everything for a while; each request resets it.
         if how == "wake" || how == "awake" {
             self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
@@ -1444,6 +1516,18 @@ mod tests {
         assert_eq!(v("What time is it"), None);
         assert_eq!(v("Go home now"), None);
         assert!(is_sleep("that's all"));
+        assert_eq!(shape("Press enter", true).map(|x| x.0), Some("press".into()));
+        assert_eq!(shape("Clear everything.", true).map(|x| x.0), Some("clear".into()));
+        assert_eq!(shape("Then go up to the YouTube tab.", true).map(|x| x.0), Some("go".into()));
+        assert_eq!(shape("Go home now", false), None);
+        assert_eq!(request_part("No. No. No. No. Go back on YouTube tab.", true).as_deref(), Some("Go back on YouTube tab."));
+        assert_eq!(
+            request_part("You can see on the on the sixth option, you see join glitch. Click on that.", true).as_deref(),
+            Some("Click on that.")
+        );
+        assert_eq!(request_part("It's you. Click on the Join Glitch option.", true).as_deref(), Some("Click on the Join Glitch option."));
+        assert_eq!(request_part("who is Charles?", true), None);
+        assert!(is_small_talk("Did you hear me?"));
     }
 
     #[test]

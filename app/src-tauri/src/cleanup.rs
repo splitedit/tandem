@@ -48,10 +48,69 @@ pub fn clean(text: &str) -> String {
         i += 1;
     }
     let joined = out.join(" ").replace(" ,", ",").replace(",,", ",");
+    let joined = join_spelled(&joined);
+    let joined = fix_sites(&joined);
     joined
         .trim_start_matches(|c: char| c == ',' || c == '.' || c.is_whitespace())
         .trim()
         .to_string()
+}
+
+/// A word spelled out letter by letter ("j o i n g l i t c h") is one word: "joinglitch". Three or
+/// more single letters in a row count; a full stop or comma after a letter still belongs to it.
+pub fn join_spelled(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let letter = |w: &str| {
+        let core: Vec<char> = w.trim_end_matches(['.', ',', '!', '?', '-']).chars().collect();
+        core.len() == 1 && core[0].is_alphabetic()
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let mut j = i;
+        while j < words.len() && letter(words[j]) {
+            j += 1;
+            // A letter that ends a sentence ends the spelling.
+            if words[j - 1].ends_with(['.', '!', '?']) {
+                break;
+            }
+        }
+        if j - i >= 3 {
+            let mut w: String = words[i..j].iter().map(|w| w.trim_end_matches(['.', ',', '!', '?', '-']).to_lowercase()).collect();
+            if let Some(p) = words[j - 1].chars().last().filter(|c| matches!(c, '.' | ',' | '!' | '?')) {
+                w.push(p);
+            }
+            out.push(w);
+            i = j;
+        } else {
+            out.push(words[i].to_string());
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
+/// Site names the speech service often splits: "you tube" and, after "open", "search", "on" or "go
+/// to", "you to" are YouTube.
+fn fix_sites(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let a = bare(words[i]);
+        let b = words.get(i + 1).map(|w| bare(w)).unwrap_or_default();
+        let before = out.last().map(|w| bare(w)).unwrap_or_default();
+        let after_verb = matches!(before.as_str(), "open" | "search" | "on" | "to" | "in" | "searching" | "google");
+        if a == "you" && (b == "tube" || b == "tubes" || (b == "to" && after_verb)) {
+            let tail: String = words[i + 1].chars().rev().take_while(|c| matches!(c, '.' | ',' | '!' | '?')).collect();
+            out.push(format!("YouTube{tail}"));
+            i += 2;
+            continue;
+        }
+        out.push(words[i].to_string());
+        i += 1;
+    }
+    out.join(" ")
 }
 
 #[cfg(test)]
@@ -66,5 +125,10 @@ mod tests {
         assert_eq!(clean("open Chrome, scratch that, open Edge"), "open Edge");
         assert_eq!(clean("do you know where my files are"), "do you know where my files are");
         assert_eq!(clean("I know that that works"), "I know that that works");
+        assert_eq!(clean("Search join glitch, j o i n g l i t c h. N"), "Search join glitch, joinglitch. N");
+        assert_eq!(clean("I am a big fan"), "I am a big fan");
+        assert_eq!(clean("And search you to"), "And search YouTube");
+        assert_eq!(clean("open you tube."), "open YouTube.");
+        assert_eq!(clean("I want you to open it"), "I want you to open it");
     }
 }
