@@ -326,7 +326,7 @@ fn job_inner(
     if listening(shared) {
         ui::pill(app, "listening", format!("“{text}”"), 0);
     } else {
-        ui::pill(app, "thinking", format!("“{text}”"), 0);
+        ui::pill(app, "thinking", crate::fast::describe(&text), 0);
     }
     let previous = shared.talk_snapshot();
     shared.talk_push(format!("Person: {text}"));

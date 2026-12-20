@@ -122,6 +122,11 @@
     // The pill already shows that it's listening, so the cursor stays plain then.
     const st = e.payload.state;
     buddy.dataset.state = st === 'listening' ? 'idle' : st;
+    // While the AI plans, the label says what Tandem is about to do ("Opening Chrome").
+    if (st === 'thinking') {
+      const lab = document.querySelector('#think .shim');
+      if (lab) lab.textContent = String(e.payload.text || '').trim() || 'Thinking';
+    }
   });
 
   const ripple = (el) => {

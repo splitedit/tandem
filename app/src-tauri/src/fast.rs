@@ -133,6 +133,83 @@ pub fn dictate(fg: isize, text: &str) -> Option<String> {
     Some(if title.is_empty() { "Typed it.".to_string() } else { format!("Typed it into {title}.") })
 }
 
+/// What Tandem is about to do, in a few plain words, for the label by the cursor while the AI
+/// plans ("Opening Chrome", "Searching jollof rice") instead of just "Thinking".
+pub fn describe(cmd: &str) -> String {
+    let c = cmd
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '“' | '”' | '"' | '.' | ',' | '!' | '?' | ' '))
+        .trim();
+    let mut c = c;
+    // Only the first request of a sentence ("open Chrome, then ..."): the rest comes after it.
+    let mut more = false;
+    let lower_all = c.to_lowercase();
+    if lower_all.len() == c.len() {
+        for sep in [", then ", " and then ", " then ", ", and ", " and "] {
+            if let Some(i) = lower_all.find(sep) {
+                if i > 0 && i < c.len() && c.is_char_boundary(i) {
+                    c = c[..i].trim();
+                    more = true;
+                    break;
+                }
+            }
+        }
+    }
+    let mut lower = c.to_lowercase();
+    let mut start = 0usize;
+    if lower.len() == c.len() {
+        loop {
+            let before = start;
+            for lead in ["please ", "can you ", "could you ", "now ", "just ", "okay ", "ok "] {
+                if lower[start..].starts_with(lead) {
+                    start += lead.len();
+                }
+            }
+            if start == before {
+                break;
+            }
+        }
+    } else {
+        lower = String::new();
+    }
+    const VERBS: &[(&str, &str)] = &[
+        ("open up ", "Opening"), ("open ", "Opening"), ("launch ", "Opening"), ("start ", "Starting"),
+        ("close ", "Closing"), ("quit ", "Closing"), ("search for ", "Searching"), ("search ", "Searching"),
+        ("google ", "Searching"), ("look up ", "Looking up"), ("find ", "Finding"), ("play ", "Playing"),
+        ("make ", "Making"), ("create ", "Making"), ("send ", "Sending"), ("go to ", "Going to"),
+        ("show ", "Showing"), ("read ", "Reading"), ("summarize ", "Summarizing"), ("summarise ", "Summarizing"),
+        ("check ", "Checking"), ("download ", "Downloading"), ("save ", "Saving"), ("copy ", "Copying"),
+        ("paste ", "Pasting"), ("delete ", "Deleting"), ("move ", "Moving"), ("rename ", "Renaming"),
+        ("reply ", "Replying"), ("draft ", "Drafting"), ("add ", "Adding"), ("set ", "Setting"),
+        ("turn ", "Turning"), ("switch ", "Switching"), ("click ", "Clicking"), ("scroll ", "Scrolling"),
+        ("explain ", "Explaining"), ("translate ", "Translating"), ("write ", "Writing"),
+    ];
+    let mut out = String::new();
+    if !lower.is_empty() {
+        let l = &lower[start..];
+        if l.starts_with("type ") || l == "type" {
+            out = "Typing".into();
+        } else if let Some((v, label)) = VERBS.iter().find(|(v, _)| l.starts_with(*v)) {
+            let obj = c[start + v.len()..].trim();
+            let short: String = obj.chars().take(32).collect();
+            let cut = if obj.chars().count() > 32 { "…" } else { "" };
+            out = format!("{label} {short}{cut}").trim().to_string();
+        } else if ["what", "how", "who", "when", "where", "why", "which", "is ", "are ", "does ", "do "]
+            .iter()
+            .any(|q| l.starts_with(q))
+        {
+            out = "Looking into it".into();
+        }
+    }
+    if out.is_empty() {
+        out = "Working on it".into();
+    }
+    if more {
+        out.push('…');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

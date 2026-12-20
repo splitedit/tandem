@@ -996,7 +996,7 @@ impl Ears {
         }
         // "Open Chrome and search X", with nothing done yet: one step, the search page in Chrome.
         if self.early_sent == 0 && self.early_opened.is_empty() && crate::web::browser_search(&cmd).is_some() {
-            ui::pill(&self.app, "thinking", format!("“{cmd}”"), 0);
+            ui::pill(&self.app, "thinking", crate::fast::describe(&cmd), 0);
             self.dispatch(cmd);
             return;
         }
@@ -1011,7 +1011,7 @@ impl Ears {
         if rest.is_empty() {
             return;
         }
-        ui::pill(&self.app, "thinking", format!("“{}”", rest.join(", then ")), 0);
+        ui::pill(&self.app, "thinking", crate::fast::describe(&rest.join(", then ")), 0);
         for c in rest {
             self.dispatch(c);
         }
