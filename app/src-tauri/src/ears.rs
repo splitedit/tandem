@@ -3,7 +3,8 @@
 //! the TV in the next room) and only counts sound clearly above that, lasting long enough to be
 //! speech. Only then is the audio streamed to the speech service, from half a second before the
 //! speech started until a moment after it stops. Silence and noise are never sent, which keeps
-//! the speech bill down.
+//! the speech bill down. The stream itself stays open between requests (a small "KeepAlive" every
+//! few seconds), so nothing waits for a new connection when you start talking.
 //!
 //! What was said only counts as a request when it starts with the wake word ("Tandem, open
 //! Notepad"), or comes within a few seconds of the last request. Everything else (other people,
@@ -42,6 +43,15 @@ const END_QUIET_FRAMES: usize = 45;
 const MAX_SEGMENT: Duration = Duration::from_secs(45);
 /// A transcript the service itself is unsure of is noise, not a request.
 const MIN_CONFIDENCE: f64 = 0.35;
+/// A stretch of sound the speech service finds no word in for this long is noise: it ends there.
+const NO_WORDS_GIVE_UP: Duration = Duration::from_millis(2500);
+/// The open stream gets a KeepAlive this often while nobody talks (the service closes a stream
+/// that has been silent for 10 s).
+const KEEP_ALIVE: Duration = Duration::from_secs(4);
+/// At most 30 s of a request's audio is kept for Whisper's final listen (16 kHz, 16-bit).
+const MAX_AUDIO: usize = 30 * 32_000;
+
+type Ws = WebSocket<MaybeTlsStream<TcpStream>>;
 
 /// The wake word as said ("Remy"), for messages.
 static WAKE: Mutex<String> = Mutex::new(String::new());
@@ -157,34 +167,51 @@ fn starts_command(rest: &[&str]) -> bool {
     rest.first().is_some_and(|w| COMMAND_START.contains(&norm(w).as_str()))
 }
 
-/// The wake word at the start ("Tandem, ...", "hey Tandem ..."): returns what comes after it.
-/// The exact word always counts. A near miss ("tell them", "tandum") counts only when a request
-/// follows it ("tell them open Notepad"), because speech recognition often mishears "Tandem".
+/// Two-word mishearings of the wake word that count only at the very start of what you said,
+/// before a request ("let me open Chrome" for "Remy, open Chrome").
+fn lead_sounds(wake: &str) -> &'static [&'static str] {
+    match wake {
+        "remy" => &["let me", "let's me", "lemme"],
+        _ => &[],
+    }
+}
+
+/// Words that may come before the wake word without making it talk to someone else.
+fn is_lead_filler(w: &str) -> bool {
+    matches!(w, "hey" | "hi" | "ok" | "okay" | "yo" | "so" | "and" | "now" | "oh" | "yes" | "yeah" | "um" | "uh")
+}
+
+/// The wake word near the start ("Remy, ...", "hey Remy ...", "Yes. It's you, Remy. Search ..."):
+/// returns what comes after it. It is looked for in the first six words. At the very start the
+/// exact word always counts; later on, or when it was only heard approximately ("Remi", "let me"),
+/// it counts only when a request follows it ("... Remy, open Notepad"), so ordinary talk ("I told
+/// Remy to wait") is ignored.
 fn after_wake(text: &str, wake: &str) -> Option<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let mut i = 0;
-    while i < words.len().min(4) {
+    let mut lead = true;
+    for i in 0..words.len().min(6) {
         let b = norm(words[i]);
-        if b == wake || b == format!("{wake}'s") || b == format!("{wake}s") {
-            return Some(words[i + 1..].join(" "));
+        let rest1 = &words[i + 1..];
+        let exact = b == wake || b == format!("{wake}'s") || b == format!("{wake}s");
+        if exact && (lead || starts_command(rest1)) {
+            return Some(rest1.join(" "));
         }
-        // A near miss: one word close to the wake word, or a known mishearing of "tandem".
-        let two = words.get(i + 1).map(|n| format!("{b} {}", norm(n)));
         let near1 = wake.chars().count() >= 4 && distance(&b, wake) <= 1;
-        let sounds2 = two.as_deref().is_some_and(|t| sounds_like(wake).contains(&t));
         let sounds1 = sounds_like(wake).contains(&b.as_str());
-        if near1 || sounds1 {
-            if starts_command(&words[i + 1..]) {
-                return Some(words[i + 1..].join(" "));
+        if (near1 || sounds1) && starts_command(rest1) {
+            return Some(rest1.join(" "));
+        }
+        if let Some(n) = words.get(i + 1) {
+            let two = format!("{b} {}", norm(n));
+            let rest2 = &words[i + 2..];
+            let heard2 = sounds_like(wake).contains(&two.as_str()) || (lead && lead_sounds(wake).contains(&two.as_str()));
+            if heard2 && starts_command(rest2) {
+                return Some(rest2.join(" "));
             }
         }
-        if sounds2 && starts_command(&words[i + 2..]) {
-            return Some(words[i + 2..].join(" "));
+        if !is_lead_filler(&b) {
+            lead = false;
         }
-        if !matches!(b.as_str(), "hey" | "hi" | "ok" | "okay" | "yo" | "so" | "and" | "now" | "oh") {
-            return None;
-        }
-        i += 1;
     }
     None
 }
@@ -209,12 +236,13 @@ fn amplify(pcm: &mut [u8], gain: f32) {
     }
 }
 
-/// How much to raise this stretch of speech: quiet voices up to 6 times, loud ones left alone.
-fn gain_for(speech_rms: f32) -> f32 {
-    if speech_rms <= 0.0 {
+/// How much to raise this stretch of speech: quiet voices up to 3 times, loud ones left alone.
+/// Only speech clearly above the room's own noise (`floor`) is raised, so noise is never turned up.
+fn gain_for(speech_rms: f32, floor: f32) -> f32 {
+    if speech_rms <= 0.0 || speech_rms < floor * 4.0 {
         return 1.0;
     }
-    (0.07 / speech_rms).clamp(1.0, 6.0)
+    (0.07 / speech_rms).clamp(1.0, 3.0)
 }
 
 /// The local voice detector: a noise floor that follows the room, and speech as clearly louder
@@ -283,6 +311,48 @@ fn frames_rms(pcm: &[u8]) -> Vec<f32> {
             (sum / n as f32).sqrt()
         })
         .collect()
+}
+
+/// Reads what the service sent while nobody was talking (and answers its pings). False: the
+/// stream is closed.
+fn drain(ws: &mut Ws) -> bool {
+    for _ in 0..50 {
+        match ws.read() {
+            Ok(Message::Close(_)) => return false,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+            {
+                return true
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// 16 kHz mono 16-bit audio as a WAV file.
+fn wav16(pcm: &[u8]) -> Vec<u8> {
+    let len = pcm.len() as u32;
+    let mut w = Vec::with_capacity(44 + pcm.len());
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + len).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&16_000u32.to_le_bytes());
+    w.extend_from_slice(&32_000u32.to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&len.to_le_bytes());
+    w.extend_from_slice(pcm);
+    w
+}
+
+fn short(s: &str) -> String {
+    s.chars().take(120).collect()
 }
 
 /// A short-lived key for the speech service, reused for 40 seconds.
@@ -354,7 +424,19 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
         if !wake.is_empty() {
             ui::pill(&app, "done", format!("Listening. Start with \"{}\".", capital(&wake)), 0);
         }
-        let mut ears = Ears { app, shared, tx, last_request: None, early_sent: 0, early_opened: Vec::new() };
+        let mut ears = Ears {
+            app,
+            shared,
+            tx,
+            last_request: None,
+            early_sent: 0,
+            early_opened: Vec::new(),
+            ws: None,
+            ws_used: Instant::now(),
+            ws_retry: None,
+            ws_fails: 0,
+            browser: None,
+        };
         loop {
             if paused() {
                 std::thread::sleep(Duration::from_millis(400));
@@ -392,12 +474,73 @@ struct Ears {
     early_sent: usize,
     /// Apps opened while you were still saying the sentence ("open Chrome and ...").
     early_opened: Vec<String>,
+    /// The stream to the speech service, kept open between requests (Nova-3).
+    ws: Option<Ws>,
+    /// When something was last sent on it.
+    ws_used: Instant,
+    /// After a failed connection: when to try again.
+    ws_retry: Option<Instant>,
+    ws_fails: u32,
+    /// A browser just opened by a request ("open Chrome and search ..."): a search that follows
+    /// soon after opens in it. Program, name, when.
+    browser: Option<(&'static str, &'static str, Instant)>,
 }
 
 impl Ears {
     /// Times to stay out of the way: the Windows key is held, or Tandem itself is talking.
     fn hold_off(&self) -> bool {
         flow::listening(&self.shared) || crate::speak::busy()
+    }
+
+    /// Whether the stream stays open between requests: Nova-3 does (Flux opens one per request).
+    fn keeps_stream(&self) -> bool {
+        !(self.shared.cfg.flux && !FLUX_BAD.load(Ordering::SeqCst))
+    }
+
+    /// Opens the stream ahead of time, so nothing waits for a connection when you start talking.
+    fn ensure_stream(&mut self) {
+        if self.ws.is_some() || !self.keeps_stream() || self.ws_retry.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        let t = Instant::now();
+        let got = token(&self.shared).and_then(|tok| live::connect_best(live::URL, &extra_terms(&self.shared), &tok));
+        match got {
+            Ok(ws) => {
+                crate::metrics::write("ears", serde_json::json!({ "event": "connected", "connect_ms": crate::metrics::ms(t) }));
+                self.ws = Some(ws);
+                self.ws_used = Instant::now();
+                self.ws_retry = None;
+                self.ws_fails = 0;
+            }
+            Err(e) => {
+                self.ws_fails += 1;
+                live::note(&format!("always listening: could not open the speech stream ({}), trying again soon", short(&e)));
+                self.ws_retry = Some(Instant::now() + Duration::from_secs(u64::from(self.ws_fails.min(30))));
+            }
+        }
+    }
+
+    /// Between requests: reads what the service sent, and sends a KeepAlive every few seconds.
+    fn tend_stream(&mut self) {
+        let Some(ws) = self.ws.as_mut() else { return };
+        let mut alive = drain(ws);
+        if alive && self.ws_used.elapsed() > KEEP_ALIVE {
+            alive = ws.send(Message::Text(r#"{"type":"KeepAlive"}"#.into())).is_ok();
+            self.ws_used = Instant::now();
+        }
+        if !alive {
+            if let Some(mut ws) = self.ws.take() {
+                let _ = ws.close(None);
+            }
+            live::note("always listening: the speech stream closed, opening a new one");
+        }
+    }
+
+    fn close_stream(&mut self) {
+        if let Some(mut ws) = self.ws.take() {
+            let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
+            let _ = ws.close(None);
+        }
     }
 
     /// Listens until paused. Returns so the microphone can be closed.
@@ -408,8 +551,11 @@ impl Ears {
         let mut errors = 0u32;
         loop {
             if paused() {
+                self.close_stream();
                 return;
             }
+            self.ensure_stream();
+            self.tend_stream();
             std::thread::sleep(Duration::from_millis(30));
             rec.discard();
             let pcm = tap.take_pcm16();
@@ -450,36 +596,59 @@ impl Ears {
         }
     }
 
-    /// Streams one stretch of speech and returns what was said ("" for noise).
+    /// Streams one stretch of speech and returns what was said ("" for noise). The open stream is
+    /// used when there is one; at the end it is asked to finish its words ("Finalize") and stays
+    /// open for the next request.
     fn segment(&mut self, tap: &voice::LiveTap, vad: &mut Vad, head: Vec<u8>) -> Result<String, String> {
         let started = Instant::now();
         self.early_sent = 0;
         self.early_opened.clear();
-        let (mut ws, flux) = connect(&self.shared)?;
-        let connect_ms = crate::metrics::ms(started);
-        // Quiet speech is raised (up to 6 times) before it is sent, from how loud the start was.
+        let mut open: Option<Ws> = None;
+        if let Some(mut ws) = self.ws.take() {
+            // Words left over from before are not part of this request.
+            if drain(&mut ws) {
+                open = Some(ws);
+            } else {
+                let _ = ws.close(None);
+            }
+        }
+        let reused = open.is_some();
+        let (mut ws, flux) = match open {
+            Some(ws) => (ws, false),
+            None => connect(&self.shared)?,
+        };
+        let connect_ms = if reused { 0 } else { crate::metrics::ms(started) };
+        // Quiet speech is raised (up to 3 times) before it is sent, from how loud the start was.
         let bar = vad.bar();
         let loud: Vec<f32> = frames_rms(&head).into_iter().filter(|r| *r > bar).collect();
-        let gain = gain_for(if loud.is_empty() { 0.0 } else { loud.iter().sum::<f32>() / loud.len() as f32 });
+        let gain = gain_for(if loud.is_empty() { 0.0 } else { loud.iter().sum::<f32>() / loud.len() as f32 }, vad.floor);
+        // The audio as heard (not raised), for Whisper's final listen.
+        let mut audio: Vec<u8> = head.clone();
         let mut head = head;
         amplify(&mut head, gain);
-        let _ = ws.send(Message::Binary(head.into()));
+        let mut alive = ws.send(Message::Binary(head.into())).is_ok();
         let mut finals: Vec<String> = Vec::new();
         let mut interim = String::new();
         let mut conf: Vec<f64> = Vec::new();
         let mut closing: Option<Instant> = None;
+        let mut heard_any = false;
+        let mut noise = false;
         // Flux said the turn is over: the words are final, no need to wait for silence.
         let mut turn_done = false;
         let mut end_ms: Option<u64> = None;
-        loop {
+        while alive {
             if closing.is_none() {
                 let mut pcm = tap.take_pcm16();
                 if !pcm.is_empty() {
                     for r in frames_rms(&pcm) {
                         vad.frame(r);
                     }
+                    if audio.len() < MAX_AUDIO {
+                        audio.extend_from_slice(&pcm);
+                    }
                     amplify(&mut pcm, gain);
                     if ws.send(Message::Binary(pcm.into())).is_err() {
+                        alive = false;
                         break;
                     }
                 }
@@ -487,9 +656,18 @@ impl Ears {
                     let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
                     break;
                 }
-                if vad.ended() || started.elapsed() > MAX_SEGMENT || paused() || self.hold_off() {
-                    let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
+                noise = !heard_any && started.elapsed() > NO_WORDS_GIVE_UP;
+                if noise || vad.ended() || started.elapsed() > MAX_SEGMENT || paused() || self.hold_off() {
+                    let end = if flux { r#"{"type":"CloseStream"}"# } else { r#"{"type":"Finalize"}"# };
+                    if ws.send(Message::Text(end.into())).is_err() {
+                        alive = false;
+                        break;
+                    }
                     closing = Some(Instant::now());
+                    // Nothing was heard in it: no words to wait for.
+                    if noise {
+                        break;
+                    }
                 }
             }
             match ws.read() {
@@ -501,6 +679,9 @@ impl Ears {
                             let alt = v.pointer("/channel/alternatives/0");
                             let text = alt.and_then(|a| a.get("transcript")).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
                             let c = alt.and_then(|a| a.get("confidence")).and_then(|x| x.as_f64());
+                            if !text.is_empty() {
+                                heard_any = true;
+                            }
                             if v.get("is_final").and_then(|b| b.as_bool()).unwrap_or(false) {
                                 if !text.is_empty() {
                                     finals.push(text);
@@ -517,6 +698,10 @@ impl Ears {
                                 } else {
                                     self.draft(&finals.join(" "), false);
                                 }
+                                // The last words after "Finalize": the request is complete.
+                                if closing.is_some() && v.get("from_finalize").and_then(|b| b.as_bool()).unwrap_or(false) {
+                                    break;
+                                }
                             } else {
                                 interim = text;
                                 self.act_early(&format!("{} {}", finals.join(" "), interim), false);
@@ -528,6 +713,9 @@ impl Ears {
                         // Flux.
                         Some("TurnInfo") => {
                             let tr = v.get("transcript").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                            if !tr.is_empty() {
+                                heard_any = true;
+                            }
                             match v.get("event").and_then(|x| x.as_str()).unwrap_or("") {
                                 "EagerEndOfTurn" => self.draft(&tr, true),
                                 "TurnResumed" => crate::draft::drop_draft(),
@@ -556,26 +744,32 @@ impl Ears {
                         }
                         Some("Error") | Some("FatalError") => {
                             let why = v.get("description").or(v.get("message")).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                            live::note(&format!("always listening: the speech service said: {}", why.chars().take(160).collect::<String>()));
+                            live::note(&format!("always listening: the speech service said: {}", short(&why)));
                             if flux {
                                 FLUX_BAD.store(true, Ordering::SeqCst);
                             }
-                            break;
+                            alive = false;
                         }
                         _ => {}
                     }
                 }
-                Ok(Message::Close(_)) => break,
+                Ok(Message::Close(_)) => alive = false,
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
                     if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-                Err(_) => break,
+                Err(_) => alive = false,
             }
-            if closing.is_some_and(|t| t.elapsed() > Duration::from_millis(2000)) {
+            if closing.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) {
                 break;
             }
         }
-        let _ = ws.close(None);
+        // Nova-3's stream stays open for the next request; Flux's closes.
+        if alive && !flux {
+            self.ws = Some(ws);
+            self.ws_used = Instant::now();
+        } else {
+            let _ = ws.close(None);
+        }
         crate::draft::mark_speech_end();
         if !interim.trim().is_empty() {
             finals.push(std::mem::take(&mut interim));
@@ -586,18 +780,65 @@ impl Ears {
             "ears",
             serde_json::json!({
                 "event": "segment", "model": if flux { "flux" } else { "nova-3" }, "ms": crate::metrics::ms(started),
-                "connect_ms": connect_ms, "end_of_turn_ms": end_ms, "gain": gain,
+                "connect_ms": connect_ms, "reused": reused, "end_of_turn_ms": end_ms, "gain": gain, "noise": noise,
                 "words": text.split_whitespace().count(), "confidence": avg,
             }),
         );
         if avg < MIN_CONFIDENCE {
             if !text.trim().is_empty() {
-                let short: String = text.chars().take(120).collect();
-                live::note(&format!("always listening: dropped, the speech service was unsure ({avg:.2}): {short}"));
+                live::note(&format!("always listening: dropped, the speech service was unsure ({avg:.2}): {}", short(&text)));
             }
             return Ok(String::new());
         }
-        Ok(text)
+        Ok(self.final_pass(text, &audio))
+    }
+
+    /// Hears the request once more with Whisper on the server, which gets names and unusual words
+    /// ("Remy", "jollof rice") right more often, and returns its words. The live words are kept when
+    /// Whisper is off, not set up on the server, failed, or seems unsure.
+    fn final_pass(&self, live_text: String, audio: &[u8]) -> String {
+        static OFF_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+        if !self.shared.cfg.whisper || live_text.split_whitespace().count() == 0 || audio.len() < 9_600 {
+            return live_text;
+        }
+        if OFF_UNTIL.lock().ok().and_then(|g| *g).is_some_and(|t| Instant::now() < t) {
+            return live_text;
+        }
+        let t = Instant::now();
+        let wake = capital(self.shared.cfg.wake_word.trim());
+        let mut terms = apps::keyterms(30);
+        terms.insert(0, wake);
+        let prompt = format!("{}.", terms.join(", "));
+        let got = crate::brain::whisper(&self.shared.cfg, wav16(audio), &prompt);
+        let ms = crate::metrics::ms(t);
+        let (result, out) = match got {
+            Ok(w) => {
+                let (lw, ww) = (live_text.split_whitespace().count(), w.split_whitespace().count());
+                let early = self.early_sent > 0 || !self.early_opened.is_empty();
+                if ww == 0 || ww > lw * 2 + 6 {
+                    ("unsure", live_text.clone())
+                } else if early && live::split_commands(&w).len() != live::split_commands(&live_text).len() {
+                    // Part of it was already done as you talked, and Whisper splits it differently.
+                    ("kept_live", live_text.clone())
+                } else {
+                    ("used", w)
+                }
+            }
+            Err(e) => {
+                // Not set up on the server (no key, or not deployed yet): don't ask for a while.
+                let wait = if e.contains("503") || e.contains("404") || e.contains("GROQ") { 600 } else { 120 };
+                if let Ok(mut g) = OFF_UNTIL.lock() {
+                    *g = Some(Instant::now() + Duration::from_secs(wait));
+                }
+                live::note(&format!("always listening: Whisper not available ({}), using the live words for {} min", short(&e), wait / 60));
+                ("failed", live_text.clone())
+            }
+        };
+        if result == "used" && norm(&out) != norm(&live_text) {
+            live::note(&format!("always listening: Whisper heard \"{}\" (live words: \"{}\")", short(&out), short(&live_text)));
+        }
+        crate::metrics::write("ears", serde_json::json!({ "event": "whisper", "result": result, "ms": ms }));
+        out
     }
 
     /// The request in `raw`, if it is one for Tandem (wake word, or a follow-up): what comes
@@ -658,6 +899,7 @@ impl Ears {
             if !self.early_opened.contains(&key) {
                 if let Some(found) = live::open_target(&last).and_then(apps::find_exact) {
                     if apps::launch(&found).is_ok() {
+                        self.note_browser(&found.name);
                         self.last_request = Some(Instant::now());
                         self.early_opened.push(key);
                         self.shared.talk_push(format!("Tandem: Opened {}.", found.name));
@@ -752,6 +994,12 @@ impl Ears {
             ui::pill(&self.app, "done", "Cancelled what was waiting.", 0);
             return;
         }
+        // "Open Chrome and search X", with nothing done yet: one step, the search page in Chrome.
+        if self.early_sent == 0 && self.early_opened.is_empty() && crate::web::browser_search(&cmd).is_some() {
+            ui::pill(&self.app, "thinking", format!("“{cmd}”"), 0);
+            self.dispatch(cmd);
+            return;
+        }
         // What was already done while you talked is not done twice.
         let rest: Vec<String> = live::split_commands(&cmd)
             .into_iter()
@@ -769,14 +1017,33 @@ impl Ears {
         }
     }
 
+    /// Remembers a browser that a request just opened, so a search right after opens in it.
+    fn note_browser(&mut self, app_name: &str) {
+        if let Some((exe, name)) = crate::web::browser_named(app_name) {
+            self.browser = Some((exe, name, Instant::now()));
+        }
+    }
+
     fn dispatch(&mut self, cmd: String) {
         let c = cmd.trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
         if c.split_whitespace().count() == 0 || live::is_filler(&c) {
             return;
         }
+        // "Open Chrome and search jollof rice": the search page, straight in that browser.
+        if let Some(b) = crate::web::browser_search(&c) {
+            if crate::web::open_in(b.exe, &b.hit.url).is_ok() {
+                self.shared.talk_push(format!("Person: {c}"));
+                self.shared.talk_push(format!("Tandem: Opened {} in {}.", b.hit.label, b.browser));
+                ui::say(&self.app, "agents", &format!("Opening {} in {}", b.hit.label, b.browser));
+                crate::metrics::write("fast", serde_json::json!({ "route": "browser_search", "from": "ears", "said": c }));
+                self.browser = Some((b.exe, b.browser, Instant::now()));
+                return;
+            }
+        }
         // An installed app or a website: opened right here, no AI.
         if let Some(found) = live::open_target(&c).and_then(apps::find) {
             if apps::launch(&found).is_ok() {
+                self.note_browser(&found.name);
                 self.shared.talk_push(format!("Person: {c}"));
                 self.shared.talk_push(format!("Tandem: Opened {}.", found.name));
                 ui::say(&self.app, "agents", &format!("Opening {}", found.name));
@@ -785,7 +1052,13 @@ impl Ears {
             }
         }
         if let Some(hit) = crate::web::url_for(&c) {
-            if crate::web::open_url(&hit.url).is_ok() {
+            // Just after "open Chrome": the page opens in that browser, not the default one.
+            let recent = self.browser.filter(|b| b.2.elapsed() < Duration::from_secs(20));
+            let opened = match recent {
+                Some((exe, _, _)) => crate::web::open_in(exe, &hit.url),
+                None => crate::web::open_url(&hit.url),
+            };
+            if opened.is_ok() {
                 self.shared.talk_push(format!("Person: {c}"));
                 self.shared.talk_push(format!("Tandem: Opened {}.", hit.label));
                 ui::say(&self.app, "agents", &format!("Opening {}", hit.label));
@@ -807,6 +1080,26 @@ mod tests {
         assert_eq!(after_wake("hey Tandem open Notepad", "tandem").as_deref(), Some("open Notepad"));
         assert_eq!(after_wake("I told Tandem to wait", "tandem"), None);
         assert_eq!(after_wake("open Notepad", "tandem"), None);
+    }
+
+    #[test]
+    fn remy_anywhere_in_the_first_words() {
+        assert_eq!(after_wake("Yes. It's you, Remy. Search jollof rice.", "remy").as_deref(), Some("Search jollof rice."));
+        assert_eq!(after_wake("Okay. Remy, open Chrome", "remy").as_deref(), Some("open Chrome"));
+        assert_eq!(after_wake("Let me open Chrome", "remy").as_deref(), Some("open Chrome"));
+        assert_eq!(after_wake("Remi open Chrome", "remy").as_deref(), Some("open Chrome"));
+        assert_eq!(after_wake("I told Remy to wait", "remy"), None);
+        assert_eq!(after_wake("so let me think about it", "remy"), None);
+        assert_eq!(after_wake("I said let me open the door", "remy"), None);
+        assert_eq!(after_wake("one two three four five six Remy open Chrome", "remy"), None);
+    }
+
+    #[test]
+    fn only_clear_speech_is_raised() {
+        assert!((gain_for(0.05, 0.004) - 1.4).abs() < 1e-4);
+        assert_eq!(gain_for(0.01, 0.004), 1.0);
+        assert_eq!(gain_for(0.02, 0.001), 3.0);
+        assert_eq!(wav16(&[0, 0]).len(), 46);
     }
 
     #[test]

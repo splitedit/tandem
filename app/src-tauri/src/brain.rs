@@ -41,7 +41,7 @@ pub fn warm(cfg: &Config) {
         }
         *last = Some(std::time::Instant::now());
     }
-    for path in ["/api/plan", "/api/step", "/api/transcribe", "/api/voice-token", "/api/memory"] {
+    for path in ["/api/plan", "/api/step", "/api/transcribe", "/api/voice-token", "/api/memory", "/api/whisper"] {
         let Ok(u) = url(cfg, path) else { return };
         let key = cfg.api_key.clone();
         std::thread::spawn(move || {
@@ -163,6 +163,27 @@ pub fn transcribe(cfg: &Config, wav: Vec<u8>) -> Result<String, String> {
         .body(wav)
         .send()
         .map_err(|e| e.to_string())?;
+    let h: Heard = check(r)?.json().map_err(|e| e.to_string())?;
+    Ok(h.text.trim().to_string())
+}
+
+/// The careful final listen: Whisper on the server hears one stretch of speech again. `prompt`
+/// lists words to expect (the wake word, app names). Errors when the server has no Whisper key.
+pub fn whisper(cfg: &Config, wav: Vec<u8>, prompt: &str) -> Result<String, String> {
+    let prompt: String = prompt
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | ',' | '.' | '\'' | '-'))
+        .take(500)
+        .collect();
+    let r = client()?
+        .post(url(cfg, "/api/whisper")?)
+        .header("x-tandem-key", &cfg.api_key)
+        .header("content-type", "audio/wav")
+        .header("x-tandem-prompt", prompt)
+        .timeout(Duration::from_secs(6))
+        .body(wav)
+        .send()
+        .map_err(|e| why(&e))?;
     let h: Heard = check(r)?.json().map_err(|e| e.to_string())?;
     Ok(h.text.trim().to_string())
 }

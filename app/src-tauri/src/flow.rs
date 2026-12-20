@@ -338,6 +338,16 @@ fn job_inner(
         return Ok(Some(reply));
     }
 
+    // "Open Chrome and search jollof rice": the search page, opened straight in that browser.
+    if let Some(b) = crate::web::browser_search(&text) {
+        if crate::web::open_in(b.exe, &b.hit.url).is_ok() {
+            crate::metrics::write("fast", serde_json::json!({ "route": "browser_search", "said": text.chars().take(120).collect::<String>() }));
+            let msg = format!("Opened {} in {}.", b.hit.label, b.browser);
+            shared.talk_push(format!("Tandem: {msg}"));
+            return Ok(Some(msg));
+        }
+    }
+
     // "Search YouTube for X", "open github.com": just an address. No AI, no agent, no screen reading.
     if let Some(hit) = crate::web::url_for(&text) {
         if crate::web::open_url(&hit.url).is_ok() {

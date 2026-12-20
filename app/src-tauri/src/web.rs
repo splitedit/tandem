@@ -218,6 +218,95 @@ pub fn url_for(cmd: &str) -> Option<Hit> {
     None
 }
 
+/// Browsers a request can name: what you say, the program Windows knows it by, and its name.
+const BROWSERS: &[(&str, &str, &str)] = &[
+    ("google chrome", "chrome.exe", "Chrome"),
+    ("chrome", "chrome.exe", "Chrome"),
+    ("microsoft edge", "msedge.exe", "Edge"),
+    ("edge", "msedge.exe", "Edge"),
+    ("firefox", "firefox.exe", "Firefox"),
+    ("mozilla firefox", "firefox.exe", "Firefox"),
+    ("brave", "brave.exe", "Brave"),
+];
+
+/// A search page to open in the browser you named.
+pub struct BrowserHit {
+    /// The browser's program, like "chrome.exe".
+    pub exe: &'static str,
+    /// The browser's name, like "Chrome".
+    pub browser: &'static str,
+    pub hit: Hit,
+}
+
+/// The browser called `name` ("Chrome", "google chrome", "the Edge browser"): its program and
+/// name, or None.
+pub fn browser_named(name: &str) -> Option<(&'static str, &'static str)> {
+    let n = name.trim().to_lowercase();
+    let n = n.trim_start_matches("the ").trim_end_matches(" browser").trim();
+    BROWSERS.iter().find(|b| b.0 == n).map(|b| (b.1, b.2))
+}
+
+/// `rest` is a plain search ("search jollof rice", "google lofi beats", "search youtube for X"):
+/// its page, or None.
+fn search_only(rest: &str) -> Option<Hit> {
+    let r = rest.trim();
+    if !["search ", "google ", "look up ", "lookup ", "find "].iter().any(|v| r.starts_with(v)) {
+        return None;
+    }
+    url_for(r)
+}
+
+/// "Open Chrome and search jollof rice", "search jollof rice in Chrome", "in Edge, google lofi
+/// beats": the search page, opened straight in that browser. No agent, no screen reading.
+pub fn browser_search(cmd: &str) -> Option<BrowserHit> {
+    let s = clean(&cmd.replace(',', " "));
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // "open chrome and search X", "in chrome search X"
+    for lead in ["open up ", "open ", "launch ", "start ", "go to ", "in ", "on ", "use ", "using "] {
+        let Some(rest) = s.strip_prefix(lead) else { continue };
+        for &(name, exe, pretty) in BROWSERS {
+            let Some(after) = rest.strip_prefix(name) else { continue };
+            if !after.starts_with(' ') {
+                continue;
+            }
+            let mut after = after.trim_start();
+            for sep in ["and then ", "and ", "then ", "to "] {
+                if let Some(a) = after.strip_prefix(sep) {
+                    after = a;
+                    break;
+                }
+            }
+            if let Some(hit) = search_only(after) {
+                return Some(BrowserHit { exe, browser: pretty, hit });
+            }
+        }
+    }
+    // "search X in chrome"
+    for sep in [" in ", " on ", " using ", " with "] {
+        if let Some(i) = s.rfind(sep) {
+            if let Some((exe, pretty)) = browser_named(&s[i + sep.len()..]) {
+                if let Some(hit) = search_only(&s[..i]) {
+                    return Some(BrowserHit { exe, browser: pretty, hit });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Opens an address in the browser `exe` ("chrome.exe"), or in the default browser if that
+/// browser isn't on this PC.
+#[cfg(windows)]
+pub fn open_in(exe: &str, url: &str) -> Result<(), String> {
+    check_url(url)?;
+    crate::shell::open(exe, &format!("\"{url}\"")).or_else(|_| open_url(url))
+}
+
+#[cfg(not(windows))]
+pub fn open_in(_exe: &str, url: &str) -> Result<(), String> {
+    open_url(url)
+}
+
 /// Opens an http(s) address in the default browser. The address is checked first, and Windows is
 /// asked to open exactly that one string through ShellExecute (no rundll32, which antivirus
 /// software flags), so nothing can be chained onto it.
@@ -309,6 +398,26 @@ mod tests {
         assert!(u("open chrome and search how to lose a man in 10 days").is_none());
         assert!(u("open a new tab and search how to lose a guy in 10 days").is_none());
         assert!(u("search how to lose a guy in 10 days in chrome").is_none());
+    }
+
+    #[test]
+    fn searches_in_a_named_browser() {
+        let g = "https://www.google.com/search?q=jollof%20rice";
+        let b = |s: &str| browser_search(s).map(|h| (h.exe, h.hit.url));
+        assert_eq!(b("open Chrome and search jollof rice"), Some(("chrome.exe", g.to_string())));
+        assert_eq!(b("Open Chrome, and search for jollof rice."), Some(("chrome.exe", g.to_string())));
+        assert_eq!(b("open google chrome then search jollof rice"), Some(("chrome.exe", g.to_string())));
+        assert_eq!(b("search jollof rice in chrome"), Some(("chrome.exe", g.to_string())));
+        assert_eq!(b("in edge, google jollof rice"), Some(("msedge.exe", g.to_string())));
+        assert_eq!(
+            b("open chrome and search youtube for lofi beats"),
+            Some(("chrome.exe", "https://www.youtube.com/results?search_query=lofi%20beats".to_string()))
+        );
+        assert!(b("open chrome").is_none());
+        assert!(b("open chrome and type hello").is_none());
+        assert!(b("open chromebook settings and search wifi").is_none());
+        assert!(b("search my files in chrome").is_none());
+        assert!(b("search how to lose a guy in 10 days").is_none());
     }
 
     #[test]

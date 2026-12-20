@@ -48,6 +48,11 @@ pub struct Config {
     /// background), 0.5 needs a louder voice.
     #[serde(default = "one")]
     pub mic_sensitivity: f32,
+    /// After the live words, each request is heard once more by Whisper on the server, which gets
+    /// names and unusual words ("Remy", "jollof rice") right more often. Needs GROQ_API_KEY on the
+    /// server; without it the live words are used. "whisper": false turns it off.
+    #[serde(default = "yes")]
+    pub whisper: bool,
     /// Read Tandem's answers aloud. Set "speak": false in config.json to turn it off.
     #[serde(default = "yes")]
     pub speak: bool,
@@ -102,6 +107,7 @@ impl Default for Config {
             follow_up_secs: follow_up(),
             flux: false,
             mic_sensitivity: 1.0,
+            whisper: true,
             speak: true,
             install_id: String::new(),
             allowed_sites: Vec::new(),
