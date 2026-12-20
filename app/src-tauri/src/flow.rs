@@ -251,6 +251,35 @@ fn run_job_outcome(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> (&'stat
 
 /// Only look at the screen for requests that are about it. "Open GitHub" doesn't need it, and
 /// skipping the screenshot and the controls list saves most of a second.
+/// What the planner is shown: the window you were in, the open windows, and that window's controls
+/// (and a screenshot when vision is on) when the request is about what is on screen.
+pub(crate) fn plan_request(shared: &Shared, text: &str, previous: Vec<String>) -> brain::PlanRequest {
+    let fg = shared.foreground.load(Ordering::SeqCst);
+    let fg_info = input::info(fg);
+    let windows: Vec<String> = input::windows().into_iter().map(|w| w.title).take(30).collect();
+    let (ui_tree, shot) = if needs_screen(text) {
+        let tree = std::thread::spawn(move || {
+            crate::uia::Uia::new()
+                .and_then(|u| u.snapshot(fg))
+                .map(|s| s.text)
+                .unwrap_or_default()
+        })
+        .join()
+        .unwrap_or_default();
+        (tree, if brain::vision() { screen::capture_jpeg_b64().ok() } else { None })
+    } else {
+        (String::new(), None)
+    };
+    brain::PlanRequest {
+        transcript: text.to_string(),
+        foreground: fg_info.map(|w| w.title).unwrap_or_default(),
+        windows,
+        ui_tree,
+        screenshot_jpeg_b64: shot,
+        previous,
+    }
+}
+
 fn needs_screen(text: &str) -> bool {
     let t = text.to_lowercase();
     [
@@ -343,46 +372,24 @@ fn job_inner(
         return Ok(Some(msg));
     }
     let said_short: String = text.chars().take(120).collect();
-    let t_screen = std::time::Instant::now();
-    let fg = shared.foreground.load(Ordering::SeqCst);
-    let fg_info = input::info(fg);
-    let windows: Vec<String> = input::windows()
-        .into_iter()
-        .map(|w| w.title)
-        .take(30)
-        .collect();
-    let (ui_tree, shot) = if needs_screen(&text) {
-        let tree = std::thread::spawn(move || {
-            crate::uia::Uia::new()
-                .and_then(|u| u.snapshot(fg))
-                .map(|s| s.text)
-                .unwrap_or_default()
-        })
-        .join()
-        .unwrap_or_default();
-        (tree, if brain::vision() { screen::capture_jpeg_b64().ok() } else { None })
-    } else {
-        (String::new(), None)
-    };
-    let screen_ms = crate::metrics::ms(t_screen);
+    // A plan drafted while you were still talking (draft.rs) is used when it was for these exact
+    // words; otherwise the screen is read and the plan asked for now.
     let t_plan = std::time::Instant::now();
-    let plan = brain::plan(
-        &shared.cfg,
-        &brain::PlanRequest {
-            transcript: text,
-            foreground: fg_info.map(|w| w.title).unwrap_or_default(),
-            windows,
-            ui_tree,
-            screenshot_jpeg_b64: shot,
-            previous,
-        },
-    )?;
+    let (plan, screen_ms, drafted) = match crate::draft::take(&text, Duration::from_secs(8)) {
+        Some(Ok(p)) => (p, 0, true),
+        _ => {
+            let t_screen = std::time::Instant::now();
+            let req = plan_request(shared, &text, previous);
+            let screen_ms = crate::metrics::ms(t_screen);
+            (brain::plan(&shared.cfg, &req)?, screen_ms, false)
+        }
+    };
     {
         let ask_ms = crate::metrics::ms(t_plan);
         crate::metrics::write(
             "plan",
             serde_json::json!({
-                "said": said_short, "screen_ms": screen_ms, "ask_ms": ask_ms, "model_ms": plan.model_ms,
+                "said": said_short, "screen_ms": screen_ms, "ask_ms": ask_ms, "model_ms": plan.model_ms, "drafted": drafted,
                 "net_ms": plan.model_ms.map(|m| ask_ms.saturating_sub(m)),
                 "agents": plan.agents.len(), "open": plan.open.is_some(),
             }),

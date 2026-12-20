@@ -23,6 +23,11 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// Flux could not be reached or refused this account: Nova-3 from here on.
+static FLUX_BAD: AtomicBool = AtomicBool::new(false);
+/// Deepgram Flux: speech recognition that ends a turn when you have finished speaking, and says a
+/// moment earlier that you probably have (EagerEndOfTurn), so the plan can be drafted.
+const FLUX_URL: &str = "wss://api.deepgram.com/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eager_eot_threshold=0.6&eot_threshold=0.75";
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// 20 ms of 16 kHz audio.
@@ -184,12 +189,22 @@ fn token(shared: &Shared) -> Result<String, String> {
     Ok(k)
 }
 
-fn connect(shared: &Shared) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+/// A stream to the speech service: Flux when it is on and reachable (true), else Nova-3 (false).
+fn connect(shared: &Shared) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, bool), String> {
     let tok = token(shared)?;
+    if shared.cfg.flux && !FLUX_BAD.load(Ordering::SeqCst) {
+        match live::connect_to(FLUX_URL, &tok) {
+            Ok(ws) => return Ok((ws, true)),
+            Err(e) => {
+                live::note(&format!("always listening: Flux not available ({}), using Nova-3", e.chars().take(120).collect::<String>()));
+                FLUX_BAD.store(true, Ordering::SeqCst);
+            }
+        }
+    }
     let wake: String = shared.cfg.wake_word.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     // The wake word and the installed apps' names, so both are heard right.
     let extra: Vec<String> = if wake.is_empty() { Vec::new() } else { vec![capital(&wake)] };
-    live::connect_best(live::URL, &extra, &tok)
+    Ok((live::connect_best(live::URL, &extra, &tok)?, false))
 }
 
 pub fn start(app: AppHandle, shared: Arc<Shared>) {
@@ -315,13 +330,16 @@ impl Ears {
     /// Streams one stretch of speech and returns what was said ("" for noise).
     fn segment(&mut self, tap: &voice::LiveTap, vad: &mut Vad, head: Vec<u8>) -> Result<String, String> {
         let started = Instant::now();
-        let mut ws = connect(&self.shared)?;
+        let (mut ws, flux) = connect(&self.shared)?;
         let connect_ms = crate::metrics::ms(started);
         let _ = ws.send(Message::Binary(head.into()));
         let mut finals: Vec<String> = Vec::new();
         let mut interim = String::new();
         let mut conf: Vec<f64> = Vec::new();
         let mut closing: Option<Instant> = None;
+        // Flux said the turn is over: the words are final, no need to wait for silence.
+        let mut turn_done = false;
+        let mut end_ms: Option<u64> = None;
         loop {
             if closing.is_none() {
                 let pcm = tap.take_pcm16();
@@ -333,6 +351,10 @@ impl Ears {
                         break;
                     }
                 }
+                if turn_done {
+                    let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
+                    break;
+                }
                 if vad.ended() || started.elapsed() > MAX_SEGMENT || paused() || self.hold_off() {
                     let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
                     closing = Some(Instant::now());
@@ -341,22 +363,62 @@ impl Ears {
             match ws.read() {
                 Ok(Message::Text(t)) => {
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) else { continue };
-                    if v.get("type").and_then(|x| x.as_str()) != Some("Results") {
-                        continue;
-                    }
-                    let alt = v.pointer("/channel/alternatives/0");
-                    let text = alt.and_then(|a| a.get("transcript")).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-                    let c = alt.and_then(|a| a.get("confidence")).and_then(|x| x.as_f64());
-                    if v.get("is_final").and_then(|b| b.as_bool()).unwrap_or(false) {
-                        if !text.is_empty() {
-                            finals.push(text);
-                            if let Some(c) = c {
-                                conf.push(c);
+                    match v.get("type").and_then(|x| x.as_str()) {
+                        // Nova-3.
+                        Some("Results") => {
+                            let alt = v.pointer("/channel/alternatives/0");
+                            let text = alt.and_then(|a| a.get("transcript")).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                            let c = alt.and_then(|a| a.get("confidence")).and_then(|x| x.as_f64());
+                            if v.get("is_final").and_then(|b| b.as_bool()).unwrap_or(false) {
+                                if !text.is_empty() {
+                                    finals.push(text);
+                                    if let Some(c) = c {
+                                        conf.push(c);
+                                    }
+                                }
+                                interim.clear();
+                                // A short pause: draft the plan while the silence is confirmed.
+                                if v.get("speech_final").and_then(|b| b.as_bool()).unwrap_or(false) {
+                                    self.draft(&finals.join(" "));
+                                }
+                            } else {
+                                interim = text;
                             }
                         }
-                        interim.clear();
-                    } else {
-                        interim = text;
+                        // Flux.
+                        Some("TurnInfo") => {
+                            let tr = v.get("transcript").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                            match v.get("event").and_then(|x| x.as_str()).unwrap_or("") {
+                                "EagerEndOfTurn" => self.draft(&tr),
+                                "TurnResumed" => crate::draft::drop_draft(),
+                                "EndOfTurn" => {
+                                    if !tr.is_empty() {
+                                        let cs: Vec<f64> = v
+                                            .get("words")
+                                            .and_then(|w| w.as_array())
+                                            .map(|ws| ws.iter().filter_map(|w| w.get("confidence").and_then(|c| c.as_f64())).collect())
+                                            .unwrap_or_default();
+                                        if !cs.is_empty() {
+                                            conf.push(cs.iter().sum::<f64>() / cs.len() as f64);
+                                        }
+                                        finals.push(tr);
+                                    }
+                                    interim.clear();
+                                    turn_done = true;
+                                    end_ms = Some(crate::metrics::ms(started));
+                                }
+                                _ => interim = tr,
+                            }
+                        }
+                        Some("Error") | Some("FatalError") => {
+                            let why = v.get("description").or(v.get("message")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            live::note(&format!("always listening: the speech service said: {}", why.chars().take(160).collect::<String>()));
+                            if flux {
+                                FLUX_BAD.store(true, Ordering::SeqCst);
+                            }
+                            break;
+                        }
+                        _ => {}
                     }
                 }
                 Ok(Message::Close(_)) => break,
@@ -378,7 +440,8 @@ impl Ears {
         crate::metrics::write(
             "ears",
             serde_json::json!({
-                "event": "segment", "ms": crate::metrics::ms(started), "connect_ms": connect_ms,
+                "event": "segment", "model": if flux { "flux" } else { "nova-3" }, "ms": crate::metrics::ms(started),
+                "connect_ms": connect_ms, "end_of_turn_ms": end_ms,
                 "words": text.split_whitespace().count(), "confidence": avg,
             }),
         );
@@ -386,6 +449,44 @@ impl Ears {
             return Ok(String::new());
         }
         Ok(text)
+    }
+
+    /// The request in `raw`, if it is one for Tandem (wake word, or a follow-up): what comes
+    /// after the wake word, cleaned of ums.
+    fn command_of(&self, raw: &str) -> Option<String> {
+        let text = crate::cleanup::clean(raw);
+        if text.split_whitespace().count() == 0 {
+            return None;
+        }
+        let wake = norm(&self.shared.cfg.wake_word);
+        let follow = self
+            .last_request
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(self.shared.cfg.follow_up_secs));
+        let cmd = if wake.is_empty() {
+            text
+        } else {
+            match after_wake(&text, &wake) {
+                Some(rest) => rest,
+                None if follow => text,
+                None => return None,
+            }
+        };
+        let cmd = cmd.trim().trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ':')).trim().to_string();
+        if cmd.is_empty() { None } else { Some(cmd) }
+    }
+
+    /// You have probably finished: draft the plan now (draft.rs), for a single request that will
+    /// go to the planner. Nothing is done on screen until the words are final.
+    fn draft(&self, raw: &str) {
+        let Some(cmd) = self.command_of(raw) else { return };
+        if is_pause(&cmd) || live::split_commands(&cmd).len() != 1 || live::open_target(&cmd).is_some() {
+            return;
+        }
+        let fg = crate::input::foreground();
+        if fg != 0 && !crate::input::is_own(fg) {
+            self.shared.foreground.store(fg, Ordering::SeqCst);
+        }
+        crate::draft::start(&self.shared, &cmd);
     }
 
     /// What was heard: a request for Tandem, or talk that isn't for it.

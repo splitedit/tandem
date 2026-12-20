@@ -39,6 +39,11 @@ pub struct Config {
     /// Seconds after a request in which you can go on without the wake word.
     #[serde(default = "follow_up")]
     pub follow_up_secs: u64,
+    /// Always listening uses Deepgram Flux, which tells Tandem the moment you have finished
+    /// speaking (and a moment earlier, so the plan can be drafted). "flux": false uses Nova-3 with
+    /// a pause of silence instead. If Flux can't be reached, Nova-3 is used by itself.
+    #[serde(default = "yes")]
+    pub flux: bool,
     /// Read Tandem's answers aloud. Set "speak": false in config.json to turn it off.
     #[serde(default = "yes")]
     pub speak: bool,
@@ -87,6 +92,7 @@ impl Default for Config {
             always_listen: true,
             wake_word: wake(),
             follow_up_secs: follow_up(),
+            flux: true,
             speak: true,
             install_id: String::new(),
             allowed_sites: Vec::new(),
