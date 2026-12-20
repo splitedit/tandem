@@ -311,6 +311,24 @@ fn request_part(text: &str, awake: bool) -> Option<String> {
     None
 }
 
+/// A short request that is clearly complete ("click Sign in", "Remy, press enter"), so the end of
+/// speech can be called sooner. Not when the last word leads on ("click the", "open Chrome and").
+fn short_command_done(text: &str) -> bool {
+    let t = crate::cleanup::clean(text);
+    let n = norm(&t);
+    let words: Vec<&str> = n.split_whitespace().collect();
+    if words.is_empty() || words.len() > 8 {
+        return false;
+    }
+    let last = *words.last().unwrap_or(&"");
+    if matches!(last, "and" | "then" | "the" | "a" | "an" | "on" | "to" | "in" | "of" | "for" | "with" | "click" | "press" | "type" | "search" | "open" | "my" | "this" | "that" | "remy" | "tandem") {
+        return false;
+    }
+    let body = after_wake(&t, &norm(&wake_name())).unwrap_or(t.clone());
+    shape(&body, true).is_some_and(|(v, rest)| !matches!(v.as_str(), "type" | "write" | "dictate" | "search" | "google" | "send" | "email" | "reply") && !rest.trim().is_empty())
+        || is_small_talk(&body)
+}
+
 /// "Remy, sleep", "that's all": the awake window ends.
 fn is_sleep(cmd: &str) -> bool {
     matches!(
@@ -520,6 +538,12 @@ impl Vad {
 
     fn started(&self) -> bool {
         self.recent.iter().filter(|s| **s).count() >= START_FRAMES
+    }
+
+    /// A short, complete command ("click Sign in", "press enter") ends after 0.36 s of quiet
+    /// instead of 0.9 s.
+    fn ended_short(&self) -> bool {
+        self.quiet >= 18
     }
 
     fn ended(&self) -> bool {
@@ -914,7 +938,11 @@ impl Ears {
                     break;
                 }
                 noise = !heard_any && started.elapsed() > NO_WORDS_GIVE_UP;
-                if noise || vad.ended() || started.elapsed() > MAX_SEGMENT || paused() || self.hold_off() {
+                let short_done = vad.ended_short() && {
+                    let so_far = format!("{} {}", finals.join(" "), interim);
+                    short_command_done(&so_far)
+                };
+                if noise || short_done || vad.ended() || started.elapsed() > MAX_SEGMENT || paused() || self.hold_off() {
                     let end = if flux { r#"{"type":"CloseStream"}"# } else { r#"{"type":"Finalize"}"# };
                     if ws.send(Message::Text(end.into())).is_err() {
                         alive = false;
@@ -1141,7 +1169,9 @@ impl Ears {
         if joined.trim().is_empty() {
             return;
         }
-        if unfinished(&joined) && joined.split_whitespace().count() < 40 {
+        // A short, complete command ("click Sign in" with no full stop) is acted on now, not after
+        // a second of quiet.
+        if unfinished(&joined) && joined.split_whitespace().count() < 40 && !short_command_done(&joined) {
             self.pending = Some((joined, Instant::now()));
             return;
         }
@@ -1251,6 +1281,12 @@ impl Ears {
                 let c = cmds[self.early_sent].trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
                 let safe = live::open_target(&c).is_some() || crate::web::url_for(&c).is_some();
                 if !safe {
+                    // A click on one control named exactly, nothing risky: done now, before you finish.
+                    if crate::quick::act_early(&self.shared, &c) {
+                        self.early_sent += 1;
+                        self.last_request = Some(Instant::now());
+                        continue;
+                    }
                     break;
                 }
                 self.early_sent += 1;
@@ -1528,6 +1564,10 @@ mod tests {
         assert_eq!(request_part("It's you. Click on the Join Glitch option.", true).as_deref(), Some("Click on the Join Glitch option."));
         assert_eq!(request_part("who is Charles?", true), None);
         assert!(is_small_talk("Did you hear me?"));
+        assert!(short_command_done("Press enter."));
+        assert!(short_command_done("Click on join glitch"));
+        assert!(!short_command_done("Click on the"));
+        assert!(!short_command_done("Type hello there"));
     }
 
     #[test]

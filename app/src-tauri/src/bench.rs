@@ -1,6 +1,6 @@
 //! The benchmark: say or type "run benchmark" and Tandem runs a set list of jobs one after another,
 //! times each, and writes %APPDATA%\Tandem\bench-<time>.csv (job, seconds, how it ended, what Tandem
-//! said). The list is %APPDATA%\Tandem\benchmarks.json, written with 20 safe starter jobs the first
+//! said). The list is %APPDATA%\Tandem\benchmarks.json, written with 23 safe starter jobs the first
 //! time: edit it to add your own (Premiere jobs, for example). Esc stops the benchmark.
 //! Every step of every job is also in metrics.jsonl, so slow jobs can be taken apart afterwards.
 use crate::state::Shared;
@@ -24,8 +24,11 @@ const NEEDS_AGENT: [&str; 7] = [
     "settings version", "notepad date",
 ];
 
+/// Jobs added in build 96 to time clicks done with no AI; also added to a list written earlier.
+const ADDED_96: [&str; 3] = ["chrome click", "chrome back", "settings click"];
+
 /// Safe starter jobs: nothing is sent, bought or deleted. Several open apps, so close them after.
-const DEFAULT_TASKS: [(&str, &str); 20] = [
+const DEFAULT_TASKS: [(&str, &str); 23] = [
     ("open notepad", "open Notepad"),
     ("notepad type", "open Notepad and type hello world"),
     ("notepad write note", "open Notepad and write a two line note about the weather in Lagos"),
@@ -35,12 +38,15 @@ const DEFAULT_TASKS: [(&str, &str); 20] = [
     ("youtube search", "search YouTube for lofi music"),
     ("chrome search", "open Chrome and search for jollof rice recipe"),
     ("chrome site", "open Chrome and go to github.com"),
+    ("chrome click", "click the search bar"),
+    ("chrome back", "go back"),
     ("wikipedia search", "open wikipedia.org and search for Lagos"),
     ("question", "what is the capital of Ghana"),
     ("explorer downloads", "open File Explorer and go to my Downloads folder"),
     ("make folder", "make a folder called Tandem Bench on my desktop"),
     ("paint rectangle", "open Paint and draw a rectangle"),
     ("settings version", "open Settings and tell me my Windows version"),
+    ("settings click", "click Bluetooth & devices"),
     ("open task manager", "open Task Manager"),
     ("open snipping tool", "open Snipping Tool"),
     ("open store", "open the Microsoft Store"),
@@ -85,6 +91,23 @@ pub fn load() -> Vec<Task> {
             })
             .collect();
         if !v.is_empty() {
+            // Click jobs added in build 96 go into an older list too, after the job they follow.
+            let mut v = v;
+            let mut added = false;
+            for (i, d) in defaults.iter().enumerate() {
+                if !ADDED_96.contains(&d.name.as_str()) || v.iter().any(|t| t.name == d.name) {
+                    continue;
+                }
+                let after = if i > 0 { defaults[i - 1].name.clone() } else { String::new() };
+                let at = v.iter().position(|t| t.name == after).map(|k| k + 1).unwrap_or(v.len());
+                v.insert(at, d.clone());
+                added = true;
+            }
+            if added {
+                if let Ok(s) = serde_json::to_string_pretty(&v) {
+                    let _ = std::fs::write(&p, s);
+                }
+            }
             return v;
         }
     }
@@ -190,7 +213,7 @@ mod tests {
 
     #[test]
     fn twenty_starter_jobs() {
-        assert_eq!(defaults().len(), 20);
+        assert_eq!(defaults().len(), 23);
         assert_eq!(defaults().iter().filter(|t| t.needs_agent).count(), 7);
     }
 }

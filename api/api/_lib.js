@@ -9,6 +9,9 @@
 //   LLM_BASE_URL        optional override of the chat completions base URL, e.g. https://api.deepseek.com
 //   PLAN_MODEL          model that plans the job (default deepseek-flash / claude-sonnet-5-5)
 //   STEP_MODEL          model that does one action per step (default deepseek-flash / claude-haiku-5-5)
+//   QUICK_MODEL         optional: a smaller, faster model for one simple move such as "click Sign in"
+//   LLM_STREAM          false to switch off streamed answers (on by default: a step is acted on the moment
+//                       its JSON is complete)
 //   LLM_EXTRA_BODY     optional JSON merged into the request, e.g. {"thinking":{"type":"disabled"}} to switch off
 //                       a reasoning model's thinking (faster, and no empty answers)
 //   LLM_VISION          true to send screenshots (default: only for anthropic). Leave off for text-only models.
@@ -78,6 +81,9 @@ function defaultModel(role) {
 }
 
 function pickModel(role) {
+  // QUICK_MODEL (optional): a small, fast model for one simple move ("click Sign in"); without it the
+  // step model is used.
+  if (role === 'quick') return process.env.QUICK_MODEL || pickModel('step');
   const v = role === 'plan' ? process.env.PLAN_MODEL : process.env.STEP_MODEL;
   return v || defaultModel(role);
 }
@@ -139,6 +145,95 @@ async function post(url, headers, body, ms, model) {
   return j;
 }
 
+// The first complete JSON object in `text` (braces counted outside strings), or null while it is
+// still arriving.
+function firstObject(text) {
+  const a = text.indexOf('{');
+  if (a < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = a; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === '{') depth++;
+    else if (c === '}') {
+      depth--;
+      if (depth === 0) return text.slice(a, i + 1);
+    }
+  }
+  return null;
+}
+
+// Like post(), but streamed: the answer is read as it is written and the call is cut off the moment
+// the JSON object is complete, so nothing waits for the model to wind down. Returns the raw text.
+async function postStream(url, headers, body, ms, model, anthropic) {
+  const t0 = Date.now();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  let r;
+  try {
+    r = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...body, stream: true }), signal: ctl.signal });
+  } catch (e) {
+    clearTimeout(timer);
+    if (ctl.signal.aborted || (e && e.name === 'AbortError')) throw new ModelError(`${providerName()} (${model}) did not answer within ${Math.round(ms / 1000)} s`, 'timeout');
+    throw new ModelError(`${providerName()} (${model}) connection failed: ${(e && e.message) || e}`, 'network');
+  }
+  if (!r.ok || !r.body) {
+    clearTimeout(timer);
+    const t = await r.text().catch(() => '');
+    const kind = r.status === 429 ? 'busy' : r.status >= 500 ? 'server' : 'client';
+    throw new ModelError(`${providerName()} (${model}) error ${r.status}: ${t.slice(0, 300)}`, kind);
+  }
+  const dec = new TextDecoder();
+  let buf = '';
+  let out = '';
+  let finish = null;
+  try {
+    for await (const chunk of r.body) {
+      buf += dec.decode(chunk, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') continue;
+        let ev;
+        try { ev = JSON.parse(data); } catch (_) { continue; }
+        if (anthropic) {
+          if (ev.type === 'content_block_delta' && ev.delta && typeof ev.delta.text === 'string') out += ev.delta.text;
+          if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason) finish = ev.delta.stop_reason;
+        } else {
+          const ch = (ev.choices || [])[0] || {};
+          if (ch.delta && typeof ch.delta.content === 'string') out += ch.delta.content;
+          if (ch.finish_reason) finish = ch.finish_reason;
+        }
+      }
+      const obj = firstObject(out);
+      if (obj) {
+        ctl.abort();
+        console.log('LLM_STREAM ' + JSON.stringify({ model, ms: Date.now() - t0, chars: obj.length, early: true }));
+        return { raw: obj, finish: 'json_complete' };
+      }
+    }
+  } catch (e) {
+    if (!(ctl.signal.aborted && firstObject(out))) {
+      if (ctl.signal.aborted) throw new ModelError(`${providerName()} (${model}) did not answer within ${Math.round(ms / 1000)} s`, 'timeout');
+      throw new ModelError(`${providerName()} (${model}) stream broke: ${(e && e.message) || e}`, 'network');
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return { raw: out, finish };
+}
+
 // One line per model call, so Vercel's logs show what each call cost and whether the prompt cache hit.
 // Search the logs for LLM_USAGE. DeepSeek reports cache_hit / cache_miss (input tokens read from the
 // cache vs not); Anthropic reports cache_read / cache_write. Missing fields are simply left out.
@@ -188,20 +283,26 @@ function parseAnswer(raw, finish, model, alt) {
 
 // One model call that must answer with a single JSON object. Works with Anthropic or any
 // OpenAI-style API (DeepSeek by default). Pick the models with PLAN_MODEL and STEP_MODEL.
-async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nudge, repair, temperature }) {
+async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nudge, repair, temperature, stream }) {
   const p = provider();
   const sys = system + (nudge ? JSON_NUDGE : '');
   if (p === 'anthropic') {
-    const j = await post('https://api.anthropic.com/v1/messages', {
-      'x-api-key': process.env.ANTHROPIC_API_KEY || '',
-      'anthropic-version': '2023-06-01',
-      'content-type': 'application/json',
-    }, {
+    const body = {
       model,
       max_tokens: maxTokens || 800,
       system: [{ type: 'text', text: sys, cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: anthropicContent(content) }, ...repairTurns(repair)],
-    }, timeoutMs, model);
+    };
+    const hdr = {
+      'x-api-key': process.env.ANTHROPIC_API_KEY || '',
+      'anthropic-version': '2023-06-01',
+      'content-type': 'application/json',
+    };
+    if (stream) {
+      const s = await postStream('https://api.anthropic.com/v1/messages', hdr, body, timeoutMs, model, true);
+      return parseAnswer(s.raw, s.finish, model);
+    }
+    const j = await post('https://api.anthropic.com/v1/messages', hdr, body, timeoutMs, model);
     const raw = (j.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
     return parseAnswer(raw, j.stop_reason, model);
   }
@@ -218,7 +319,7 @@ async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nu
     else if (b.type === 'image' && vision) parts.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b.source.data } });
   }
   const userContent = vision ? parts : parts.map((x) => x.text).join('\n');
-  const j = await post(base + '/chat/completions', { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, {
+  const oaBody = {
     model,
     max_tokens: maxTokens || 800,
     temperature: temperature || 0,
@@ -229,7 +330,13 @@ async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nu
       { role: 'user', content: userContent },
       ...repairTurns(repair),
     ],
-  }, timeoutMs, model);
+  };
+  const oaHdr = { authorization: 'Bearer ' + key, 'content-type': 'application/json' };
+  if (stream) {
+    const s = await postStream(base + '/chat/completions', oaHdr, oaBody, timeoutMs, model, false);
+    return parseAnswer(s.raw, s.finish, model);
+  }
+  const j = await post(base + '/chat/completions', oaHdr, oaBody, timeoutMs, model);
   const ch = (j.choices || [])[0] || {};
   const msg = ch.message || {};
   return parseAnswer(String(msg.content || ''), ch.finish_reason, model, msg.reasoning_content);

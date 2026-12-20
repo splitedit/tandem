@@ -1110,14 +1110,11 @@ fn click_wait_ms(history: &[String]) -> u64 {
     }
 }
 
-/// Waits in small slices, so Stop still works at once.
+/// Waits after a click until the screen has reacted, not for a fixed time (see screen::wait_change).
+/// `ms` is the longest wait. Stop still works at once.
 fn wait_after_click(shared: &Shared, run_id: u64, ms: u64) {
-    let mut left = ms;
-    while left > 0 && !shared.cancelled(run_id) {
-        let d = left.min(100);
-        std::thread::sleep(Duration::from_millis(d));
-        left -= d;
-    }
+    let (took, changed) = crate::screen::wait_change(ms, &|| shared.cancelled(run_id));
+    crate::metrics::write("click_wait", serde_json::json!({ "ms": took, "changed": changed }));
 }
 
 /// A cheap fingerprint of the controls list, to tell whether the screen changed.
@@ -2405,6 +2402,7 @@ fn agent_inner(
     let mut win = find_or_launch(spec, run_id, shared)?;
     let _working = WorkingIn::new(win.hwnd);
     crate::learn::give(shared, &win, history);
+    crate::replay::app(&win.title);
     let cfg = &shared.cfg;
     brain::log(
         cfg,
@@ -2467,6 +2465,8 @@ fn agent_inner(
     let mut last_kind = String::new();
     let mut recent: Vec<String> = Vec::new();
     let mut look_next = false;
+    // The last move clicked a bare point on the screenshot (not a control from the list).
+    let mut last_point_click = false;
     let mut last_nodes = usize::MAX;
     // How much the last screenshot was shrunk, so clicks on it land on the real screen.
     let mut shot_map = Shot::NONE;
@@ -2601,7 +2601,16 @@ fn agent_inner(
         let browser = input::is_browser_title(&win.title);
         // A dialog of the app (Save as, a "replace?" question) is read first, so its controls show.
         let dialog = input::dialog_of(win.hwnd);
-        let want_shot = brain::vision() && (look_next || step_no == 0 || !browser || last_nodes < 40);
+        // Apps drawn on a canvas (Paint, editors) always need the picture; a normal app whose controls
+        // list was rich last time doesn't, unless the agent asks to look or clicked a bare point.
+        let canvas = {
+            let t = win.title.to_lowercase();
+            ["paint", "premiere", "capcut", "photoshop", "illustrator", "canva", "figma", "after effects", "davinci", "blender", "game", "obs"]
+                .iter()
+                .any(|c| t.contains(c))
+        };
+        let rich = last_nodes >= 60 && !canvas && !last_point_click;
+        let want_shot = brain::vision() && (look_next || step_no == 0 || ((!browser && !rich) || last_nodes < 40));
         let (snap, shot_result) = std::thread::scope(|sc| {
             // The display the agent's window is on, so clicks are right on a second monitor too.
             let centre = (win.x + win.w / 2, win.y + win.h / 2);
@@ -2801,6 +2810,7 @@ fn agent_inner(
                 },
             )?,
         };
+        last_point_click = action.id.is_none() && action.x.is_some() && action.y.is_some();
         {
             // The older screen loop: only the time spent asking is recorded here.
             let ask_ms = crate::metrics::ms(t_ask);
@@ -3560,6 +3570,16 @@ fn agent_inner(
             other => Err(format!("unknown action {other}")),
         };
         let first_ok = result.is_ok();
+        if first_ok {
+            crate::replay::step(
+                &action.kind,
+                target.as_ref(),
+                if action.kind == "scroll" { action.direction.as_deref() } else { action.text.as_deref() },
+                action.keys.as_deref(),
+                action.id.is_none(),
+                action.risky,
+            );
+        }
         if first_ok && action.kind == "type" {
             if let Some(k) = big_text_key(action.text.as_deref().unwrap_or("")) {
                 typed_big.push(k);
@@ -3657,6 +3677,7 @@ fn agent_inner(
                 }
                 match quick(shared, &win, next, shot_map, &uia) {
                     Ok(s) => {
+                        crate::replay::step(&next.kind, None, next.text.as_deref(), next.keys.as_deref(), next.id.is_none(), next.risky);
                         if let Some(k) = then_key {
                             typed_big.push(k);
                         }

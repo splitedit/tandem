@@ -19,6 +19,9 @@ mod input;
 mod learn;
 mod live;
 mod macros;
+mod quick;
+mod replay;
+mod chrome_setup;
 mod metrics;
 mod record;
 mod screen;
@@ -132,6 +135,8 @@ fn main() {
             sched::start(app.handle().clone(), shared.clone());
             telegram::start(app.handle().clone(), shared.clone());
             ears::start(app.handle().clone(), shared.clone());
+            quick::start_map(shared.clone());
+            chrome_setup::start(app.handle().clone(), shared.clone());
             // No key ships in the installer: say so once at start, where the person can see it.
             if shared.cfg.api_key.is_empty() {
                 live::note(brain::NO_KEY);

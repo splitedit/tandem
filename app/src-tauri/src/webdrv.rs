@@ -234,6 +234,7 @@ pub fn run(
             "{name}: could not drive Chrome directly ({}). To let Tandem work inside your own Chrome, open chrome://inspect/#remote-debugging in Chrome, turn remote debugging on, and allow Chrome's prompt the first time. Using the screenshot method for now.",
             tools::short(&e, 160)
         ));
+        crate::chrome_setup::nudge(app);
         return Err(format!("{FALLBACK} Chrome is not open for direct control: {}", tools::short(&e, 160)));
     }
     let mut sess = sess;

@@ -229,7 +229,13 @@ module.exports = async (req, res) => {
     const content = [{ type: 'text', text: stableText, cache: true }, { type: 'text', text: changingText }];
     if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));
     const t0 = Date.now();
-    const a = await claudeJson({ model: pickModel('step'), system: driver ? DESK_SYSTEM : SYSTEM, content, maxTokens: 420 });
+    // One simple move ("click Sign in", "press enter") on a first step goes to the quick model, with
+    // less room to write; every answer is streamed and cut off the moment its JSON is complete.
+    const goal = String(b.goal || '').trim();
+    const quick = goal.split(/\s+/).length <= 14 && !(Array.isArray(b.history) && b.history.length > 2) &&
+      /^(click|press|select|pick|choose|tap|scroll|clear|hit|open the|go back|focus)\b/i.test(goal);
+    const stream = String(process.env.LLM_STREAM || 'true').toLowerCase() !== 'false';
+    const a = await claudeJson({ model: pickModel(quick ? 'quick' : 'step'), system: driver ? DESK_SYSTEM : SYSTEM, content, maxTokens: quick ? 260 : 420, stream });
     // The AI's own time (retries included), so the app can tell it apart from network time.
     const modelMs = Date.now() - t0;
     const id = num(a.id);

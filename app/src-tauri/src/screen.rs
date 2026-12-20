@@ -5,7 +5,7 @@ use base64::Engine;
 
 /// Widest the picture is sent. Wider means small buttons stay readable, so the AI points more
 /// accurately; narrower means a quicker upload.
-pub const MAX_W: u32 = 1400;
+pub const MAX_W: u32 = 1200;
 
 /// The picture for planning: the display the mouse is on.
 pub fn capture_jpeg_b64() -> Result<String, String> {
@@ -75,10 +75,60 @@ pub fn capture_grid(point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32
         .collect();
     let rgb = DynamicImage::ImageRgba8(img).to_rgb8();
     let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 60)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 55)
         .encode_image(&rgb)
         .map_err(|e| e.to_string())?;
     Ok((base64::engine::general_purpose::STANDARD.encode(out), scale, origin, grid))
+}
+
+/// Only the coarse brightness grid of the display that holds `point`: no picture is encoded, so it
+/// is cheap enough to take every 100 ms while waiting for the screen to react to a click.
+#[cfg(windows)]
+pub fn grid_at(point: (i32, i32)) -> Option<Vec<u8>> {
+    use image::imageops::FilterType;
+    let m = xcap::Monitor::from_point(point.0, point.1).ok()?;
+    let img = m.capture_image().ok()?;
+    let small = image::imageops::resize(&img, GRID_W * 4, GRID_H * 4, FilterType::Nearest);
+    let grid = image::imageops::resize(&small, GRID_W, GRID_H, FilterType::Triangle);
+    Some(grid.pixels().map(|p| ((u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000) as u8).collect())
+}
+
+/// Waits until the screen under the mouse has reacted to a click or key: it is checked every 100 ms,
+/// and the wait ends once it changed and then held still for 0.2 s, or after 0.7 s with no change at
+/// all (it changed before the first look, or nothing needed redrawing), or after `max_ms`. Returns how
+/// long it waited and whether anything changed.
+pub fn wait_change(max_ms: u64, cancelled: &dyn Fn() -> bool) -> (u64, bool) {
+    let started = std::time::Instant::now();
+    let point = crate::input::cursor_pos().unwrap_or((0, 0));
+    let Some(first) = grid_at(point) else {
+        // No way to look: a short fixed wait.
+        let mut left = max_ms.min(800);
+        while left > 0 && !cancelled() {
+            let d = left.min(100);
+            std::thread::sleep(std::time::Duration::from_millis(d));
+            left -= d;
+        }
+        return (started.elapsed().as_millis() as u64, false);
+    };
+    let mut prev = first.clone();
+    let mut changed = false;
+    let mut still = 0;
+    while (started.elapsed().as_millis() as u64) < max_ms && !cancelled() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let Some(now) = grid_at(point) else { break };
+        if cells_changed(&first, &now) >= 3 {
+            changed = true;
+        }
+        still = if cells_changed(&prev, &now) < 2 { still + 1 } else { 0 };
+        if changed && still >= 2 {
+            break;
+        }
+        if !changed && started.elapsed().as_millis() >= 700 {
+            break;
+        }
+        prev = now;
+    }
+    (started.elapsed().as_millis() as u64, changed)
 }
 
 /// Writes a line to the log the first time only, so the log says what the screen looks like
@@ -101,6 +151,11 @@ pub fn main_display() -> Option<(u32, u32, f32)> {
         .find(|m| m.is_primary().unwrap_or(false))
         .or_else(|| monitors.first())?;
     Some((m.width().ok()?, m.height().ok()?, m.scale_factor().unwrap_or(1.0)))
+}
+
+#[cfg(not(windows))]
+pub fn grid_at(_point: (i32, i32)) -> Option<Vec<u8>> {
+    None
 }
 
 #[cfg(not(windows))]

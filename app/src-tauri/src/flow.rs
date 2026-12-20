@@ -381,6 +381,19 @@ fn job_inner(
         shared.talk_push(format!("Tandem: {msg}"));
         return Ok(Some(msg));
     }
+    // "Click Sign in", "press enter", "pick the sixth one", "scroll down", "go back": matched against
+    // the controls in the window in front and done here, with no AI.
+    if let Some(r) = crate::quick::run(shared, &text) {
+        let msg = match &r { Ok(m) | Err(m) => m.clone() };
+        shared.talk_push(format!("Tandem: {msg}"));
+        return r.map(Some);
+    }
+    // A job that worked before, for exactly these words: its moves are done again, with no AI.
+    if let Some(r) = crate::replay::run(shared, &text) {
+        let msg = match &r { Ok(m) | Err(m) => m.clone() };
+        shared.talk_push(format!("Tandem: {msg}"));
+        return r.map(Some);
+    }
     // Jobs Windows can do directly (a folder, the Windows version, a sum in Calculator, "open Notepad
     // and type ..."): done here, with no AI and no clicking through windows.
     if let Some(r) = crate::direct::run(&text) {
@@ -454,7 +467,14 @@ fn job_inner(
     let job_uid = crate::state::new_uid();
     shared.job_started(&job_uid);
     AGENT_RUNS.fetch_add(1, Ordering::SeqCst);
+    let research = plan.agents.iter().any(|a| a.goal.trim_start().to_uppercase().starts_with("RESEARCH:"));
+    crate::replay::arm(&text, if research { 0 } else { plan.agents.len() });
     let (ok, total, notes) = agents::run(app, shared, run_id, &job_uid, plan.agents);
+    if ok == total && !shared.cancelled(run_id) {
+        crate::replay::commit();
+    } else {
+        crate::replay::disarm();
+    }
     if shared.cancelled(run_id) {
         return Ok(None);
     }
