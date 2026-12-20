@@ -1,13 +1,12 @@
 // Where the app finds its server. The AI keys live on the server, never in the app.
 // %APPDATA%\Tandem\config.json: {"api_base": "https://your-app.vercel.app", "api_key": "..."}
 // TANDEM_API and TANDEM_KEY override the file (handy while developing).
-// If there is no file, the built-in defaults below are used, so a fresh install just works.
-// PRIVATE TEST BUILD ONLY: the default key is readable by anyone who has the installer.
-// Replace it with per-user sign-in before any public release.
+// The server address has a built-in default. The server key does not: it must come from
+// config.json or TANDEM_KEY, so no key ships inside the installer. Without one, every server call
+// fails with a message that says where to put it.
 use serde::Deserialize;
 
 const DEFAULT_API: &str = "https://tandem-one-gamma.vercel.app";
-const DEFAULT_KEY: &str = "tandem-5DUw3p7Tjs23UdiuHP2f8ecHrY2Ykg5gIr-_AwCEDf8";
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
@@ -24,9 +23,9 @@ pub struct Config {
     /// Worked out from `mouse_off` when the file is read; the rest of the app asks this.
     #[serde(skip_deserializing, default = "yes")]
     pub allow_mouse: bool,
-    /// TEST MODE (on for now): no step limit and no loop stopping, so an agent keeps going until it
-    /// finishes, fails, or you press Esc. Set "unlimited": false in config.json for normal limits.
-    #[serde(default = "yes")]
+    /// TEST MODE (off by default): no step limit and no loop stopping, so an agent keeps going until
+    /// it finishes, fails, or you press Esc. Set "unlimited": true in config.json to turn it on.
+    #[serde(default)]
     pub unlimited: bool,
     /// Read Tandem's answers aloud. Set "speak": false in config.json to turn it off.
     #[serde(default = "yes")]
@@ -64,7 +63,7 @@ impl Default for Config {
             api_key: String::new(),
             mouse_off: false,
             allow_mouse: true,
-            unlimited: true,
+            unlimited: false,
             speak: true,
             install_id: String::new(),
             allowed_sites: Vec::new(),
@@ -98,9 +97,7 @@ pub fn load() -> Config {
     if cfg.api_base.trim().is_empty() {
         cfg.api_base = DEFAULT_API.to_string();
     }
-    if cfg.api_key.trim().is_empty() {
-        cfg.api_key = DEFAULT_KEY.to_string();
-    }
+    cfg.api_key = cfg.api_key.trim().to_string();
     cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
     cfg.allow_mouse = !cfg.mouse_off;
     cfg.install_id = install_id();

@@ -57,11 +57,17 @@ pub fn warm(cfg: &Config) {
     }
 }
 
+/// Shown when there is no server key: the installer carries none, so it has to be added once.
+pub const NO_KEY: &str = "Tandem has no server key. Add \"api_key\": \"your key\" to %APPDATA%\\Tandem\\config.json, then restart Tandem.";
+
 fn url(cfg: &Config, path: &str) -> Result<String, String> {
     if cfg.api_base.is_empty() {
         return Err(
             "Tandem has no server set. Add api_base to %APPDATA%\\Tandem\\config.json".into(),
         );
+    }
+    if cfg.api_key.is_empty() {
+        return Err(NO_KEY.into());
     }
     Ok(format!("{}{}", cfg.api_base, path))
 }

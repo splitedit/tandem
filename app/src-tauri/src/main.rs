@@ -121,6 +121,15 @@ fn main() {
             tools::health_check_in_background();
             sched::start(app.handle().clone(), shared.clone());
             telegram::start(app.handle().clone(), shared.clone());
+            // No key ships in the installer: say so once at start, where the person can see it.
+            if shared.cfg.api_key.is_empty() {
+                live::note(brain::NO_KEY);
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    ui::pill(&h, "error", brain::NO_KEY, 0);
+                });
+            }
             // Closing the Agents window only hides it, so the tray can open it again.
             if let Some(w) = tauri::Manager::get_webview_window(app, "agents") {
                 let w2 = w.clone();

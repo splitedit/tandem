@@ -197,13 +197,34 @@ pub fn needs_ok(label: &str, extra: &[String]) -> bool {
     const WORDS: [&str; 28] = [
         "buy", "pay", "pay now", "purchase", "checkout", "check out", "place order", "order now", "send", "send now",
         "delete", "delete forever", "remove account", "publish", "post", "tweet", "reply all", "transfer", "withdraw",
-        "subscribe", "donate", "book now", "reserve", "confirm purchase", "confirm order", "confirm payment", "sign", "empty trash",
+        "subscribe", "donate", "book now", "reserve", "confirm purchase", "confirm order", "confirm payment", "empty trash",
+        // Signing a document, never "Sign in", "Sign up" or "Sign out".
+        "sign document", "sign contract", "sign agreement", "sign here", "sign now", "sign and submit", "e sign", "esign",
+        "add signature", "adopt and sign",
     ];
     let l = label.to_lowercase();
     let words: Vec<String> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
     let joined = format!(" {} ", words.join(" "));
     WORDS.iter().map(|w| w.to_string()).chain(extra.iter().map(|w| w.to_lowercase()))
         .any(|w| !w.trim().is_empty() && joined.contains(&format!(" {} ", w.trim())))
+}
+
+/// Enter in a message, reply, comment or post box sends it, so it waits for the person's OK the same
+/// way a Send button does. `keys` is what the agent presses; `box_name` is the box it last typed
+/// into or clicked.
+pub fn enter_sends(keys: &str, box_name: &str) -> bool {
+    let k = keys.to_lowercase();
+    let enter = k.split(|c: char| c.is_whitespace() || c == '+').any(|p| p == "enter" || p == "return");
+    if !enter {
+        return false;
+    }
+    let b = format!(" {} ", box_name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    [
+        " message ", " messages ", " reply ", " comment ", " chat ", " tweet ", " post ", " compose ", " send ",
+        " write a message ", " type a message ", " whatsapp ", " dm ", " email ", " review ",
+    ]
+    .iter()
+    .any(|w| b.contains(w))
 }
 
 pub fn short(s: &str, n: usize) -> String {
@@ -262,5 +283,31 @@ fn check_browser() {
             short(out.stderr.trim(), 200)
         )),
         Err(e) => crate::live::note(&format!("tools: agent-browser not available, using the old way: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::*;
+
+    #[test]
+    fn sign_in_is_not_signing() {
+        assert!(!needs_ok("Sign in", &[]));
+        assert!(!needs_ok("Sign up for free", &[]));
+        assert!(!needs_ok("Sign out", &[]));
+        assert!(needs_ok("Sign document", &[]));
+        assert!(needs_ok("E-sign", &[]));
+        assert!(needs_ok("Send", &[]));
+        assert!(needs_ok("Place order", &[]));
+    }
+
+    #[test]
+    fn enter_in_a_message_box_needs_ok() {
+        assert!(enter_sends("enter", "Type a message"));
+        assert!(enter_sends("ctrl+enter", "Reply"));
+        assert!(enter_sends("Enter", "Add a comment..."));
+        assert!(!enter_sends("enter", "Search"));
+        assert!(!enter_sends("enter", "Address and search bar"));
+        assert!(!enter_sends("tab", "Type a message"));
     }
 }

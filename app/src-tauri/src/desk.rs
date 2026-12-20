@@ -391,6 +391,8 @@ fn run_inner(
     let mut stuck_key = String::new();
     let mut stuck_n = 0usize;
     let mut asks_in_row = 0usize;
+    // The box the agent last typed into or clicked, so Enter there can be checked like a Send button.
+    let mut last_box = String::new();
     let mut lookups = 0usize;
     let mut first = true;
     // Big apps (Slack, VS Code) are read as a short map and drilled into, instead of a long list
@@ -576,7 +578,13 @@ fn run_inner(
         }
 
         // Buy, Pay, Send, Delete and the like always wait for the person's OK, whatever the AI said.
-        let guarded = kind == "click" && tools::needs_ok(&ctl.as_ref().map(|c| c.name.clone()).unwrap_or_default(), &cfg.confirm_words);
+        if matches!(kind, "click" | "type" | "set" | "focus") {
+            if let Some(c) = &ctl {
+                last_box = c.name.clone();
+            }
+        }
+        let guarded = (kind == "click" && tools::needs_ok(&ctl.as_ref().map(|c| c.name.clone()).unwrap_or_default(), &cfg.confirm_words))
+            || (kind == "press" && tools::enter_sends(&action.keys.clone().or(action.text.clone()).unwrap_or_default(), &last_box));
         if (action.risky || guarded) && !matches!(kind, "done" | "fail" | "ask") {
             let q = action.question.clone().unwrap_or_else(|| format!("{name} wants to: {label}. OK?"));
             show_window("waiting");

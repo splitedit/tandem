@@ -257,6 +257,8 @@ pub fn run(
     let mut stuck_key = String::new();
     let mut stuck_n = 0usize;
     let mut asks_in_row = 0usize;
+    // The box the agent last typed into or clicked, so Enter there can be checked like a Send button.
+    let mut last_box = String::new();
     let mut lookups = 0usize;
 
     for step_no in 0..cap {
@@ -349,7 +351,13 @@ pub fn run(
             continue;
         }
         // Buy, Pay, Send, Delete and the like always wait for the person's OK, whatever the AI said.
-        let guarded = matches!(kind, "click" | "press") && (tools::needs_ok(&el, &cfg.confirm_words) || (kind == "press" && tools::needs_ok(&action.keys.clone().unwrap_or_default(), &cfg.confirm_words)));
+        if matches!(kind, "click" | "type" | "set" | "focus") && !el.is_empty() {
+            last_box = el.clone();
+        }
+        let guarded = matches!(kind, "click" | "press")
+            && (tools::needs_ok(&el, &cfg.confirm_words)
+                || (kind == "press" && tools::needs_ok(&action.keys.clone().unwrap_or_default(), &cfg.confirm_words))
+                || (kind == "press" && tools::enter_sends(&action.keys.clone().unwrap_or_default(), &last_box)));
         if (action.risky || guarded) && !matches!(kind, "done" | "fail" | "ask") {
             let q = action.question.clone().unwrap_or_else(|| format!("{name} wants to press \"{}\" on {}. OK?", if el.is_empty() { label.clone() } else { el.clone() }, host(&origin)));
             show(&title, "waiting", None);
