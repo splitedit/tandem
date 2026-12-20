@@ -274,6 +274,140 @@ fn is_sleep(cmd: &str) -> bool {
     )
 }
 
+/// Whisper's known inventions on short or quiet audio: never taken as your words.
+const WHISPER_INVENTIONS: &[&str] = &[
+    "thank you", "thank you so much", "thanks for watching", "thank you for watching", "thanks for watching and see you next time",
+    "please subscribe", "subscribe", "like and subscribe", "bye", "bye bye", "you", "peace", "the end", "thank you very much",
+];
+
+/// True when Whisper's words are one of its known inventions, or end with one that the live
+/// words don't have ("Thank you for watching!").
+fn is_invention(whisper: &str, live: &str) -> bool {
+    let w = norm(whisper);
+    let l = norm(live);
+    WHISPER_INVENTIONS.iter().any(|x| w == *x || (w.ends_with(x) && x.split(' ').count() > 1 && !l.contains(x)))
+}
+
+/// Where the words of a search or of typing start in `text` (after "search for ", "type "...),
+/// as a byte position, with the verb found. Only for plain (ASCII-case) text.
+fn payload_at(text: &str) -> Option<(usize, &'static str)> {
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return None;
+    }
+    let mut best: Option<(usize, &'static str)> = None;
+    for verb in ["search for ", "search ", "google ", "look up ", "type ", "dictate ", "write "] {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(verb) {
+            let at = from + i;
+            let starts_word = at == 0 || !lower.as_bytes()[at - 1].is_ascii_alphanumeric();
+            if starts_word {
+                if best.map_or(true, |(b, _)| at < b) {
+                    best = Some((at, verb));
+                }
+                break;
+            }
+            from = at + verb.len();
+        }
+    }
+    best.map(|(at, verb)| (at + verb.len(), verb))
+}
+
+/// The live words with only their search or typed words taken from Whisper, which hears names
+/// and food ("jollof rice") better. None: keep the live words as they are.
+fn merge_whisper(live: &str, whisper: &str) -> Option<String> {
+    if is_invention(whisper, live) {
+        return None;
+    }
+    let (l_at, l_verb) = payload_at(live)?;
+    let (w_at, w_verb) = payload_at(whisper)?;
+    if l_verb.trim() != w_verb.trim() && !(l_verb.starts_with("search") && w_verb.starts_with("search")) {
+        return None;
+    }
+    let tail = whisper[w_at..].trim();
+    if tail.is_empty() || is_invention(tail, &live[l_at..]) {
+        return None;
+    }
+    // Whisper's tail can't be much longer than what was said live.
+    let (lt, wt) = (live[l_at..].split_whitespace().count(), tail.split_whitespace().count());
+    if wt > lt * 2 + 3 {
+        return None;
+    }
+    Some(format!("{}{}", &live[..l_at], tail))
+}
+
+/// Small talk: not a request even in the awake window ("thank you", "can you hear me").
+fn is_small_talk(cmd: &str) -> bool {
+    let n = norm(cmd);
+    matches!(
+        n.as_str(),
+        "thank you" | "thanks" | "thank you so much" | "thanks a lot" | "oh" | "ok" | "okay" | "peace" | "cool" | "nice"
+            | "great" | "alright" | "all right" | "yes" | "yeah" | "yep" | "no" | "hmm" | "wow" | "bye" | "good"
+            | "hello" | "hi" | "hey" | "so" | "like" | "right" | "sure" | "fine" | "good job" | "well done"
+    ) || n.starts_with("can you hear me")
+        || n.starts_with("are you there")
+        || n.starts_with("are you listening")
+        || n.starts_with("do you hear me")
+}
+
+/// "I didn't say write a new one, I said copy the one before": the request after "I said" or
+/// "I meant", which replaces the last one.
+fn correction(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return None;
+    }
+    let mut at: Option<usize> = None;
+    for m in ["i said ", "i meant ", "i mean "] {
+        if let Some(i) = lower.rfind(m) {
+            let starts_word = i == 0 || !lower.as_bytes()[i - 1].is_ascii_alphanumeric();
+            if starts_word && at.map_or(true, |a| i + m.len() > a) {
+                at = Some(i + m.len());
+            }
+        }
+    }
+    let rest = text[at?..].trim().trim_end_matches(['.', '!', '?', ',']).trim();
+    command_shape(rest).map(|_| rest.to_string())
+}
+
+/// A stretch of speech that stopped mid-sentence ("Remy, open", "I just need to make"): no full
+/// stop, question mark or exclamation mark at the end. It waits for what you say next.
+fn unfinished(text: &str) -> bool {
+    let t = text.trim_end();
+    !t.is_empty() && !t.ends_with(['.', '!', '?'])
+}
+
+/// "Stop", "cancel", "wait" at the start of what is being said: everything running stops at once.
+fn is_interrupt(text: &str, wake: &str) -> bool {
+    let n = norm(text);
+    let mut words = n.split_whitespace().peekable();
+    while let Some(w) = words.peek() {
+        if *w == wake || matches!(*w, "no" | "hey" | "okay" | "ok") {
+            words.next();
+        } else {
+            break;
+        }
+    }
+    matches!(words.next(), Some("stop" | "cancel" | "wait" | "abort" | "halt"))
+}
+
+/// A question that is likely for Tandem ("what's the weather in Lagos") rather than a few words
+/// to someone else ("who is Charles?"): at least four words.
+fn real_question(cmd: &str) -> bool {
+    let n = norm(cmd);
+    let first = n.split_whitespace().next().unwrap_or("");
+    let asks = cmd.trim_end().ends_with('?')
+        || matches!(first, "what" | "what's" | "whats" | "how" | "who" | "when" | "where" | "why" | "which" | "is" | "are" | "can" | "could" | "does" | "do" | "did" | "should" | "would" | "will");
+    asks && n.split_whitespace().count() >= 4
+}
+
+/// After this much quiet, a sentence that stopped mid-way is acted on as it is.
+const TURN_GAP: Duration = Duration::from_millis(1000);
+/// Whisper is asked only about clips at least this long (1.5 s), and only when the live words
+/// were less sure than WHISPER_BELOW.
+const MIN_WHISPER_AUDIO: usize = 48_000;
+const WHISPER_BELOW: f64 = 0.85;
+
 /// A request said with no wake word is acted on only when the speech service was this sure of it.
 const SURE_CONFIDENCE: f64 = 0.6;
 
@@ -491,6 +625,8 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
             browser: None,
             awake_until: None,
             last_conf: 1.0,
+            pending: None,
+            interrupted: false,
         };
         loop {
             if paused() {
@@ -543,6 +679,10 @@ struct Ears {
     awake_until: Option<Instant>,
     /// How sure the speech service was of the last stretch of speech (0 to 1).
     last_conf: f64,
+    /// A sentence that stopped mid-way, waiting for the rest, and when it ended.
+    pending: Option<(String, Instant)>,
+    /// "Stop" was already acted on in this stretch of speech.
+    interrupted: bool,
 }
 
 impl Ears {
@@ -611,6 +751,7 @@ impl Ears {
         loop {
             if paused() {
                 self.close_stream();
+                self.pending = None;
                 return;
             }
             self.ensure_stream();
@@ -634,15 +775,14 @@ impl Ears {
                 pre.pop_front();
             }
             if !vad.started() {
+                self.flush_turn();
                 continue;
             }
             let head: Vec<u8> = pre.drain(..).collect();
             match self.segment(&tap, &mut vad, head) {
                 Ok(text) => {
                     errors = 0;
-                    if !text.trim().is_empty() {
-                        self.heard(&text);
-                    }
+                    self.turn(text);
                 }
                 Err(e) => {
                     errors += 1;
@@ -660,8 +800,12 @@ impl Ears {
     /// open for the next request.
     fn segment(&mut self, tap: &voice::LiveTap, vad: &mut Vad, head: Vec<u8>) -> Result<String, String> {
         let started = Instant::now();
-        self.early_sent = 0;
-        self.early_opened.clear();
+        // A new sentence (not the rest of one that stopped mid-way): nothing done early yet.
+        if self.pending.is_none() {
+            self.early_sent = 0;
+            self.early_opened.clear();
+        }
+        self.interrupted = false;
         let mut open: Option<Ws> = None;
         if let Some(mut ws) = self.ws.take() {
             // Words left over from before are not part of this request.
@@ -740,6 +884,7 @@ impl Ears {
                             let c = alt.and_then(|a| a.get("confidence")).and_then(|x| x.as_f64());
                             if !text.is_empty() {
                                 heard_any = true;
+                                self.check_interrupt(&format!("{} {}", finals.join(" "), text));
                             }
                             if v.get("is_final").and_then(|b| b.as_bool()).unwrap_or(false) {
                                 if !text.is_empty() {
@@ -774,6 +919,7 @@ impl Ears {
                             let tr = v.get("transcript").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
                             if !tr.is_empty() {
                                 heard_any = true;
+                                self.check_interrupt(&tr);
                             }
                             match v.get("event").and_then(|x| x.as_str()).unwrap_or("") {
                                 "EagerEndOfTurn" => self.draft(&tr, true),
@@ -850,15 +996,16 @@ impl Ears {
             }
             return Ok(String::new());
         }
-        Ok(self.final_pass(text, &audio))
+        Ok(self.final_pass(text, &audio, avg))
     }
 
-    /// Hears the request once more with Whisper on the server, which gets names and unusual words
-    /// ("Remy", "jollof rice") right more often, and returns its words. The live words are kept when
-    /// Whisper is off, not set up on the server, failed, or seems unsure.
-    fn final_pass(&self, live_text: String, audio: &[u8]) -> String {
+    /// Hears the words of a search or of typing once more with Whisper on the server, which gets
+    /// names and food ("jollof rice") right more often, and puts only those words in. Whisper is
+    /// not asked when the live words were sure, the clip is short (it invents "Thank you." on
+    /// those), or there is nothing to search or type; its known inventions are never used.
+    fn final_pass(&self, live_text: String, audio: &[u8], conf: f64) -> String {
         static OFF_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
-        if !self.shared.cfg.whisper || live_text.split_whitespace().count() == 0 || audio.len() < 9_600 {
+        if !self.shared.cfg.whisper || conf >= WHISPER_BELOW || audio.len() < MIN_WHISPER_AUDIO || payload_at(&live_text).is_none() {
             return live_text;
         }
         if OFF_UNTIL.lock().ok().and_then(|g| *g).is_some_and(|t| Instant::now() < t) {
@@ -872,18 +1019,20 @@ impl Ears {
         let got = crate::brain::whisper(&self.shared.cfg, wav16(audio), &prompt);
         let ms = crate::metrics::ms(t);
         let (result, out) = match got {
-            Ok(w) => {
-                let (lw, ww) = (live_text.split_whitespace().count(), w.split_whitespace().count());
-                let early = self.early_sent > 0 || !self.early_opened.is_empty();
-                if ww == 0 || ww > lw * 2 + 6 {
-                    ("unsure", live_text.clone())
-                } else if early && live::split_commands(&w).len() != live::split_commands(&live_text).len() {
-                    // Part of it was already done as you talked, and Whisper splits it differently.
-                    ("kept_live", live_text.clone())
-                } else {
-                    ("used", w)
+            Ok(w) => match merge_whisper(&live_text, &w) {
+                Some(m) => {
+                    let early = self.early_sent > 0 || !self.early_opened.is_empty();
+                    if early && live::split_commands(&m).len() != live::split_commands(&live_text).len() {
+                        ("kept_live", live_text.clone())
+                    } else {
+                        ("used", m)
+                    }
                 }
-            }
+                None => {
+                    live::note(&format!("always listening: kept the live words, Whisper heard \"{}\"", short(&w)));
+                    ("kept_live", live_text.clone())
+                }
+            },
             Err(e) => {
                 // Not set up on the server (no key, or not deployed yet): don't ask for a while.
                 let wait = if e.contains("503") || e.contains("404") || e.contains("GROQ") { 600 } else { 120 };
@@ -895,10 +1044,63 @@ impl Ears {
             }
         };
         if result == "used" && norm(&out) != norm(&live_text) {
-            live::note(&format!("always listening: Whisper heard \"{}\" (live words: \"{}\")", short(&out), short(&live_text)));
+            live::note(&format!("always listening: Whisper corrected the words to \"{}\" (live words: \"{}\")", short(&out), short(&live_text)));
         }
         crate::metrics::write("ears", serde_json::json!({ "event": "whisper", "result": result, "ms": ms }));
         out
+    }
+
+    /// "Stop", "cancel", "wait": everything running and waiting stops the moment it is said.
+    fn check_interrupt(&mut self, text: &str) {
+        if self.interrupted || !is_interrupt(text, &norm(&self.shared.cfg.wake_word)) {
+            return;
+        }
+        self.interrupted = true;
+        crate::fast::cancel_queued();
+        if self.shared.busy.load(Ordering::SeqCst) {
+            flow::stop_all(&self.app, &self.shared);
+            ui::pill(&self.app, "done", "Stopped.", 0);
+        }
+        crate::metrics::write("ears", serde_json::json!({ "event": "interrupt" }));
+    }
+
+    /// Your newest request wins: whatever was running or waiting from before is stopped first.
+    fn newest_wins(&mut self) {
+        crate::fast::cancel_queued();
+        if self.shared.busy.load(Ordering::SeqCst) {
+            flow::stop_all(&self.app, &self.shared);
+            crate::metrics::write("ears", serde_json::json!({ "event": "replaced_old_job" }));
+        }
+    }
+
+    /// One stretch of speech: joined to the one before when that stopped mid-sentence, and acted
+    /// on once the sentence is complete, or after a moment of quiet.
+    fn turn(&mut self, text: String) {
+        let joined = match self.pending.take() {
+            Some(p) if text.trim().is_empty() => {
+                self.pending = Some(p);
+                return;
+            }
+            Some((before, _)) => format!("{} {}", before.trim(), text.trim()),
+            None => text,
+        };
+        if joined.trim().is_empty() {
+            return;
+        }
+        if unfinished(&joined) && joined.split_whitespace().count() < 40 {
+            self.pending = Some((joined, Instant::now()));
+            return;
+        }
+        self.heard(&joined);
+    }
+
+    /// A sentence that stopped mid-way and was not continued: acted on as it is.
+    fn flush_turn(&mut self) {
+        if self.pending.as_ref().is_some_and(|p| p.1.elapsed() >= TURN_GAP) {
+            if let Some((t, _)) = self.pending.take() {
+                self.heard(&t);
+            }
+        }
     }
 
     /// In the two minutes after the wake word, every sentence counts as a request.
@@ -947,8 +1149,14 @@ impl Ears {
         if self.last_request.is_some_and(|t| t.elapsed() < Duration::from_secs(self.shared.cfg.follow_up_secs)) {
             return Some((text.to_string(), "follow_up"));
         }
-        if !self.shared.cfg.wake_word_required && conf >= SURE_CONFIDENCE && self.is_command(text) {
-            return Some((text.to_string(), "command"));
+        if !self.shared.cfg.wake_word_required && conf >= SURE_CONFIDENCE {
+            if self.is_command(text) {
+                return Some((text.to_string(), "command"));
+            }
+            // "I didn't say write a new one, I said copy the one before."
+            if let Some(c) = correction(text).filter(|c| self.is_command(c)) {
+                return Some((c, "command"));
+            }
         }
         None
     }
@@ -975,8 +1183,9 @@ impl Ears {
     /// spoken ("open Notepad...") is opened the moment its name is complete.
     fn act_early(&mut self, so_far: &str, stable: bool) {
         let Some((cmd, how)) = self.command_how(so_far) else { return };
-        // Said with no wake word: nothing is done until the sentence is complete and sure.
-        if how == "command" {
+        // Said with no wake word: nothing is done until the sentence is complete and sure. The rest of
+        // a sentence that stopped mid-way also waits, so nothing is done twice.
+        if how == "command" || self.pending.is_some() {
             return;
         }
         if is_pause(&cmd) || crate::fast::is_stop(&cmd) || crate::fast::is_negation(&cmd) {
@@ -1058,6 +1267,26 @@ impl Ears {
             }
             return;
         };
+        // "I didn't say write a new one, I said copy the one before": the corrected request only.
+        let cmd = correction(&cmd).unwrap_or(cmd);
+        let bare = cmd.trim().trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ':')).trim().to_string();
+        // Small talk ("thank you", "oh", "can you hear me") is never a job, even with the wake word.
+        if is_small_talk(&bare) {
+            if how == "wake" && norm(&bare).contains("hear") {
+                ui::pill(&self.app, "done", "Yes, I can hear you.", 0);
+            }
+            live::note(&format!("always listening: small talk, nothing to do: {short}"));
+            if how == "wake" {
+                self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
+            }
+            return;
+        }
+        // In the awake window, only requests and real questions count; a few words to someone
+        // else ("who is Charles?") don't.
+        if (how == "awake" || how == "follow_up") && command_shape(&bare).is_none() && !real_question(&bare) {
+            live::note(&format!("always listening: not a request, ignored: {short}"));
+            return;
+        }
         // The wake word keeps Tandem listening to everything for a while; each request resets it.
         if how == "wake" || how == "awake" {
             self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
@@ -1100,6 +1329,8 @@ impl Ears {
             ui::pill(&self.app, "done", "Cancelled what was waiting.", 0);
             return;
         }
+        // Your newest request wins: what was still running or waiting from before stops now.
+        self.newest_wins();
         // "Open Chrome and search X", with nothing done yet: one step, the search page in Chrome.
         if self.early_sent == 0 && self.early_opened.is_empty() && crate::web::browser_search(&cmd).is_some() {
             ui::pill(&self.app, "thinking", crate::fast::describe(&cmd), 0);
@@ -1213,6 +1444,24 @@ mod tests {
         assert_eq!(v("What time is it"), None);
         assert_eq!(v("Go home now"), None);
         assert!(is_sleep("that's all"));
+    }
+
+    #[test]
+    fn whisper_only_fixes_search_and_typed_words() {
+        assert_eq!(merge_whisper("Remy, search Jullo Fries.", "Remy, search jollof rice."), Some("Remy, search jollof rice.".into()));
+        assert_eq!(merge_whisper("who is Charles?", "Peace, Chas."), None);
+        assert_eq!(merge_whisper("it should kill everything", "You should view everything"), None);
+        assert_eq!(merge_whisper("Remy, type hello there", "Thank you."), None);
+        assert!(is_small_talk("Thank you."));
+        assert_eq!(
+            correction("I didn't say write a new one. I said copy the one that was there before.").as_deref(),
+            Some("copy the one that was there before")
+        );
+        assert!(unfinished("Remy, open"));
+        assert!(is_interrupt("Remy, wait", "remy"));
+        assert!(!is_interrupt("I can't wait", "remy"));
+        assert!(!real_question("who is Charles?"));
+        assert!(real_question("what is the weather in Lagos?"));
     }
 
     #[test]
