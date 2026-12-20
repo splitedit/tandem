@@ -319,6 +319,16 @@ fn job_inner(
         }
     }
 
+    // App shortcuts said out loud ("cut here" in Premiere Pro), and teaching new ones.
+    {
+        let fg_now = shared.foreground.load(Ordering::SeqCst);
+        if let Some(msg) = crate::macros::teach(fg_now, &text).or_else(|| crate::macros::run(fg_now, &text)) {
+            crate::metrics::write("fast", serde_json::json!({ "route": "macro", "said": text.chars().take(80).collect::<String>() }));
+            shared.talk_push(format!("Tandem: {msg}"));
+            return Ok(Some(msg));
+        }
+    }
+
     // "Type hello world": typed straight into the window you are in, no AI.
     if let Some(msg) = crate::fast::dictate(shared.foreground.load(Ordering::SeqCst), &text) {
         crate::metrics::write("fast", serde_json::json!({ "route": "dictate", "words": text.split_whitespace().count() }));

@@ -17,6 +17,7 @@ mod guard;
 mod hotkey;
 mod input;
 mod live;
+mod macros;
 mod metrics;
 mod record;
 mod screen;

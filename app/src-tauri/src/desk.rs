@@ -402,6 +402,8 @@ fn run_inner(
     let mut skel_bad = false;
     let mut region: Option<(String, String)> = None;
     let mut last_view = String::new();
+    // Set when the last move was meant to finish the job: checked against the next look.
+    let mut finish_after: Option<String> = None;
 
     for step_no in 0..cap {
         if shared.cancelled(run_id) {
@@ -504,6 +506,17 @@ fn run_inner(
         }
         let nothing = changed == "NOTHING CHANGED";
         prev = Some(lines.clone());
+        // The last move was meant to finish the job: if the app changed, it is done, with no
+        // extra call to the AI (that call cost 1.5 to 3 seconds on every job).
+        if let Some(fin) = finish_after.take() {
+            if !nothing {
+                show_window("done");
+                crate::live::note(&format!("{name}: finished with its last move: {}", tools::short(&fin, 120)));
+                crate::metrics::write("step", serde_json::json!({ "agent": name, "driver": "desktop", "action": "finish_local", "snap_ms": crate::metrics::ms(t_step) }));
+                return Ok(AgentOut { said: fin, doc: None });
+            }
+            history.push(format!("{}. the last move was meant to finish the job, but nothing changed: check and carry on", step_no + 1));
+        }
 
         let steps_left = cap.saturating_sub(step_no);
         let tree = format!(
@@ -736,6 +749,80 @@ fn run_inner(
             return Err(format!("{FALLBACK} Windows refused agent-desktop's actions in this app"));
         }
         rec.finish(res.as_ref().err().cloned());
+        // Follow-up moves the AI was sure of run straight away, with no new look: press keys, or type
+        // into the same box (click a box, type, press enter). A key that could send waits.
+        let mut res = res;
+        let mut then_failed = false;
+        if res.is_ok() && !action.risky && !action.then.is_empty() && matches!(kind, "click" | "focus" | "type" | "set" | "press") {
+            for t in action.then.iter().take(3) {
+                if shared.cancelled(run_id) {
+                    return Err("stopped".into());
+                }
+                let r: Result<String, String> = match t.kind.as_str() {
+                    "press" | "key" => {
+                        let keys = t.keys.clone().or(t.text.clone()).unwrap_or_default();
+                        if keys.trim().is_empty() {
+                            continue;
+                        }
+                        if tools::enter_sends(&keys, &last_box) {
+                            history.push(format!("{}. a follow-up {keys} was held back: it may send. Do it as its own move, risky with a question", step_no + 1));
+                            then_failed = true;
+                            break;
+                        }
+                        let _turn = agents::screen_turn(shared, run_id)?;
+                        match agents::ensure_front(&win) {
+                            Err(e) => Err(e),
+                            Ok(()) => {
+                                let mut out = Ok(format!("pressed {keys}"));
+                                for combo in keys.split_whitespace() {
+                                    let extra = vec!["--window-id".to_string(), dw.id.clone()];
+                                    if let Err(e) = act(&mut denied, "press", combo, &extra, None, &ctl, &dw) {
+                                        out = Err(e);
+                                        break;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(120));
+                                }
+                                out
+                            }
+                        }
+                    }
+                    "type" | "set" if !ctl.r.is_empty() => {
+                        let raw = t.text.clone().or(t.value.clone()).unwrap_or_default();
+                        match fill(&raw, spec) {
+                            Err(e) => Err(e),
+                            Ok((text, secret)) => {
+                                let cmd = if t.kind == "set" || text.len() > 9000 { "set-value" } else { "type" };
+                                let extra = vec!["--stdin".to_string()];
+                                let what = if secret { "a saved secret".to_string() } else { format!("{} characters", text.chars().count()) };
+                                act(&mut denied, cmd, &ctl.r, &extra, Some(&text), &ctl, &dw).map(|_| format!("typed {what}"))
+                            }
+                        }
+                    }
+                    other => Err(format!("a follow-up {other} is not allowed: only press, or type into the same box")),
+                };
+                match r {
+                    Ok(s) => {
+                        if let Ok(said) = res.as_mut() {
+                            said.push_str(&format!(", then {s}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(said) = res.as_mut() {
+                            said.push_str(&format!(", then a follow-up FAILED: {}", tools::short(&e, 120)));
+                        }
+                        then_failed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if res.is_ok()
+            && !then_failed
+            && !action.risky
+            && !matches!(kind, "ask" | "lookup" | "wait" | "drill" | "zoom_out" | "os")
+        {
+            finish_after = action.finish.clone().filter(|f| !f.trim().is_empty());
+        }
         match res {
             Ok(said) => {
                 tool_errs = 0;

@@ -17,7 +17,14 @@ Pick exactly ONE next action toward the goal. Answer with ONLY this JSON:
  "risky": true/false, "question": string or null,
  "note": string or null,
  "subtasks": [] or null, "subtask_done": number or null,
- "then": [] }
+ "then": [],
+ "finish": null }
+
+"finish" is optional: when this action (with its "then") certainly completes the WHOLE goal, put one plain
+sentence in "finish" saying what will then be on screen. Tandem does the action, checks that the screen
+changed and ends the job there, without asking you again, which saves a whole step. Leave "finish" null when
+the goal needs something read from the screen afterwards (a result, a price, a version, an answer), when the
+action is risky, or when you are not sure it finishes the job.
 
 "then" is optional: up to 3 follow-up actions that run straight after this one with no new look at the
 screen, each {"kind": "key|type|scroll|wait|click|double_click|right_click|drag", "keys": ..., "text": ..., "direction": ..., "amount": ..., "x": ..., "y": ..., "x2": ..., "y2": ..., "label": ...}.
@@ -160,7 +167,10 @@ const num = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite
 const DESK_SYSTEM = `You drive one app on a Windows PC for a person, one move at a time, through its controls.
 CONTROLS NOW lists every control you can use, one per line: a reference like @s8f3k2p9:e8 (or @e8 in a browser), its role, "its name", value="what it holds" and [states]. Lines indented under another belong to it. A DIALOG IN FRONT is listed first: deal with it before the window behind it.
 Answer with one JSON object and nothing else:
-{"kind": "...", "ref": "@...", "text": "...", "keys": "...", "value": "...", "url": "...", "direction": "up|down|left|right", "amount": 3, "label": "few words shown by the cursor", "risky": false, "question": "...", "note": "..."}
+{"kind": "...", "ref": "@...", "text": "...", "keys": "...", "value": "...", "url": "...", "direction": "up|down|left|right", "amount": 3, "label": "few words shown by the cursor", "risky": false, "question": "...", "note": "...", "then": [], "finish": null}
+Be quick like a person who knows the app: do as much as is certain in one answer.
+- "then" (optional, desktop only): up to 3 follow-up moves that run straight after this one with no new look, each {"kind": "press", "keys": "enter"} or {"kind": "type", "text": "..."} (type goes into the same box as this move). Use it for: click a box, then type, then press enter. Never put anything that sends, posts or pays in "then".
+- "finish" (optional): when this move (with its "then") certainly completes the WHOLE goal, one plain sentence on what will then be there. Tandem makes the move, checks the app changed and ends the job, so you are not asked again just to say done. Leave it null when something must be read afterwards (a result, an answer), when the move is risky, or when you are not sure.
 Kinds:
 - click: press a button, link, menu item, tab or list item (ref).
 - type: type text at the caret of a box (ref, text). Adds to what is there.
@@ -251,7 +261,7 @@ module.exports = async (req, res) => {
       url: a.url == null ? null : String(a.url).trim().slice(0, 2000),
       // One scroll per step: the agent has to read each screen before it scrolls again.
       then: (Array.isArray(a.then) ? a.then : [])
-        .filter((t) => t && ['key', 'type', 'wait', 'click', 'double_click', 'right_click', 'drag'].includes(String(t.kind)))
+        .filter((t) => t && ['key', 'press', 'type', 'set', 'wait', 'click', 'double_click', 'right_click', 'drag'].includes(String(t.kind)))
         .slice(0, 3)
         .map((t) => ({
           kind: String(t.kind),
@@ -264,7 +274,14 @@ module.exports = async (req, res) => {
           y: num(t.y),
           x2: num(t.x2),
           y2: num(t.y2),
+          value: t.value == null ? null : String(t.value).slice(0, 4000),
         })),
+      // A move that also finishes the job (never with a risky one or a done/ask/fail).
+      finish:
+        a.finish && typeof a.finish === 'string' && a.finish.trim() && a.finish.trim().toLowerCase() !== 'null' && a.risky !== true &&
+        !['done', 'ask', 'fail', 'look', 'read', 'lookup', 'wait'].includes(String(a.kind))
+          ? noDash(a.finish.trim()).slice(0, 300)
+          : null,
     });
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });

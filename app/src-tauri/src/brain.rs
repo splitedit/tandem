@@ -366,6 +366,11 @@ pub struct Action {
     /// scroll, wait), so a whole "go to the address bar, type it, press enter" is one step.
     #[serde(default)]
     pub then: Vec<Action>,
+    /// When this move (with its follow-ups) certainly completes the goal: one sentence on what is
+    /// then on screen. Tandem does the move, checks the screen changed and ends the job there,
+    /// with no extra round trip to the AI just to say "done".
+    #[serde(default)]
+    pub finish: Option<String>,
     /// The agent's own short running note (what it is looking for, what it found or ruled out).
     #[serde(default)]
     pub note: Option<String>,

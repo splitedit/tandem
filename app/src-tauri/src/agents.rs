@@ -2428,6 +2428,8 @@ fn agent_inner(
     let mut visited: Vec<String> = vec![win.title.clone()];
     let mut scrolls_here: u32 = 0;
     let mut pending_effect = false;
+    // Set when the last move was meant to finish the job: checked against the next look.
+    let mut finish_after: Option<String> = None;
     // Notices going round in circles and says so in the next step's history (see guard.rs), and the
     // coarse picture of the last screenshot, so a click that changed only the picture (a canvas, a
     // custom-drawn screen) is still seen to have done something.
@@ -2670,6 +2672,18 @@ fn agent_inner(
             guard.after(&last_kind, screen_key, guard_changed);
         } else {
             guard.seen(screen_key);
+        }
+        // The last move was meant to finish the job: if the screen changed (or there is no way to
+        // tell), it is done, with no extra call to the AI just to say so.
+        if let Some(fin) = finish_after.take() {
+            if guard_changed {
+                show_window(&win, "done");
+                show_cursor(win.x + win.w - 60, win.y + 50, "done");
+                crate::live::note(&format!("{name}: finished with its last move: {}", short(&fin, 120)));
+                crate::metrics::write("step", serde_json::json!({ "agent": name, "driver": "screen", "action": "finish_local" }));
+                return Ok(AgentOut { said: fin, doc: None });
+            }
+            history.push("The last move was meant to finish the job, but nothing changed on screen: check and carry on.".into());
         }
         if let Some(w) = guard.take() {
             crate::live::note(&format!("{name}: watch out: {w}"));
@@ -3624,6 +3638,13 @@ fn agent_inner(
                     }
                 }
             }
+        }
+        if first_ok
+            && !action.risky
+            && !history.last().is_some_and(|l| l.starts_with("FAILED"))
+            && !matches!(action.kind.as_str(), "look" | "read" | "lookup" | "ask" | "wait" | "os")
+        {
+            finish_after = action.finish.clone().filter(|f| !f.trim().is_empty());
         }
         if history.len() > 60 {
             history.drain(..history.len() - 60);

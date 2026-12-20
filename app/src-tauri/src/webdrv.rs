@@ -260,6 +260,8 @@ pub fn run(
     // The box the agent last typed into or clicked, so Enter there can be checked like a Send button.
     let mut last_box = String::new();
     let mut lookups = 0usize;
+    // Set when the last move was meant to finish the job: checked against the next look.
+    let mut finish_after: Option<String> = None;
 
     for step_no in 0..cap {
         if shared.cancelled(run_id) {
@@ -295,6 +297,17 @@ pub fn run(
         let nothing = changed == "NOTHING CHANGED";
         prev = tree.clone();
         let title = data.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        // The last move was meant to finish the job: if the page changed, it is done, with no
+        // extra call to the AI.
+        if let Some(fin) = finish_after.take() {
+            if !nothing {
+                show(&title, "done", None);
+                crate::live::note(&format!("{name}: finished with its last move: {}", tools::short(&fin, 120)));
+                crate::metrics::write("step", serde_json::json!({ "agent": name, "driver": "browser", "action": "finish_local", "snap_ms": crate::metrics::ms(t_step) }));
+                return Ok(AgentOut { said: fin, doc: None });
+            }
+            history.push(format!("{}. the last move was meant to finish the job, but nothing changed: check and carry on", step_no + 1));
+        }
         show(&title, "working", None);
 
         let ui_tree = format!("PAGE {origin}\nCONTROLS NOW:\n{tree}");
@@ -466,6 +479,9 @@ pub fn run(
             other => Err(format!("{other} is not a move the browser driver knows")),
         };
         rec.finish(res.as_ref().err().cloned());
+        if res.is_ok() && !action.risky && !matches!(kind, "ask" | "lookup" | "wait" | "back") {
+            finish_after = action.finish.clone().filter(|f| !f.trim().is_empty());
+        }
         match res {
             Ok(said) => {
                 errs = 0;
