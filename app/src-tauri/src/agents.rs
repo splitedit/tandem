@@ -1808,7 +1808,6 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
                 "'Computer name: ' + $env:COMPUTERNAME; 'Maker and model: ' + $c.Manufacturer + ' ' + $c.Model; 'Processor: ' + $p; ",
                 "'Memory: ' + [math]::Round($c.TotalPhysicalMemory / 1GB, 1) + ' GB'; ",
                 "'Drive C: ' + [math]::Round($d.FreeSpace / 1GB, 1) + ' GB free of ' + [math]::Round($d.Size / 1GB, 1) + ' GB'"
-            )
             ))?,
             None,
         ),
