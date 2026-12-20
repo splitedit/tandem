@@ -446,7 +446,9 @@ pub fn first_ok(a: &Action) -> bool {
             && (x.kind != "key" || x.keys.as_deref().is_some_and(|k| !k.trim().is_empty()))
             && (x.kind != "type" || x.text.as_deref().is_some_and(|t| !t.is_empty()))
     };
-    plain(a) && a.kind == "key" && a.then.len() <= 3 && a.then.iter().all(|t| plain(t) && t.then.is_empty())
+    // The whole simple job in one answer: a key or typing first, then up to 8 more keys, typing and
+    // waits, all done back to back with no AI call in between.
+    plain(a) && matches!(a.kind.as_str(), "key" | "type") && a.then.len() <= 8 && a.then.iter().all(|t| plain(t) && t.then.is_empty())
 }
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {

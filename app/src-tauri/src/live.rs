@@ -45,7 +45,7 @@ pub fn claim(session: u64) -> bool {
     CLAIMED.fetch_max(session, Ordering::SeqCst) < session
 }
 
-pub(crate) const URL: &str = "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&endpointing=250&utterance_end_ms=1000&smart_format=true&punctuate=true&vad_events=false";
+pub(crate) const URL: &str = "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&endpointing=200&utterance_end_ms=1000&smart_format=true&punctuate=true&vad_events=false";
 
 /// Words that start a new command after "and" / "then".
 const VERBS: [&str; 40] = [

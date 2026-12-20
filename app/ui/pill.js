@@ -37,6 +37,26 @@
       b.style.height = Math.round(4 + v * shape * 20 * (0.7 + Math.random() * 0.3)) + 'px';
     });
   });
+  // A soft click the moment a spoken command is understood, before anything is said back.
+  let ctx = null;
+  T.event.listen('tick', () => {
+    try {
+      ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume();
+      const t = ctx.currentTime;
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(1200, t);
+      o.frequency.exponentialRampToValueAtTime(700, t + 0.05);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.12, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+      o.connect(g).connect(ctx.destination);
+      o.start(t);
+      o.stop(t + 0.08);
+    } catch (_) {}
+  });
   document.getElementById('stop').onclick = () => T.core.invoke('stop_all');
   document.getElementById('yes').onclick = () => T.core.invoke('answer', { yes: true });
   document.getElementById('no').onclick = () => T.core.invoke('answer', { yes: false });

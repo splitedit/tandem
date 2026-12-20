@@ -89,14 +89,16 @@ Answer with ONLY this JSON:
              "mode": "quick|standard|deep for a RESEARCH agent, else null",
              "depends_on": "the name of the agent this one waits for (several: comma separated), else null",
              "goal": "a complete, standalone instruction for this agent, including any text it must type",
-             "first": "the agent's first move when it starts with a keyboard shortcut, else null (see below)"}]}
+             "first": "the agent's whole job as keys and typing when it can be done that way, else null (see below)"}]}
 
-First move: when an agent's job starts with a keyboard shortcut in its window, give it as "first", so it
-is done at once with no extra round trip: {"kind":"key","keys":"ctrl+l","then":[{"kind":"type","text":"github.com"},
-{"kind":"key","keys":"enter"}],"finish":"Chrome shows github.com"}. "kind" is always "key"; "then" holds up to 3
-follow-ups of kind "key", "type" (types into whatever has the focus after the keys) or "wait". Put "finish"
-(what is on screen afterwards) only when these moves certainly complete the whole goal. Never use "first" for
-anything that sends, pays, deletes, publishes or saves, or when you are not sure which window has the focus.
+First move: when an agent's job can be done with keyboard shortcuts and typing in its window, give ALL of
+it as "first", so it is done at once with no extra round trips: {"kind":"key","keys":"ctrl+l","then":[{"kind":"type","text":"github.com"},
+{"kind":"key","keys":"enter"}],"finish":"Chrome shows github.com"}. Writing in a new Notepad is
+{"kind":"type","text":"<the full text, already written>","then":[],"finish":"Notepad shows the text"}. "kind" is "key"
+or "type"; "then" holds up to 8 follow-ups of kind "key", "type" (types into whatever has the focus after the keys)
+or "wait". Put "finish" (what is on screen afterwards) only when these moves certainly complete the whole goal.
+Never use "first" for anything that sends, pays, deletes, publishes or saves, for drawing (that needs the mouse),
+or when you are not sure which window has the focus.
 
 Rules: never plan anything that sends money, enters passwords, or deletes the person's files
 unless they clearly asked; agents will still ask the person before sending, paying, deleting,
@@ -125,12 +127,15 @@ const nul = (v) => (typeof v === 'string' && v.trim() && v.trim().toLowerCase() 
 // Cleans the planned agents: a research agent always has a mode, and depends_on names only other agents
 // in the plan, one or several ("YouTube, Wikipedia"). Chains are fine (Notepad waits for Calculator, which
 // waits for YouTube); a wait that would loop back round is dropped, so two agents never wait on each other.
-// The planned first move: a shortcut and up to 3 plain follow-ups (keys, typing, a wait), nothing that
+// The planned first move: a shortcut or typing and up to 8 plain follow-ups (keys, typing, a wait), nothing that
 // points at a control. Anything else is dropped and the agent asks for its first step as usual.
 const RISKY_WORDS = /\b(send|pay|buy|delete|publish|post|save|submit|order|transfer)\b/i;
 function firstMove(f) {
-  if (!f || typeof f !== 'object' || f.kind !== 'key' || typeof f.keys !== 'string' || !f.keys.trim()) return null;
-  const then = (Array.isArray(f.then) ? f.then : []).slice(0, 3).map((t) => {
+  if (!f || typeof f !== 'object') return null;
+  const isKey = f.kind === 'key' && typeof f.keys === 'string' && f.keys.trim();
+  const isType = f.kind === 'type' && typeof f.text === 'string' && f.text;
+  if (!isKey && !isType) return null;
+  const then = (Array.isArray(f.then) ? f.then : []).slice(0, 8).map((t) => {
     if (!t || typeof t !== 'object') return null;
     if (t.kind === 'key' && typeof t.keys === 'string' && t.keys.trim()) return { kind: 'key', keys: t.keys.slice(0, 40) };
     if (t.kind === 'type' && typeof t.text === 'string' && t.text) return { kind: 'type', text: t.text.slice(0, 2000) };
@@ -138,8 +143,10 @@ function firstMove(f) {
     return null;
   });
   if (then.some((t) => t === null)) return null;
-  if (then.some((t) => t.text && RISKY_WORDS.test(String(f.finish || '')))) return null;
-  const out = { kind: 'key', keys: f.keys.slice(0, 40), then, label: 'starting' };
+  if ((isType || then.some((t) => t.text)) && RISKY_WORDS.test(String(f.finish || ''))) return null;
+  const out = isKey
+    ? { kind: 'key', keys: f.keys.slice(0, 40), then, label: 'starting' }
+    : { kind: 'type', text: f.text.slice(0, 4000), then, label: 'writing' };
   if (typeof f.finish === 'string' && f.finish.trim()) out.finish = noDash(f.finish).slice(0, 200);
   return out;
 }

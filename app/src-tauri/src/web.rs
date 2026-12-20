@@ -152,6 +152,18 @@ pub fn url_for(cmd: &str) -> Option<Hit> {
     // "open youtube", "go to github.com"
     for verb in ["open up ", "open ", "go to ", "goto ", "visit ", "take me to ", "launch "] {
         if let Some(target) = s.strip_prefix(verb) {
+            // "open wikipedia.org and search for Lagos": that site's own search page, at once.
+            for join in [" and search for ", " and search ", " and look up ", " then search for ", " then search "] {
+                if let Some((site_part, q)) = target.split_once(join) {
+                    let bare = site_part.trim().trim_start_matches("www.");
+                    let bare = bare.split('.').next().unwrap_or(bare);
+                    if let Some(site) = site_by_name(site_part.trim()).or_else(|| site_by_name(bare)) {
+                        if !q.trim().is_empty() {
+                            return search_hit(site, q.trim());
+                        }
+                    }
+                }
+            }
             if let Some(site) = site_by_name(target) {
                 return Some(Hit { url: site.home.to_string(), label: site.pretty.to_string() });
             }

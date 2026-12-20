@@ -83,7 +83,8 @@ function defaultModel(role) {
 function pickModel(role) {
   // QUICK_MODEL (optional): a small, fast model for one simple move ("click Sign in"); without it the
   // step model is used.
-  if (role === 'quick') return process.env.QUICK_MODEL || pickModel('step');
+  // With QUICK_PROVIDER=groq, QUICK_MODEL is a Groq model and never goes to the main provider.
+  if (role === 'quick') return String(process.env.QUICK_PROVIDER || '').toLowerCase() === 'groq' ? pickModel('step') : process.env.QUICK_MODEL || pickModel('step');
   const v = role === 'plan' ? process.env.PLAN_MODEL : process.env.STEP_MODEL;
   return v || defaultModel(role);
 }
@@ -283,8 +284,9 @@ function parseAnswer(raw, finish, model, alt) {
 
 // One model call that must answer with a single JSON object. Works with Anthropic or any
 // OpenAI-style API (DeepSeek by default). Pick the models with PLAN_MODEL and STEP_MODEL.
-async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nudge, repair, temperature, stream }) {
-  const p = provider();
+async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nudge, repair, temperature, stream, via }) {
+  // via: another OpenAI-style service for this one call (the quick model on Groq).
+  const p = via ? 'openai-compatible' : provider();
   const sys = system + (nudge ? JSON_NUDGE : '');
   if (p === 'anthropic') {
     const body = {
@@ -309,9 +311,9 @@ async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nu
 
   // OpenAI-style chat completions (DeepSeek and others). response_format json_object makes DeepSeek
   // answer with JSON; thinking stays off (see extraBody).
-  const base = (process.env.LLM_BASE_URL || (p === 'deepseek' ? 'https://api.deepseek.com' : 'https://api.openai.com')).replace(/\/+$/, '');
-  const key = process.env.LLM_API_KEY || (p === 'deepseek' ? process.env.DEEPSEEK_API_KEY : '') || '';
-  const vision = String(process.env.LLM_VISION || '').toLowerCase() === 'true';
+  const base = via ? via.base : (process.env.LLM_BASE_URL || (p === 'deepseek' ? 'https://api.deepseek.com' : 'https://api.openai.com')).replace(/\/+$/, '');
+  const key = via ? via.key : process.env.LLM_API_KEY || (p === 'deepseek' ? process.env.DEEPSEEK_API_KEY : '') || '';
+  const vision = !via && String(process.env.LLM_VISION || '').toLowerCase() === 'true';
   const blocks = Array.isArray(content) ? content : [{ type: 'text', text: String(content) }];
   const parts = [];
   for (const b of blocks) {
@@ -324,7 +326,7 @@ async function claudeJsonOnce({ model, system, content, maxTokens, timeoutMs, nu
     max_tokens: maxTokens || 800,
     temperature: temperature || 0,
     response_format: { type: 'json_object' },
-    ...extraBody(),
+    ...(via ? via.extra || {} : extraBody()),
     messages: [
       { role: 'system', content: sys + '\nRespond with a single valid JSON object only.' },
       { role: 'user', content: userContent },
@@ -440,4 +442,33 @@ function visionOn() {
   return provider() === 'anthropic' || String(process.env.LLM_VISION || '').toLowerCase() === 'true';
 }
 
-module.exports = { allowed, readRaw, readJson, send, claudeJson, imageBlock, pickModel, noDash, visionOn };
+// QUICK_PROVIDER=groq (optional): one simple move goes to QUICK_MODEL on Groq (GROQ_API_KEY, the key
+// Whisper already uses). Groq's chat models read no pictures, so a step with a screenshot stays on the
+// main provider, and so does any step where Groq fails or is slow.
+function quickVia(model) {
+  if (String(process.env.QUICK_PROVIDER || '').toLowerCase() !== 'groq' || !process.env.GROQ_API_KEY) return null;
+  const extra = /gpt-oss/i.test(String(model || '')) ? { reasoning_effort: 'low' } : {};
+  return { base: 'https://api.groq.com/openai/v1', key: process.env.GROQ_API_KEY, extra };
+}
+
+async function quickJson(opts) {
+  const blocks = Array.isArray(opts.content) ? opts.content : [];
+  const picture = blocks.some((b) => b && b.type === 'image');
+  const model = process.env.QUICK_MODEL;
+  const via = !picture && model ? quickVia(model) : null;
+  if (via) {
+    try {
+      const a = await claudeJsonOnce({ ...opts, model, via, maxTokens: (opts.maxTokens || 260) * 3, timeoutMs: 4000, temperature: 0 });
+      a.__quick = 'groq';
+      return a;
+    } catch (e) {
+      console.log('quick model on Groq failed, using the main model: ' + String((e && e.message) || e).slice(0, 200));
+    }
+  }
+  // Without Groq (or when it failed): the main provider. pickModel('quick') is the step model when
+  // QUICK_PROVIDER=groq, otherwise QUICK_MODEL of the main provider or the step model.
+  const main = pickModel('quick');
+  return claudeJson({ ...opts, model: main });
+}
+
+module.exports = { allowed, readRaw, readJson, send, claudeJson, quickJson, imageBlock, pickModel, noDash, visionOn };

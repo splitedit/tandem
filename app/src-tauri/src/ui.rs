@@ -171,6 +171,13 @@ struct Say {
 }
 
 /// Shows text in the bubble that rides along with your cursor, typed out live.
+/// A soft click from the pill window: a spoken command was understood. Off with "click_sound": false.
+pub fn tick(app: &AppHandle, on: bool) {
+    if on {
+        let _ = app.emit_to("pill", "tick", ());
+    }
+}
+
 pub fn say(app: &AppHandle, state: &'static str, text: &str) {
     if text.trim().is_empty() {
         return;

@@ -476,6 +476,8 @@ const TURN_GAP: Duration = Duration::from_millis(1000);
 /// were less sure than WHISPER_BELOW.
 const MIN_WHISPER_AUDIO: usize = 48_000;
 const WHISPER_BELOW: f64 = 0.85;
+/// The longest Whisper's second listen may hold up a request before the live words are used.
+const WHISPER_WAIT: Duration = Duration::from_millis(450);
 
 /// A request said with no wake word is acted on only when the speech service was this sure of it.
 const SURE_CONFIDENCE: f64 = 0.6;
@@ -690,6 +692,7 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
             ui::pill(&app, "done", format!("Listening. Just say what you need, like \"open Chrome\", or start with \"{}\".", capital(&wake)), 0);
         }
         let mut ears = Ears {
+            spoke_end: None,
             app,
             shared,
             tx,
@@ -736,6 +739,8 @@ fn capital(s: &str) -> String {
 
 struct Ears {
     app: AppHandle,
+    /// When the last stretch of speech ended, for the timing log (speech end to action).
+    spoke_end: Option<Instant>,
     shared: Arc<Shared>,
     tx: mpsc::Sender<(u64, String)>,
     last_request: Option<Instant>,
@@ -1058,6 +1063,7 @@ impl Ears {
             let _ = ws.close(None);
         }
         crate::draft::mark_speech_end();
+        self.spoke_end = Some(Instant::now());
         if !interim.trim().is_empty() {
             finals.push(std::mem::take(&mut interim));
         }
@@ -1098,7 +1104,21 @@ impl Ears {
         let mut terms = apps::keyterms(30);
         terms.insert(0, wake);
         let prompt = format!("{}.", terms.join(", "));
-        let got = crate::brain::whisper(&self.shared.cfg, wav16(audio), &prompt);
+        // Whisper never holds the request up for long: when its answer isn't back within WHISPER_WAIT
+        // the live words are used (the request goes ahead) and its late answer is dropped.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cfg = self.shared.cfg.clone();
+        let wav = wav16(audio);
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::brain::whisper(&cfg, wav, &prompt));
+        });
+        let got = match rx.recv_timeout(WHISPER_WAIT) {
+            Ok(r) => r,
+            Err(_) => {
+                crate::metrics::write("ears", serde_json::json!({ "event": "whisper", "result": "too_slow", "ms": crate::metrics::ms(t) }));
+                return live_text;
+            }
+        };
         let ms = crate::metrics::ms(t);
         let (result, out) = match got {
             Ok(w) => match merge_whisper(&live_text, &w) {
@@ -1305,6 +1325,7 @@ impl Ears {
             if !self.early_opened.contains(&key) {
                 if let Some(found) = live::open_target(&last).and_then(apps::find_exact) {
                     if apps::launch(&found).is_ok() {
+                        ui::tick(&self.app, self.shared.cfg.click_sound);
                         self.note_browser(&found.name);
                         self.last_request = Some(Instant::now());
                         self.early_opened.push(key);
@@ -1473,6 +1494,11 @@ impl Ears {
         let c = cmd.trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
         if c.split_whitespace().count() == 0 || live::is_filler(&c) {
             return;
+        }
+        ui::tick(&self.app, self.shared.cfg.click_sound);
+        if let Some(t) = self.spoke_end.take() {
+            // The time from the end of speech (words final, Whisper done) to the request being acted on.
+            crate::metrics::write("ears", serde_json::json!({ "event": "timeline", "said": c.chars().take(80).collect::<String>(), "speech_end_to_action_ms": crate::metrics::ms(t) }));
         }
         // "Open Chrome and search jollof rice": the search page, straight in that browser.
         if let Some(b) = crate::web::browser_search(&c) {

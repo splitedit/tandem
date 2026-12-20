@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct App {
     pub name: String,
     /// The Start menu launch id. It works the same for classic programs and Store apps.
@@ -12,7 +12,91 @@ pub struct App {
 }
 
 static CACHE: Mutex<Option<(Instant, Vec<App>)>> = Mutex::new(None);
-const FRESH: Duration = Duration::from_secs(600);
+/// The list is read again once a day, in the background. An app that isn't on it (one installed
+/// since) makes Tandem read it again at once, at most once a minute.
+const FRESH: Duration = Duration::from_secs(24 * 3600);
+const MISS_RESCAN: Duration = Duration::from_secs(60);
+static LAST_SCAN: Mutex<Option<Instant>> = Mutex::new(None);
+static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// %APPDATA%\Tandem\apps.json: the list saved on the first run after install, so every start loads
+/// it in a moment instead of asking Windows again.
+fn saved_file() -> Option<std::path::PathBuf> {
+    let base = std::env::var("APPDATA").ok()?;
+    Some(std::path::PathBuf::from(base).join("Tandem").join("apps.json"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    saved_ms: u64,
+    apps: Vec<App>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn load_saved() -> Option<(Instant, Vec<App>)> {
+    let text = std::fs::read_to_string(saved_file()?).ok()?;
+    let s: Saved = serde_json::from_str(&text).ok()?;
+    if s.apps.is_empty() {
+        return None;
+    }
+    let age = Duration::from_millis(now_ms().saturating_sub(s.saved_ms));
+    // An old list still loads at once; when it is past a day, it counts as stale and is read again
+    // in the background.
+    let at = Instant::now().checked_sub(age).unwrap_or_else(|| Instant::now().checked_sub(FRESH).unwrap_or_else(Instant::now));
+    Some((at, s.apps))
+}
+
+fn save(v: &[App]) {
+    let Some(f) = saved_file() else { return };
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(text) = serde_json::to_string(&Saved { saved_ms: now_ms(), apps: v.to_vec() }) {
+        let tmp = f.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &f);
+        }
+    }
+}
+
+/// Asks Windows for the list now, keeps it and saves it. An empty answer keeps the old list.
+fn rescan() -> Vec<App> {
+    if let Ok(mut g) = LAST_SCAN.lock() {
+        *g = Some(Instant::now());
+    }
+    let v = scan();
+    if v.is_empty() {
+        return CACHE.lock().ok().and_then(|g| g.as_ref().map(|(_, v)| v.clone())).unwrap_or_default();
+    }
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((Instant::now(), v.clone()));
+    }
+    save(&v);
+    v
+}
+
+fn refresh_quietly() {
+    if REFRESHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _ = rescan();
+        REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// The app wasn't found: an app installed since the last read. Read again at once (at most once
+/// a minute) and say whether to look again.
+fn rescan_on_miss() -> bool {
+    let recent = LAST_SCAN.lock().ok().and_then(|g| *g).is_some_and(|t| t.elapsed() < MISS_RESCAN);
+    if recent {
+        return false;
+    }
+    !rescan().is_empty()
+}
 
 #[cfg(windows)]
 fn scan() -> Vec<App> {
@@ -48,20 +132,28 @@ fn scan() -> Vec<App> {
     Vec::new()
 }
 
-/// Every installed app, remembered for ten minutes so lookups are instant.
+/// Every installed app: kept in memory for a day, loaded from the saved file at start, so a
+/// lookup never waits for Windows except on the very first run.
 fn apps() -> Vec<App> {
-    if let Ok(g) = CACHE.lock() {
+    let mut stale = None;
+    if let Ok(mut g) = CACHE.lock() {
+        if g.is_none() {
+            *g = load_saved();
+        }
         if let Some((t, v)) = g.as_ref() {
-            if t.elapsed() < FRESH && !v.is_empty() {
-                return v.clone();
+            if !v.is_empty() {
+                if t.elapsed() < FRESH {
+                    return v.clone();
+                }
+                stale = Some(v.clone());
             }
         }
     }
-    let v = scan();
-    if let Ok(mut g) = CACHE.lock() {
-        *g = Some((Instant::now(), v.clone()));
+    if let Some(v) = stale {
+        refresh_quietly();
+        return v;
     }
-    v
+    rescan()
 }
 
 /// App names to tell the speech service to listen out for ("CapCut", "DaVinci Resolve"), so they
@@ -108,6 +200,10 @@ fn norm(s: &str) -> String {
 /// Best match for what the person said: "capcut", "premiere pro", "davinci resolve"...
 /// Exact name first, then names that start with it, contain it, or contain all its words.
 pub fn find(query: &str) -> Option<App> {
+    find_in(query).or_else(|| if rescan_on_miss() { find_in(query) } else { None })
+}
+
+fn find_in(query: &str) -> Option<App> {
     let q = norm(query);
     if q.is_empty() {
         return None;
@@ -154,6 +250,10 @@ pub fn find(query: &str) -> Option<App> {
 /// neither does a name that is the start of a longer app's name. Used to open apps while the
 /// person is still talking, so it must never guess.
 pub fn find_exact(query: &str) -> Option<App> {
+    find_exact_in(query)
+}
+
+fn find_exact_in(query: &str) -> Option<App> {
     let q = norm(query);
     if q.len() < 3 {
         return None;
@@ -197,6 +297,27 @@ fn chrome_exe() -> Option<std::path::PathBuf> {
         let p = std::path::PathBuf::from(std::env::var(var).ok()?).join("Google\\Chrome\\Application\\chrome.exe");
         p.is_file().then_some(p)
     })
+}
+
+/// Opens the app and waits only until its window shows (at most `max`), not until it has loaded.
+/// True when a window with its name, or a new window in front, appeared.
+pub fn launch_and_wait(app: &App, max: Duration) -> Result<bool, String> {
+    let before: Vec<isize> = crate::input::windows().into_iter().map(|w| w.hwnd).collect();
+    let name = app.name.to_lowercase();
+    let first = name.split_whitespace().next().unwrap_or("").to_string();
+    launch(app)?;
+    let until = Instant::now() + max;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(80));
+        let fg = crate::input::foreground();
+        if let Some(w) = crate::input::info(fg) {
+            let t = w.title.to_lowercase();
+            if t.contains(&name) || (first.len() >= 4 && t.contains(&first)) || (!before.contains(&fg) && !crate::input::is_own(fg)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub fn launch(app: &App) -> Result<(), String> {

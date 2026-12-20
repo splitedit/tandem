@@ -1129,18 +1129,31 @@ fn fp_of(text: &str) -> u64 {
 
 /// Text longer than this is pasted in one go instead of typed key by key. Typing sends one key per
 /// letter, and when the PC lags keys get repeated or dropped ("cccorder", "mmmm").
-const PASTE_FROM: usize = 12;
+const PASTE_FROM: usize = 3;
 
 /// Puts text where the focus is: pasted when it is long or has line breaks, typed when it is short.
+/// Pastes the text in one go and then puts back what was on the clipboard before, so the person's
+/// own copied text is not lost. False when the paste could not be done.
+pub(crate) fn paste_keeping_clipboard(text: &str) -> bool {
+    let before = input::get_clipboard().ok();
+    if input::set_clipboard(text).is_err() {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    let ok = input::press_keys("ctrl+v").is_ok();
+    // The app reads the clipboard when it handles Ctrl+V: give it a moment before it is put back.
+    std::thread::sleep(Duration::from_millis(180));
+    if let Some(b) = before.filter(|b| !b.is_empty()) {
+        let _ = input::set_clipboard(&b);
+    }
+    ok
+}
+
 /// Returns "pasted" or "typed" for the history. Call with the input lock held.
 fn put_text(text: &str) -> &'static str {
     if text.chars().count() > PASTE_FROM || text.contains('\n') {
-        if input::set_clipboard(text).is_ok() {
-            std::thread::sleep(Duration::from_millis(40));
-            if input::press_keys("ctrl+v").is_ok() {
-                std::thread::sleep(Duration::from_millis(250));
-                return "pasted";
-            }
+        if paste_keeping_clipboard(text) {
+            return "pasted";
         }
         crate::live::note("paste failed, typing the text key by key instead");
     }
@@ -1637,6 +1650,10 @@ fn full_path(raw: &str) -> String {
     let t = t.trim_start_matches("~\\").to_string();
     let lower = t.to_lowercase();
     for (name, dir) in [("desktop\\", &f.desktop), ("documents\\", &f.documents), ("downloads\\", &f.downloads)] {
+        // "Downloads" on its own is the folder itself, never Desktop\Downloads.
+        if lower == name.trim_end_matches('\\') {
+            return dir.to_string();
+        }
         if lower.starts_with(name) {
             return format!("{}\\{}", dir, &t[name.len()..]);
         }

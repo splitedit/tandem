@@ -2,7 +2,7 @@
 //       mode?, research?, guide?, checklist?, attached?, driver?, secrets?} -> one action.
 // Called once per agent step, so it uses the fast cheap model and a cached system prompt.
 'use strict';
-const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash, visionOn } = require('./_lib');
+const { allowed, readJson, send, claudeJson, quickJson, imageBlock, pickModel, noDash, visionOn } = require('./_lib');
 
 const SYSTEM = `You are one agent inside Tandem, working inside a single Windows app for the person.
 You see the app's UI Automation controls as lines: [id] Role "Name" value="..." @x,y WxH.
@@ -235,7 +235,9 @@ module.exports = async (req, res) => {
     const quick = goal.split(/\s+/).length <= 14 && !(Array.isArray(b.history) && b.history.length > 2) &&
       /^(click|press|select|pick|choose|tap|scroll|clear|hit|open the|go back|focus)\b/i.test(goal);
     const stream = String(process.env.LLM_STREAM || 'true').toLowerCase() !== 'false';
-    const a = await claudeJson({ model: pickModel(quick ? 'quick' : 'step'), system: driver ? DESK_SYSTEM : SYSTEM, content, maxTokens: quick ? 260 : 420, stream });
+    const a = quick
+      ? await quickJson({ system: driver ? DESK_SYSTEM : SYSTEM, content, maxTokens: 260, stream })
+      : await claudeJson({ model: pickModel('step'), system: driver ? DESK_SYSTEM : SYSTEM, content, maxTokens: 420, stream });
     // The AI's own time (retries included), so the app can tell it apart from network time.
     const modelMs = Date.now() - t0;
     const id = num(a.id);

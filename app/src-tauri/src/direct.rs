@@ -301,10 +301,23 @@ fn calculator(n: &str) -> Option<Result<String, String>> {
         std::thread::sleep(Duration::from_millis(80));
         let _ = input::press_keys("enter");
     }
-    let shown = (0..6).find_map(|_| {
-        std::thread::sleep(Duration::from_millis(200));
-        crate::uia::Uia::new().ok().and_then(|u| u.text_starting(win.hwnd, "Display is"))
-    });
+    // Calculator's display is read once it shows the answer (up to 1.5 s): read too soon, it still
+    // shows 0 or the last number typed.
+    let pretty_want = want;
+    let mut shown = None;
+    let until = Instant::now() + Duration::from_millis(1500);
+    let uia = crate::uia::Uia::new().ok();
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+        let d = uia.as_ref().and_then(|u| u.text_starting(win.hwnd, "Display is"));
+        if let Some(d) = d {
+            let v = number_in(d.trim_start_matches("Display is"));
+            shown = Some(d);
+            if v.is_some_and(|v| close_enough(v, pretty_want)) {
+                break;
+            }
+        }
+    }
     let pretty = if close_enough(want, want.round()) { format!("{}", want.round() as i64) } else { format!("{want:.6}").trim_end_matches('0').trim_end_matches('.').to_string() };
     Some(match shown {
         Some(d) => {
@@ -366,9 +379,13 @@ fn notepad_type(t: &str, n: &str) -> Option<Result<String, String>> {
         }
         std::thread::sleep(Duration::from_millis(150));
     };
-    std::thread::sleep(Duration::from_millis(250));
     let uia = crate::uia::Uia::new().ok();
     let doc = |h: isize| uia.as_ref().and_then(|u| u.document_text(h)).unwrap_or_default();
+    // Ready when its text area can be read (a fresh Notepad takes a moment), at most 1.2 s.
+    let ready_by = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < ready_by && uia.as_ref().and_then(|u| u.document_text(win.hwnd)).is_none() {
+        std::thread::sleep(Duration::from_millis(80));
+    }
     let _g = input::INPUT_LOCK.lock();
     input::bring_to_front(win.hwnd);
     std::thread::sleep(Duration::from_millis(150));
@@ -378,20 +395,27 @@ fn notepad_type(t: &str, n: &str) -> Option<Result<String, String>> {
         std::thread::sleep(Duration::from_millis(600));
     }
     let win = input::info(input::foreground()).filter(|w| is_notepad(&w.title)).unwrap_or(win);
-    if body.chars().count() > 12 || body.contains('\n') {
-        if input::set_clipboard(&body).is_ok() {
-            std::thread::sleep(Duration::from_millis(40));
-            let _ = input::press_keys("ctrl+v");
-        } else {
-            input::type_text(&body);
-        }
-    } else {
+    // One paste puts the words in at once (and the clipboard is put back); typing is the fallback.
+    if !crate::agents::paste_keeping_clipboard(&body) {
         input::type_text(&body);
     }
-    std::thread::sleep(Duration::from_millis(250));
+    drop(_g);
+    // The check waits for Notepad to show the words (up to 1.5 s), instead of reading it too soon.
     let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let got = doc(win.hwnd);
-    Some(if got.is_empty() || squash(&got).contains(&squash(&body)) {
+    let want = squash(&body);
+    let until = Instant::now() + Duration::from_millis(1500);
+    let mut got = String::new();
+    while Instant::now() < until {
+        got = doc(input::foreground()).to_string();
+        if got.is_empty() {
+            got = doc(win.hwnd);
+        }
+        if squash(&got).contains(&want) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Some(if got.is_empty() || squash(&got).contains(&want) {
         Ok(format!("Typed \"{}\" into Notepad.", body.chars().take(60).collect::<String>()))
     } else {
         Err("Notepad doesn't show the text I typed, so something went wrong there".into())

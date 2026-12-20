@@ -137,7 +137,7 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>) -> String {
     let stamp = crate::metrics::now_ms() / 1000;
     let Some(d) = dir() else { return "The benchmark needs %APPDATA%.".into() };
     let out = d.join(format!("bench-{stamp}.csv"));
-    let mut lines = vec!["n,job,said,seconds,ended,passed,cause,tandem_said".to_string()];
+    let mut lines = vec!["n,job,said,seconds,ended,passed,cause,route,ai_seconds,tandem_said".to_string()];
     let (mut passed, mut total_ms, mut ran) = (0usize, 0u64, 0usize);
     crate::live::note(&format!("benchmark: starting {} jobs", tasks.len()));
     crate::metrics::write("bench", serde_json::json!({ "event": "start", "jobs": tasks.len(), "file": out.display().to_string() }));
@@ -149,6 +149,7 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>) -> String {
         // Each job starts fresh: what the last job said must not steer this one.
         shared.talk_clear();
         let agents_before = crate::flow::AGENT_RUNS.load(std::sync::atomic::Ordering::SeqCst);
+        crate::flow::clear_route();
         let t0 = Instant::now();
         let (ended, said) = crate::flow::job_text_outcome(app, shared, t.say.clone());
         let ms = crate::metrics::ms(t0);
@@ -158,7 +159,11 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>) -> String {
         }
         ran += 1;
         total_ms += ms;
-        let only_opened = ended == "done" && t.needs_agent && !agents_ran;
+        let (route, ai_ms) = crate::flow::last_route();
+        // A job finished by a route that does the whole thing itself (a sum in Calculator, typing in
+        // Notepad) needs no agent: only a plan that just opened an app counts as "only opened".
+        let whole = matches!(route.as_str(), "direct" | "quick" | "replay" | "dictate" | "macro");
+        let only_opened = ended == "done" && t.needs_agent && !agents_ran && !whole;
         let ok = ended == "done" && !only_opened;
         if ok {
             passed += 1;
@@ -172,10 +177,10 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>) -> String {
         };
         crate::metrics::write(
             "bench",
-            serde_json::json!({ "event": "job", "n": i + 1, "job": t.name, "ms": ms, "ended": ended, "passed": ok, "cause": cause }),
+            serde_json::json!({ "event": "job", "n": i + 1, "job": t.name, "ms": ms, "ended": ended, "passed": ok, "cause": cause, "route": route, "ai_ms": ai_ms }),
         );
         lines.push(format!(
-            "{},{},{},{:.1},{},{},{},{}",
+            "{},{},{},{:.1},{},{},{},{},{:.1},{}",
             i + 1,
             csv(&t.name),
             csv(&t.say),
@@ -183,6 +188,8 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>) -> String {
             ended,
             if ok { "yes" } else { "no" },
             cause,
+            csv(&route),
+            ai_ms as f64 / 1000.0,
             csv(&said.chars().take(200).collect::<String>())
         ));
         // Written after every job, so a stopped benchmark still leaves its results.

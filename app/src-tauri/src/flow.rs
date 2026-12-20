@@ -11,6 +11,25 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
 
+/// How the last job was done ("open_app", "direct", "ai"...) and how long its AI plan took, for the
+/// benchmark's columns.
+static LAST_ROUTE: std::sync::Mutex<(String, u64)> = std::sync::Mutex::new((String::new(), 0));
+
+fn set_route(route: &str, ai_ms: u64) {
+    if let Ok(mut g) = LAST_ROUTE.lock() {
+        *g = (route.to_string(), ai_ms);
+    }
+}
+
+/// The route of the last job and its AI plan time, cleared by `clear_route`.
+pub fn last_route() -> (String, u64) {
+    LAST_ROUTE.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+pub fn clear_route() {
+    set_route("", 0);
+}
+
 /// How many jobs have started agents (the benchmark checks that a job did more than open an app).
 pub static AGENT_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -341,6 +360,7 @@ fn job_inner(
     // "Open Chrome and search jollof rice": the search page, opened straight in that browser.
     if let Some(b) = crate::web::browser_search(&text) {
         if crate::web::open_in(b.exe, &b.hit.url).is_ok() {
+            set_route("browser_search", 0);
             crate::metrics::write("fast", serde_json::json!({ "route": "browser_search", "said": text.chars().take(120).collect::<String>() }));
             let msg = format!("Opened {} in {}.", b.hit.label, b.browser);
             shared.talk_push(format!("Tandem: {msg}"));
@@ -351,6 +371,7 @@ fn job_inner(
     // "Search YouTube for X", "open github.com": just an address. No AI, no agent, no screen reading.
     if let Some(hit) = crate::web::url_for(&text) {
         if crate::web::open_url(&hit.url).is_ok() {
+            set_route("url", 0);
             crate::metrics::write("fast", serde_json::json!({ "route": "url", "said": text.chars().take(120).collect::<String>() }));
             let msg = format!("Opened {}.", hit.label);
             shared.talk_push(format!("Tandem: {msg}"));
@@ -362,6 +383,7 @@ fn job_inner(
     {
         let fg_now = shared.foreground.load(Ordering::SeqCst);
         if let Some(msg) = crate::macros::teach(fg_now, &text).or_else(|| crate::macros::run(fg_now, &text)) {
+            set_route("macro", 0);
             crate::metrics::write("fast", serde_json::json!({ "route": "macro", "said": text.chars().take(80).collect::<String>() }));
             shared.talk_push(format!("Tandem: {msg}"));
             return Ok(Some(msg));
@@ -370,6 +392,7 @@ fn job_inner(
 
     // "Type hello world": typed straight into the window you are in, no AI.
     if let Some(msg) = crate::fast::dictate(shared.foreground.load(Ordering::SeqCst), &text) {
+        set_route("dictate", 0);
         crate::metrics::write("fast", serde_json::json!({ "route": "dictate", "words": text.split_whitespace().count() }));
         shared.talk_push(format!("Tandem: {msg}"));
         return Ok(Some(msg));
@@ -377,19 +400,33 @@ fn job_inner(
 
     // "Close Calculator": closed right here, no AI (browsers excepted, so no tabs are lost).
     if let Some(msg) = crate::fast::close_app(&text) {
+        set_route("close", 0);
         crate::metrics::write("fast", serde_json::json!({ "route": "close", "said": text.chars().take(120).collect::<String>() }));
         shared.talk_push(format!("Tandem: {msg}"));
         return Ok(Some(msg));
     }
+    // "Open Notepad", "launch the Microsoft Store": an installed app, opened here with no AI. Done
+    // when its window shows, not when it has finished loading.
+    if let Some(found) = crate::live::open_target(&text).and_then(crate::apps::find) {
+        if let Ok(seen) = crate::apps::launch_and_wait(&found, Duration::from_millis(3000)) {
+            set_route("open_app", 0);
+            crate::metrics::write("fast", serde_json::json!({ "route": "open_app", "said": text.chars().take(120).collect::<String>(), "window": seen }));
+            let msg = if seen { format!("Opened {}.", found.name) } else { format!("Opening {}.", found.name) };
+            shared.talk_push(format!("Tandem: {msg}"));
+            return Ok(Some(msg));
+        }
+    }
     // "Click Sign in", "press enter", "pick the sixth one", "scroll down", "go back": matched against
     // the controls in the window in front and done here, with no AI.
     if let Some(r) = crate::quick::run(shared, &text) {
+        set_route("quick", 0);
         let msg = match &r { Ok(m) | Err(m) => m.clone() };
         shared.talk_push(format!("Tandem: {msg}"));
         return r.map(Some);
     }
     // A job that worked before, for exactly these words: its moves are done again, with no AI.
     if let Some(r) = crate::replay::run(shared, &text) {
+        set_route("replay", 0);
         let msg = match &r { Ok(m) | Err(m) => m.clone() };
         shared.talk_push(format!("Tandem: {msg}"));
         return r.map(Some);
@@ -397,6 +434,7 @@ fn job_inner(
     // Jobs Windows can do directly (a folder, the Windows version, a sum in Calculator, "open Notepad
     // and type ..."): done here, with no AI and no clicking through windows.
     if let Some(r) = crate::direct::run(&text) {
+        set_route("direct", 0);
         crate::metrics::write("fast", serde_json::json!({ "route": "direct", "said": text.chars().take(120).collect::<String>(), "ok": r.is_ok() }));
         let msg = match &r { Ok(m) | Err(m) => m.clone() };
         shared.talk_push(format!("Tandem: {msg}"));
@@ -417,6 +455,7 @@ fn job_inner(
     };
     {
         let ask_ms = crate::metrics::ms(t_plan);
+        set_route(if drafted { "ai_drafted" } else { "ai" }, ask_ms);
         crate::metrics::write(
             "plan",
             serde_json::json!({

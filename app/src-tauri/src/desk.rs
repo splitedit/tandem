@@ -46,6 +46,11 @@ pub fn wants(spec: &AgentSpec) -> bool {
     if w.trim().is_empty() {
         return false;
     }
+    // Drawing apps need drags on the canvas, which this driver can't do: the screen loop draws.
+    let draw = ["paint", "mspaint", "paint 3d", "photoshop", "illustrator", "krita", "gimp", "canva", "figma", "whiteboard"];
+    if draw.iter().any(|d| w.contains(d) || l.contains(d)) {
+        return false;
+    }
     // An app where this driver handed over twice and never finished a job keeps the older loop.
     let m = memo_get(&app_key(spec));
     !(m.fallbacks >= 2 && m.ok == 0)
