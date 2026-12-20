@@ -8,6 +8,7 @@
 
 mod agents;
 mod apps;
+mod bench;
 mod brain;
 mod config;
 mod flow;
@@ -15,6 +16,7 @@ mod guard;
 mod hotkey;
 mod input;
 mod live;
+mod metrics;
 mod record;
 mod screen;
 mod speak;

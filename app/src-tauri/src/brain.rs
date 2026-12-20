@@ -240,6 +240,9 @@ pub struct Plan {
     /// Can the server's AI see screenshots?
     #[serde(default)]
     pub vision: Option<bool>,
+    /// How long the AI itself took to plan, as the server measured it.
+    #[serde(default)]
+    pub model_ms: Option<u64>,
 }
 
 pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
@@ -366,6 +369,9 @@ pub struct Action {
     /// A web address to open (browser driver).
     #[serde(default)]
     pub url: Option<String>,
+    /// How long the AI itself took for this answer, as the server measured it.
+    #[serde(default)]
+    pub model_ms: Option<u64>,
 }
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {

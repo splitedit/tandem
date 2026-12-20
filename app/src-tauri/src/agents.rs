@@ -2710,6 +2710,7 @@ fn agent_inner(
             Some(cap) => cap.saturating_sub(step_no),
             None => 99,
         };
+        let t_ask = std::time::Instant::now();
         let mut action = brain::step(
             cfg,
             &brain::StepRequest {
@@ -2729,6 +2730,19 @@ fn agent_inner(
                 secrets: None,
             },
         )?;
+        {
+            // The older screen loop: only the time spent asking is recorded here.
+            let ask_ms = crate::metrics::ms(t_ask);
+            crate::metrics::write(
+                "step",
+                serde_json::json!({
+                    "agent": name, "driver": "screen", "step": step_no + 1, "action": action.kind,
+                    "ask_ms": ask_ms, "model_ms": action.model_ms,
+                    "net_ms": action.model_ms.map(|m| ask_ms.saturating_sub(m)),
+                    "then": action.then.len(),
+                }),
+            );
+        }
         if shared.cancelled(run_id) {
             return Err("stopped".into());
         }

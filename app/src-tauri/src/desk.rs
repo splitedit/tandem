@@ -408,6 +408,7 @@ fn run_inner(
             return Err("stopped".into());
         }
         *at_step = step_no + 1;
+        let t_step = std::time::Instant::now();
         // Read the window, and the program's own dialog first when one is open.
         let dlg = dialog_of(&dw);
         // Which view of the app this step shows: the whole list, a map of a big app, or one region.
@@ -512,6 +513,8 @@ fn run_inner(
             dw.app,
             lines.join("\n")
         );
+        let snap_ms = crate::metrics::ms(t_step);
+        let t_ask = std::time::Instant::now();
         let action = brain::step(
             cfg,
             &brain::StepRequest {
@@ -544,6 +547,7 @@ fn run_inner(
             return Err("stopped".into());
         }
         let kind = action.kind.as_str();
+        let mut rec = crate::metrics::StepRec::new(name, "desktop", step_no + 1, kind, snap_ms, crate::metrics::ms(t_ask), action.model_ms);
         let r = action.ref_id.clone().unwrap_or_default();
         let ctl = by_ref.get(&r).cloned();
         let label = Some(action.label.clone())
@@ -605,6 +609,7 @@ fn run_inner(
         }
         let ctl = ctl.unwrap_or_default();
         let mut logged = label.clone();
+        rec.act_start = Some(std::time::Instant::now());
         let res: Result<String, String> = match kind {
             "done" => {
                 show_window("done");
@@ -730,6 +735,7 @@ fn run_inner(
         if denied >= 2 {
             return Err(format!("{FALLBACK} Windows refused agent-desktop's actions in this app"));
         }
+        rec.finish(res.as_ref().err().cloned());
         match res {
             Ok(said) => {
                 tool_errs = 0;

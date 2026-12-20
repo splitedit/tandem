@@ -106,6 +106,8 @@ pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::Li
             sent: 0,
             tx,
             heard: 0,
+            started: Instant::now(),
+            released: None,
         };
         s.pump(ws, tap);
         if LIVE.load(Ordering::SeqCst) == session {
@@ -153,6 +155,10 @@ struct Session {
     tx: mpsc::Sender<String>,
     /// Results received from the service (for the log).
     heard: usize,
+    /// When this live session started streaming (for the timing log).
+    started: Instant,
+    /// When you let go of the key.
+    released: Option<Instant>,
 }
 
 impl Session {
@@ -174,6 +180,7 @@ impl Session {
                 }
                 let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
                 closing = Some(Instant::now());
+                self.released = closing;
             }
             match ws.read() {
                 Ok(Message::Text(t)) => self.on_message(t.as_str()),
@@ -226,6 +233,10 @@ impl Session {
                 self.heard += 1;
                 if self.heard == 1 {
                     note("live voice: first words arrived");
+                    crate::metrics::write(
+                        "voice",
+                        serde_json::json!({ "event": "first_words", "ms_since_start": crate::metrics::ms(self.started) }),
+                    );
                 }
             }
             Some("UtteranceEnd") => {
@@ -301,6 +312,7 @@ impl Session {
             // unambiguous installed app name counts.
             let Some(found) = apps::find_exact(name) else { continue };
             if apps::launch(&found).is_ok() {
+                self.timed("open_early", &c);
                 self.opened.push(key);
                 self.sent += 1;
                 self.shared.talk_push(format!("Person: {c}"));
@@ -325,6 +337,7 @@ impl Session {
         // "Open CapCut" for an installed app needs no planning at all.
         if let Some(found) = open_target(&c).and_then(apps::find) {
             if apps::launch(&found).is_ok() {
+                self.timed("open_app", &c);
                 self.shared.talk_push(format!("Person: {c}"));
                 self.shared.talk_push(format!("Tandem: Opened {}.", found.name));
                 ui::say(&self.app, "agents", &format!("Opening {}", found.name));
@@ -334,13 +347,29 @@ impl Session {
         // "Search YouTube for X", "open github.com": opened right here, no AI call at all.
         if let Some(hit) = crate::web::url_for(&c) {
             if crate::web::open_url(&hit.url).is_ok() {
+                self.timed("url", &c);
                 self.shared.talk_push(format!("Person: {c}"));
                 self.shared.talk_push(format!("Tandem: Opened {}.", hit.label));
                 ui::say(&self.app, "agents", &format!("Opening {}", hit.label));
                 return;
             }
         }
+        self.timed("queued_for_planner", &c);
         let _ = self.tx.send(c);
+    }
+}
+
+impl Session {
+    /// One line in the timing log for a command handed over: how it was handled and when.
+    fn timed(&self, route: &str, cmd: &str) {
+        crate::metrics::write(
+            "voice",
+            serde_json::json!({
+                "event": "command", "route": route, "said": cmd.chars().take(120).collect::<String>(),
+                "ms_since_start": crate::metrics::ms(self.started),
+                "ms_after_release": self.released.map(crate::metrics::ms),
+            }),
+        );
     }
 }
 

@@ -16,8 +16,12 @@ const PAUSE_MS: u64 = 380;
 
 pub fn on_key(app: &AppHandle, shared: &Arc<Shared>, k: Key) {
     match k {
-        Key::Press => start_listening(app, shared),
+        Key::Press => {
+            crate::metrics::write("key", serde_json::json!({ "event": "press" }));
+            start_listening(app, shared)
+        }
         Key::Release => {
+            crate::metrics::write("key", serde_json::json!({ "event": "release" }));
             let rec = shared.recorder.lock().ok().and_then(|mut r| r.take());
             if let Some(rec) = rec {
                 // Ends the pause watcher and tells the live stream to wrap up.
@@ -171,13 +175,32 @@ pub fn job_text_result(app: &AppHandle, shared: &Arc<Shared>, text: String) -> S
 }
 
 fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> String {
+    run_job_outcome(app, shared, said).1
+}
+
+/// Runs a typed request and returns how it ended ("done", "error", "idle" or "stopped") and what
+/// Tandem said (for the benchmark).
+pub fn job_text_outcome(app: &AppHandle, shared: &Arc<Shared>, text: String) -> (&'static str, String) {
+    run_job_outcome(app, shared, Said::Words(text))
+}
+
+fn run_job_outcome(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> (&'static str, String) {
+    let t0 = std::time::Instant::now();
+    let (source, said_text) = match &said {
+        Said::Audio(_) => ("voice_after_pause", String::new()),
+        Said::Words(t) => ("words", t.chars().take(120).collect::<String>()),
+    };
     let run_id = shared.run_id();
     shared.busy.store(true, Ordering::SeqCst);
     shared.jobs.fetch_add(1, Ordering::SeqCst);
     let r = job_inner(app, shared, said, run_id);
     if shared.cancelled(run_id) {
+        crate::metrics::write(
+            "job",
+            serde_json::json!({ "source": source, "said": said_text, "total_ms": crate::metrics::ms(t0), "state": "stopped", "cause": "stopped_by_you" }),
+        );
         // Stop already reset the screen and the counters.
-        return "Stopped.".into();
+        return ("stopped", "Stopped.".into());
     }
     let left = shared.jobs.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
     if left == 0 {
@@ -189,11 +212,19 @@ fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> String {
         Err(e) => ("error", e, 6),
     };
     let result = msg.clone();
+    crate::metrics::write(
+        "job",
+        serde_json::json!({
+            "source": source, "said": said_text, "total_ms": crate::metrics::ms(t0), "state": state,
+            "cause": (state == "error").then(|| crate::metrics::cause(&msg)),
+            "result": msg.chars().take(160).collect::<String>(),
+        }),
+    );
     if state == "idle" {
         if left == 0 && !listening(shared) {
             ui::pill(app, "idle", "", 0);
         }
-        return result;
+        return (state, result);
     }
     // Never talk while the microphone is open, or it would hear itself as a new command.
     if state == "done" && !msg.starts_with("Opened ") && !listening(shared) {
@@ -212,7 +243,7 @@ fn run_job(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> String {
             ui::pill(app, "idle", "", 0);
         }
     }
-    result
+    (state, result)
 }
 
 /// Only look at the screen for requests that are about it. "Open GitHub" doesn't need it, and
@@ -249,6 +280,10 @@ fn job_inner(
     if let Some(reply) = crate::sched::fact_command(&text) {
         return Ok(Some(reply));
     }
+    // "Run benchmark": the set jobs, each timed (see bench.rs).
+    if crate::bench::is_command(&text) {
+        return Ok(Some(crate::bench::run(app, shared)));
+    }
     if listening(shared) {
         ui::pill(app, "listening", format!("“{text}”"), 0);
     } else {
@@ -267,12 +302,15 @@ fn job_inner(
     // "Search YouTube for X", "open github.com": just an address. No AI, no agent, no screen reading.
     if let Some(hit) = crate::web::url_for(&text) {
         if crate::web::open_url(&hit.url).is_ok() {
+            crate::metrics::write("fast", serde_json::json!({ "route": "url", "said": text.chars().take(120).collect::<String>() }));
             let msg = format!("Opened {}.", hit.label);
             shared.talk_push(format!("Tandem: {msg}"));
             return Ok(Some(msg));
         }
     }
 
+    let said_short: String = text.chars().take(120).collect();
+    let t_screen = std::time::Instant::now();
     let fg = shared.foreground.load(Ordering::SeqCst);
     let fg_info = input::info(fg);
     let windows: Vec<String> = input::windows()
@@ -293,6 +331,8 @@ fn job_inner(
     } else {
         (String::new(), None)
     };
+    let screen_ms = crate::metrics::ms(t_screen);
+    let t_plan = std::time::Instant::now();
     let plan = brain::plan(
         &shared.cfg,
         &brain::PlanRequest {
@@ -304,6 +344,17 @@ fn job_inner(
             previous,
         },
     )?;
+    {
+        let ask_ms = crate::metrics::ms(t_plan);
+        crate::metrics::write(
+            "plan",
+            serde_json::json!({
+                "said": said_short, "screen_ms": screen_ms, "ask_ms": ask_ms, "model_ms": plan.model_ms,
+                "net_ms": plan.model_ms.map(|m| ask_ms.saturating_sub(m)),
+                "agents": plan.agents.len(), "open": plan.open.is_some(),
+            }),
+        );
+    }
     if shared.cancelled(run_id) {
         return Ok(None);
     }

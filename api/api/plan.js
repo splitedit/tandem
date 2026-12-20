@@ -151,11 +151,14 @@ module.exports = async (req, res) => {
         '\n\nOpen windows:\n- ' + (Array.isArray(b.windows) ? b.windows.slice(0, 30).join('\n- ') : '') +
         '\n\nControls of the window in front:\n' + String(b.ui_tree || '').slice(0, 20000),
     });
+    const t0 = Date.now();
     const plan = await claudeJson({ model: pickModel('plan'), system: SYSTEM, content, maxTokens: 900 });
+    // The AI's own planning time, so the app can tell it apart from network time.
+    const modelMs = Date.now() - t0;
     const q = typeof plan.research === 'string' && plan.research.trim() && plan.research.trim().toLowerCase() !== 'null' ? plan.research.trim() : null;
     if (q) {
       const r = await research(q, Array.isArray(b.previous) ? b.previous : []);
-      return send(res, 200, { say: r.say || 'I could not find that.', open: r.open, agents: [], researched: true, found: r.found, vision: visionOn() });
+      return send(res, 200, { say: r.say || 'I could not find that.', open: r.open, agents: [], researched: true, found: r.found, vision: visionOn(), model_ms: modelMs });
     }
     const agents = Array.isArray(plan.agents) ? plan.agents.slice(0, 4) : [];
     const open = typeof plan.open === 'string' && plan.open.trim() && plan.open.trim().toLowerCase() !== 'null' ? plan.open.trim() : null;
@@ -168,7 +171,7 @@ module.exports = async (req, res) => {
         a.playbook_ids = guides[i].playbook_ids || [];
       });
     }
-    send(res, 200, { say: noDash(plan.say), open, agents: clean, vision: visionOn() });
+    send(res, 200, { say: noDash(plan.say), open, agents: clean, vision: visionOn(), model_ms: modelMs });
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });
   }

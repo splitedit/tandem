@@ -217,7 +217,10 @@ module.exports = async (req, res) => {
       (Number.isFinite(Number(b.steps_left)) ? '\n\nSteps left: ' + Number(b.steps_left) + (Number(b.steps_left) <= 3 ? '. Almost out: finish now with done (say what is on screen) or ask.' : '') : '');
     const content = [{ type: 'text', text: stableText, cache: true }, { type: 'text', text: changingText }];
     if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));
+    const t0 = Date.now();
     const a = await claudeJson({ model: pickModel('step'), system: driver ? DESK_SYSTEM : SYSTEM, content, maxTokens: 420 });
+    // The AI's own time (retries included), so the app can tell it apart from network time.
+    const modelMs = Date.now() - t0;
     const id = num(a.id);
     send(res, 200, {
       kind: String(a.kind || 'fail'),
@@ -235,6 +238,7 @@ module.exports = async (req, res) => {
       x2: num(a.x2),
       y2: num(a.y2),
       vision: visionOn(),
+      model_ms: modelMs,
       op: a.op == null ? null : String(a.op).slice(0, 40),
       path: a.path == null ? null : String(a.path).slice(0, 400),
       dest: a.dest == null ? null : String(a.dest).slice(0, 400),

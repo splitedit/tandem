@@ -266,6 +266,7 @@ pub fn run(
             return Err("stopped".into());
         }
         *at_step = step_no + 1;
+        let t_step = std::time::Instant::now();
         let data = match sess.cmd(&tools::args(&["snapshot", "-i"]), 30) {
             Ok(d) => d,
             Err(e) => {
@@ -297,6 +298,8 @@ pub fn run(
         show(&title, "working", None);
 
         let ui_tree = format!("PAGE {origin}\nCONTROLS NOW:\n{tree}");
+        let snap_ms = crate::metrics::ms(t_step);
+        let t_ask = std::time::Instant::now();
         let action = brain::step(
             cfg,
             &brain::StepRequest {
@@ -329,6 +332,7 @@ pub fn run(
             return Err("stopped".into());
         }
         let kind = action.kind.as_str();
+        let mut rec = crate::metrics::StepRec::new(name, "browser", step_no + 1, kind, snap_ms, crate::metrics::ms(t_ask), action.model_ms);
         let r = action.ref_id.as_deref().map(norm_ref).unwrap_or_default();
         let el = if r.is_empty() { String::new() } else { ref_name(&data, &r) };
         let label = Some(action.label.clone()).filter(|l| !l.trim().is_empty()).unwrap_or_else(|| format!("{kind} {}", tools::short(&el, 30)));
@@ -376,6 +380,7 @@ pub fn run(
             continue;
         }
         let mut logged = label.clone();
+        rec.act_start = Some(std::time::Instant::now());
         let res: Result<String, String> = match kind {
             "done" => {
                 show(&title, "done", None);
@@ -460,6 +465,7 @@ pub fn run(
             }
             other => Err(format!("{other} is not a move the browser driver knows")),
         };
+        rec.finish(res.as_ref().err().cloned());
         match res {
             Ok(said) => {
                 errs = 0;
