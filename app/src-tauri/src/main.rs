@@ -10,6 +10,7 @@ mod agents;
 mod apps;
 mod bench;
 mod brain;
+mod cleanup;
 mod config;
 mod flow;
 mod guard;
@@ -23,6 +24,7 @@ mod speak;
 mod state;
 mod tools;
 mod desk;
+mod ears;
 mod fast;
 mod vault;
 mod webdrv;
@@ -124,6 +126,7 @@ fn main() {
             tools::health_check_in_background();
             sched::start(app.handle().clone(), shared.clone());
             telegram::start(app.handle().clone(), shared.clone());
+            ears::start(app.handle().clone(), shared.clone());
             // No key ships in the installer: say so once at start, where the person can see it.
             if shared.cfg.api_key.is_empty() {
                 live::note(brain::NO_KEY);

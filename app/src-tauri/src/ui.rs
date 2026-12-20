@@ -96,20 +96,24 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let hint = MenuItem::with_id(
         app,
         "hint",
-        "Hold the Windows key and talk",
+        "Say \"Tandem\" or hold the Windows key",
         false,
         None::<&str>,
     )?;
     let typing = MenuItem::with_id(app, "type", "Type a request   Ctrl+Alt+Space", true, None::<&str>)?;
     let agents = MenuItem::with_id(app, "agents", "Agents and about you", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&hint, &typing, &agents, &quit])?;
+    let pause = MenuItem::with_id(app, "pause_listen", "Pause listening", true, None::<&str>)?;
+    let resume = MenuItem::with_id(app, "resume_listen", "Resume listening", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&hint, &typing, &pause, &resume, &agents, &quit])?;
     let mut tray = TrayIconBuilder::with_id("tandem")
-        .tooltip("Tandem: hold the Windows key and talk, or press Ctrl+Alt+Space to type")
+        .tooltip("Tandem: say \"Tandem\" and your request, hold the Windows key and talk, or press Ctrl+Alt+Space to type")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
             "type" => show_typebox(app),
             "agents" => show_agents(app),
+            "pause_listen" => crate::ears::set_paused(app, true),
+            "resume_listen" => crate::ears::set_paused(app, false),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {

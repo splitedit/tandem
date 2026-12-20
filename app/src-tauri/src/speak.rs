@@ -2,7 +2,7 @@
 // on the default speaker. Starting to talk to Tandem, or a newer reply, cuts the old one off.
 use crate::config::Config;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +12,15 @@ const RATE_IN: u32 = 24_000;
 
 pub fn stop() {
     GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// True while Tandem is talking (and a moment after), so always-on listening doesn't hear Tandem's
+/// own voice as a new request.
+static SPEAKING: AtomicBool = AtomicBool::new(false);
+static SPOKE_AT: AtomicU64 = AtomicU64::new(0);
+
+pub fn busy() -> bool {
+    SPEAKING.load(Ordering::SeqCst) || crate::metrics::now_ms().saturating_sub(SPOKE_AT.load(Ordering::SeqCst)) < 900
 }
 
 /// What is worth saying out loud: no links or markdown, and no more than a few sentences.
@@ -52,7 +61,11 @@ pub fn say(cfg: &Config, text: &str) {
             if GEN.load(Ordering::SeqCst) != mine {
                 return;
             }
-            if let Err(e) = play(&bytes, mine) {
+            SPEAKING.store(true, Ordering::SeqCst);
+            let r = play(&bytes, mine);
+            SPEAKING.store(false, Ordering::SeqCst);
+            SPOKE_AT.store(crate::metrics::now_ms(), Ordering::SeqCst);
+            if let Err(e) = r {
                 crate::live::note(&format!("speaking failed: {e}"));
             }
         }

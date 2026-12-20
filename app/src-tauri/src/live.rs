@@ -45,7 +45,7 @@ pub fn claim(session: u64) -> bool {
     CLAIMED.fetch_max(session, Ordering::SeqCst) < session
 }
 
-const URL: &str = "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&endpointing=250&utterance_end_ms=1000&smart_format=true&punctuate=true&vad_events=false";
+pub(crate) const URL: &str = "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&endpointing=250&utterance_end_ms=1000&smart_format=true&punctuate=true&vad_events=false";
 
 /// Words that start a new command after "and" / "then".
 const VERBS: [&str; 40] = [
@@ -80,13 +80,17 @@ pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::Li
     }
     note("live voice: connected");
     LIVE.store(session, Ordering::SeqCst);
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<(u64, String)>();
     {
-        // Runs the commands of this session in the order they were said.
+        // Runs the commands of this session in the order they were said. A command queued before
+        // "stop" or "no, don't..." is dropped.
         let app = app.clone();
         let shared = shared.clone();
         std::thread::spawn(move || {
-            while let Ok(cmd) = rx.recv() {
+            while let Ok((gen, cmd)) = rx.recv() {
+                if gen < crate::fast::cancel_gen() {
+                    continue;
+                }
                 flow::job_text(&app, &shared, cmd);
             }
         });
@@ -118,7 +122,12 @@ pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::Li
 }
 
 fn connect(token: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
-    let mut req = URL.into_client_request().map_err(|e| e.to_string())?;
+    connect_to(URL, token)
+}
+
+/// Opens a live stream to the speech service at `url` (always-on listening adds its own options).
+pub(crate) fn connect_to(url: &str, token: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    let mut req = url.into_client_request().map_err(|e| e.to_string())?;
     let auth = format!("Bearer {token}")
         .parse()
         .map_err(|_| "bad voice token".to_string())?;
@@ -152,7 +161,7 @@ struct Session {
     opened: Vec<String>,
     /// How many commands were handed over or acted on.
     sent: usize,
-    tx: mpsc::Sender<String>,
+    tx: mpsc::Sender<(u64, String)>,
     /// Results received from the service (for the log).
     heard: usize,
     /// When this live session started streaming (for the timing log).
@@ -323,8 +332,24 @@ impl Session {
     }
 
     fn dispatch(&mut self, cmd: String) {
-        let c = cmd.trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
+        let c = crate::cleanup::clean(&cmd);
+        let c = c.trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
         if c.split_whitespace().count() == 0 || is_filler(&c) {
+            return;
+        }
+        // "stop", "never mind": stop what runs and drop what waits. "No, don't...": drop what waits.
+        if crate::fast::is_stop(&c) {
+            self.timed("stop", &c);
+            crate::fast::cancel_queued();
+            if self.shared.busy.load(std::sync::atomic::Ordering::SeqCst) {
+                flow::stop_all(&self.app, &self.shared);
+            }
+            return;
+        }
+        if crate::fast::is_negation(&c) {
+            self.timed("negation", &c);
+            crate::fast::cancel_queued();
+            ui::say(&self.app, "agents", "Cancelled what was waiting.");
             return;
         }
         let key = norm(&c);
@@ -355,7 +380,7 @@ impl Session {
             }
         }
         self.timed("queued_for_planner", &c);
-        let _ = self.tx.send(c);
+        let _ = self.tx.send((crate::fast::cancel_gen(), c));
     }
 }
 
@@ -383,7 +408,7 @@ fn norm(s: &str) -> String {
         .join(" ")
 }
 
-fn is_filler(c: &str) -> bool {
+pub(crate) fn is_filler(c: &str) -> bool {
     matches!(
         norm(c).as_str(),
         "um" | "uh" | "and" | "then" | "okay" | "ok" | "so" | "yeah" | "hmm" | "and then" | "please"
@@ -391,7 +416,7 @@ fn is_filler(c: &str) -> bool {
 }
 
 /// "open notepad", "please launch capcut" -> the app name. None for anything else.
-fn open_target(cmd: &str) -> Option<&str> {
+pub(crate) fn open_target(cmd: &str) -> Option<&str> {
     let lower = cmd.to_lowercase();
     let mut start = 0usize;
     for lead in ["hey tandem ", "tandem ", "please ", "can you ", "could you ", "now "] {

@@ -27,6 +27,18 @@ pub struct Config {
     /// it finishes, fails, or you press Esc. Set "unlimited": true in config.json to turn it on.
     #[serde(default)]
     pub unlimited: bool,
+    /// Always listening: the microphone is on from the start and Tandem acts on speech that starts
+    /// with the wake word. Only speech is streamed to the speech service, never silence or noise.
+    /// Set "always_listen": false to use only the Windows key.
+    #[serde(default = "yes")]
+    pub always_listen: bool,
+    /// The word that starts a request when always listening ("Tandem, open Notepad"). An empty
+    /// "wake_word" acts on all speech near the PC, which is not recommended.
+    #[serde(default = "wake")]
+    pub wake_word: String,
+    /// Seconds after a request in which you can go on without the wake word.
+    #[serde(default = "follow_up")]
+    pub follow_up_secs: u64,
     /// Read Tandem's answers aloud. Set "speak": false in config.json to turn it off.
     #[serde(default = "yes")]
     pub speak: bool,
@@ -56,6 +68,14 @@ fn yes() -> bool {
     true
 }
 
+fn wake() -> String {
+    "tandem".into()
+}
+
+fn follow_up() -> u64 {
+    10
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -64,6 +84,9 @@ impl Default for Config {
             mouse_off: false,
             allow_mouse: true,
             unlimited: false,
+            always_listen: true,
+            wake_word: wake(),
+            follow_up_secs: follow_up(),
             speak: true,
             install_id: String::new(),
             allowed_sites: Vec::new(),

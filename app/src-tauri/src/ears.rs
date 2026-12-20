@@ -1,0 +1,511 @@
+//! Always-on listening. From the moment Tandem starts, the microphone stays on and a small
+//! voice detector runs on this PC. It learns how loud the room is when nobody talks (fans, traffic,
+//! the TV in the next room) and only counts sound clearly above that, lasting long enough to be
+//! speech. Only then is the audio streamed to the speech service, from half a second before the
+//! speech started until a moment after it stops. Silence and noise are never sent, which keeps
+//! the speech bill down.
+//!
+//! What was said only counts as a request when it starts with the wake word ("Tandem, open
+//! Notepad"), or comes within a few seconds of the last request. Everything else (other people,
+//! a call, the TV) is ignored. Ums and stumbles are taken out first (cleanup.rs).
+//!
+//! Pause it from the tray, or by saying "Tandem, stop listening". Holding the Windows key works as
+//! before, and while it is held this listener steps aside.
+use crate::state::Shared;
+use crate::{apps, brain, flow, live, ui, voice};
+use std::collections::VecDeque;
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+
+static PAUSED: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// The speech service refused the keyterm option once: don't send it again.
+static NO_KEYTERM: AtomicBool = AtomicBool::new(false);
+
+/// 20 ms of 16 kHz audio.
+const FRAME: usize = 320;
+/// Half a second of 16-bit audio kept from before the speech started, so the first word is whole.
+const PRE_ROLL_BYTES: usize = 16_000;
+/// Speech in 10 of the last 15 frames (200 of 300 ms) starts a segment.
+const START_FRAMES: usize = 10;
+const WINDOW_FRAMES: usize = 15;
+/// 0.9 s of quiet ends it.
+const END_QUIET_FRAMES: usize = 45;
+const MAX_SEGMENT: Duration = Duration::from_secs(45);
+/// A transcript the service itself is unsure of is noise, not a request.
+const MIN_CONFIDENCE: f64 = 0.55;
+
+pub fn paused() -> bool {
+    PAUSED.load(Ordering::SeqCst)
+}
+
+pub fn set_paused(app: &AppHandle, p: bool) {
+    PAUSED.store(p, Ordering::SeqCst);
+    live::note(if p { "always listening: paused" } else { "always listening: on" });
+    if p {
+        ui::pill(app, "done", "Listening paused. Turn it back on from the tray, or hold the Windows key and say \"start listening\".", 0);
+    } else {
+        ui::pill(app, "done", "Listening. Start with \"Tandem\".", 0);
+    }
+}
+
+/// "start listening" said or typed while paused (through the Windows key or the type box).
+pub fn resume_command(app: &AppHandle, text: &str) -> Option<String> {
+    let n = norm(text);
+    let n = n.strip_prefix("tandem ").unwrap_or(&n);
+    if matches!(n, "start listening" | "resume listening" | "listen again" | "wake up" | "turn listening on") {
+        set_paused(app, false);
+        return Some("Listening again. Start with \"Tandem\".".into());
+    }
+    None
+}
+
+fn norm(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// "stop listening" said or typed through the Windows key or the type box.
+pub fn pause_command(app: &AppHandle, text: &str) -> bool {
+    let n = norm(text);
+    let n = n.strip_prefix("tandem ").unwrap_or(&n);
+    if matches!(n, "stop listening" | "pause listening" | "stop listening to me" | "turn listening off") {
+        set_paused(app, true);
+        return true;
+    }
+    false
+}
+
+fn is_pause(cmd: &str) -> bool {
+    matches!(
+        norm(cmd).as_str(),
+        "stop listening" | "pause listening" | "go to sleep" | "sleep" | "mute" | "mute yourself" | "stop listening to me"
+            | "turn listening off"
+    )
+}
+
+/// The wake word at the start ("Tandem, ...", "hey Tandem ..."): returns what comes after it.
+fn after_wake(text: &str, wake: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for (i, w) in words.iter().enumerate().take(3) {
+        let b = norm(w);
+        if b == wake || b == format!("{wake}'s") || b == format!("{wake}s") {
+            return Some(words[i + 1..].join(" "));
+        }
+        if !matches!(b.as_str(), "hey" | "hi" | "ok" | "okay" | "yo" | "so" | "and") {
+            return None;
+        }
+    }
+    None
+}
+
+/// The local voice detector: a noise floor that follows the room, and speech as clearly louder
+/// sound that lasts.
+struct Vad {
+    floor: f32,
+    recent: VecDeque<bool>,
+    quiet: usize,
+}
+
+impl Vad {
+    fn new() -> Self {
+        Self { floor: 0.004, recent: VecDeque::with_capacity(WINDOW_FRAMES + 1), quiet: 0 }
+    }
+
+    fn frame(&mut self, rms: f32) {
+        let speech = rms > (self.floor * 3.0).max(0.012);
+        if speech {
+            self.quiet = 0;
+        } else {
+            self.quiet += 1;
+            self.floor = (self.floor * 0.98 + rms * 0.02).clamp(0.0005, 0.05);
+        }
+        self.recent.push_back(speech);
+        while self.recent.len() > WINDOW_FRAMES {
+            self.recent.pop_front();
+        }
+    }
+
+    fn started(&self) -> bool {
+        self.recent.iter().filter(|s| **s).count() >= START_FRAMES
+    }
+
+    fn ended(&self) -> bool {
+        self.quiet >= END_QUIET_FRAMES
+    }
+
+    fn reset(&mut self) {
+        self.recent.clear();
+        self.quiet = 0;
+    }
+}
+
+fn frames_rms(pcm: &[u8]) -> Vec<f32> {
+    pcm.chunks(FRAME * 2)
+        .map(|c| {
+            let n = c.len() / 2;
+            if n == 0 {
+                return 0.0;
+            }
+            let sum: f32 = c
+                .chunks_exact(2)
+                .map(|b| {
+                    let v = f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0;
+                    v * v
+                })
+                .sum();
+            (sum / n as f32).sqrt()
+        })
+        .collect()
+}
+
+/// A short-lived key for the speech service, reused for 40 seconds.
+fn token(shared: &Shared) -> Result<String, String> {
+    static CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    if let Ok(c) = CACHE.lock() {
+        if let Some((t, k)) = c.as_ref() {
+            if t.elapsed() < Duration::from_secs(40) {
+                return Ok(k.clone());
+            }
+        }
+    }
+    let k = brain::voice_token(&shared.cfg)?;
+    if let Ok(mut c) = CACHE.lock() {
+        *c = Some((Instant::now(), k.clone()));
+    }
+    Ok(k)
+}
+
+fn connect(shared: &Shared) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    let tok = token(shared)?;
+    let wake: String = shared.cfg.wake_word.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if !wake.is_empty() && !NO_KEYTERM.load(Ordering::SeqCst) {
+        // Tells the service to listen out for the wake word, so it is heard right.
+        let url = format!("{}&keyterm={wake}", live::URL);
+        match live::connect_to(&url, &tok) {
+            Ok(ws) => return Ok(ws),
+            Err(e) if e.contains("400") => {
+                live::note("always listening: the speech service did not take keyterm, going on without it");
+                NO_KEYTERM.store(true, Ordering::SeqCst);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    live::connect_to(live::URL, &tok)
+}
+
+pub fn start(app: AppHandle, shared: Arc<Shared>) {
+    if !shared.cfg.always_listen {
+        live::note("always listening is off (\"always_listen\": false in config.json)");
+        return;
+    }
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // Requests run one after another, like the commands of one spoken sentence.
+    let (tx, rx) = mpsc::channel::<(u64, String)>();
+    {
+        let app = app.clone();
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            while let Ok((gen, cmd)) = rx.recv() {
+                if gen < crate::fast::cancel_gen() {
+                    continue;
+                }
+                flow::job_text(&app, &shared, cmd);
+            }
+        });
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        let wake = shared.cfg.wake_word.trim().to_string();
+        if !wake.is_empty() {
+            ui::pill(&app, "done", format!("Listening. Start with \"{}\".", capital(&wake)), 0);
+        }
+        let mut ears = Ears { app, shared, tx, last_request: None };
+        loop {
+            if paused() {
+                std::thread::sleep(Duration::from_millis(400));
+                continue;
+            }
+            match voice::Recorder::start(|_| {}) {
+                Ok(rec) => {
+                    live::note("always listening: microphone on");
+                    ears.listen(&rec);
+                    let _ = rec.stop();
+                }
+                Err(e) => {
+                    live::note(&format!("always listening: no microphone ({e}), trying again in 10 s"));
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            }
+        }
+    });
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+struct Ears {
+    app: AppHandle,
+    shared: Arc<Shared>,
+    tx: mpsc::Sender<(u64, String)>,
+    last_request: Option<Instant>,
+}
+
+impl Ears {
+    /// Times to stay out of the way: the Windows key is held, or Tandem itself is talking.
+    fn hold_off(&self) -> bool {
+        flow::listening(&self.shared) || crate::speak::busy()
+    }
+
+    /// Listens until paused. Returns so the microphone can be closed.
+    fn listen(&mut self, rec: &voice::Recorder) {
+        let tap = rec.live_tap();
+        let mut vad = Vad::new();
+        let mut pre: VecDeque<u8> = VecDeque::with_capacity(PRE_ROLL_BYTES + 4096);
+        let mut errors = 0u32;
+        loop {
+            if paused() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            rec.discard();
+            let pcm = tap.take_pcm16();
+            if self.hold_off() {
+                pre.clear();
+                vad.reset();
+                continue;
+            }
+            if pcm.is_empty() {
+                continue;
+            }
+            for r in frames_rms(&pcm) {
+                vad.frame(r);
+            }
+            pre.extend(pcm.iter().copied());
+            while pre.len() > PRE_ROLL_BYTES {
+                pre.pop_front();
+            }
+            if !vad.started() {
+                continue;
+            }
+            let head: Vec<u8> = pre.drain(..).collect();
+            match self.segment(&tap, &mut vad, head) {
+                Ok(text) => {
+                    errors = 0;
+                    if !text.trim().is_empty() {
+                        self.heard(&text);
+                    }
+                }
+                Err(e) => {
+                    errors += 1;
+                    live::note(&format!("always listening: {e}"));
+                    // Offline or no key: wait longer each time instead of trying on every sound.
+                    std::thread::sleep(Duration::from_secs(u64::from(errors.min(30))));
+                }
+            }
+            vad.reset();
+        }
+    }
+
+    /// Streams one stretch of speech and returns what was said ("" for noise).
+    fn segment(&mut self, tap: &voice::LiveTap, vad: &mut Vad, head: Vec<u8>) -> Result<String, String> {
+        let started = Instant::now();
+        let mut ws = connect(&self.shared)?;
+        let connect_ms = crate::metrics::ms(started);
+        let _ = ws.send(Message::Binary(head.into()));
+        let mut finals: Vec<String> = Vec::new();
+        let mut interim = String::new();
+        let mut conf: Vec<f64> = Vec::new();
+        let mut closing: Option<Instant> = None;
+        loop {
+            if closing.is_none() {
+                let pcm = tap.take_pcm16();
+                if !pcm.is_empty() {
+                    for r in frames_rms(&pcm) {
+                        vad.frame(r);
+                    }
+                    if ws.send(Message::Binary(pcm.into())).is_err() {
+                        break;
+                    }
+                }
+                if vad.ended() || started.elapsed() > MAX_SEGMENT || paused() || self.hold_off() {
+                    let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
+                    closing = Some(Instant::now());
+                }
+            }
+            match ws.read() {
+                Ok(Message::Text(t)) => {
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) else { continue };
+                    if v.get("type").and_then(|x| x.as_str()) != Some("Results") {
+                        continue;
+                    }
+                    let alt = v.pointer("/channel/alternatives/0");
+                    let text = alt.and_then(|a| a.get("transcript")).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                    let c = alt.and_then(|a| a.get("confidence")).and_then(|x| x.as_f64());
+                    if v.get("is_final").and_then(|b| b.as_bool()).unwrap_or(false) {
+                        if !text.is_empty() {
+                            finals.push(text);
+                            if let Some(c) = c {
+                                conf.push(c);
+                            }
+                        }
+                        interim.clear();
+                    } else {
+                        interim = text;
+                    }
+                }
+                Ok(Message::Close(_)) => break,
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(_) => break,
+            }
+            if closing.is_some_and(|t| t.elapsed() > Duration::from_millis(2000)) {
+                break;
+            }
+        }
+        let _ = ws.close(None);
+        if !interim.trim().is_empty() {
+            finals.push(std::mem::take(&mut interim));
+        }
+        let text = finals.join(" ");
+        let avg = if conf.is_empty() { 1.0 } else { conf.iter().sum::<f64>() / conf.len() as f64 };
+        crate::metrics::write(
+            "ears",
+            serde_json::json!({
+                "event": "segment", "ms": crate::metrics::ms(started), "connect_ms": connect_ms,
+                "words": text.split_whitespace().count(), "confidence": avg,
+            }),
+        );
+        if avg < MIN_CONFIDENCE {
+            return Ok(String::new());
+        }
+        Ok(text)
+    }
+
+    /// What was heard: a request for Tandem, or talk that isn't for it.
+    fn heard(&mut self, raw: &str) {
+        let text = crate::cleanup::clean(raw);
+        if text.split_whitespace().count() == 0 {
+            return;
+        }
+        let wake = norm(&self.shared.cfg.wake_word);
+        let follow = self
+            .last_request
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(self.shared.cfg.follow_up_secs));
+        let (addressed, cmd) = if wake.is_empty() {
+            (true, text.clone())
+        } else {
+            match after_wake(&text, &wake) {
+                Some(rest) => (true, rest),
+                None => (follow, text.clone()),
+            }
+        };
+        let short: String = text.chars().take(120).collect();
+        crate::metrics::write(
+            "ears",
+            serde_json::json!({ "event": "heard", "for_tandem": addressed, "follow_up": follow && !wake.is_empty(), "said": short }),
+        );
+        if !addressed {
+            live::note(&format!("always listening: not for Tandem, ignored: {short}"));
+            return;
+        }
+        self.last_request = Some(Instant::now());
+        let cmd = cmd.trim().trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ':')).trim().to_string();
+        if cmd.is_empty() {
+            ui::pill(&self.app, "listening", "I'm listening…", 0);
+            return;
+        }
+        if is_pause(&cmd) {
+            set_paused(&self.app, true);
+            return;
+        }
+        if crate::fast::is_stop(&cmd) {
+            crate::fast::cancel_queued();
+            if self.shared.busy.load(Ordering::SeqCst) {
+                flow::stop_all(&self.app, &self.shared);
+            }
+            ui::pill(&self.app, "done", "Stopped.", 0);
+            return;
+        }
+        if crate::fast::is_negation(&cmd) {
+            crate::fast::cancel_queued();
+            ui::pill(&self.app, "done", "Cancelled what was waiting.", 0);
+            return;
+        }
+        ui::pill(&self.app, "thinking", format!("“{cmd}”"), 0);
+        for c in live::split_commands(&cmd) {
+            self.dispatch(c);
+        }
+    }
+
+    fn dispatch(&mut self, cmd: String) {
+        let c = cmd.trim().trim_end_matches(['.', ',', '!', '?']).trim().to_string();
+        if c.split_whitespace().count() == 0 || live::is_filler(&c) {
+            return;
+        }
+        // An installed app or a website: opened right here, no AI.
+        if let Some(found) = live::open_target(&c).and_then(apps::find) {
+            if apps::launch(&found).is_ok() {
+                self.shared.talk_push(format!("Person: {c}"));
+                self.shared.talk_push(format!("Tandem: Opened {}.", found.name));
+                ui::say(&self.app, "agents", &format!("Opening {}", found.name));
+                crate::metrics::write("fast", serde_json::json!({ "route": "open_app", "from": "ears", "said": c }));
+                return;
+            }
+        }
+        if let Some(hit) = crate::web::url_for(&c) {
+            if crate::web::open_url(&hit.url).is_ok() {
+                self.shared.talk_push(format!("Person: {c}"));
+                self.shared.talk_push(format!("Tandem: Opened {}.", hit.label));
+                ui::say(&self.app, "agents", &format!("Opening {}", hit.label));
+                crate::metrics::write("fast", serde_json::json!({ "route": "url", "from": "ears", "said": c }));
+                return;
+            }
+        }
+        let _ = self.tx.send((crate::fast::cancel_gen(), c));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wake_word_at_the_start_only() {
+        assert_eq!(after_wake("Tandem, open Notepad", "tandem").as_deref(), Some("open Notepad"));
+        assert_eq!(after_wake("hey Tandem open Notepad", "tandem").as_deref(), Some("open Notepad"));
+        assert_eq!(after_wake("I told Tandem to wait", "tandem"), None);
+        assert_eq!(after_wake("open Notepad", "tandem"), None);
+    }
+
+    #[test]
+    fn noise_floor_ignores_steady_hum() {
+        let mut v = Vad::new();
+        for _ in 0..200 {
+            v.frame(0.006);
+        }
+        assert!(!v.started());
+        for _ in 0..12 {
+            v.frame(0.2);
+        }
+        assert!(v.started());
+    }
+}

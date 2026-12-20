@@ -92,6 +92,14 @@ impl Recorder {
         wav(&resample(&samples, self.rate.load(Ordering::SeqCst), RATE)).ok()
     }
 
+    /// Drops what was kept for a WAV. Always-on listening only uses the live copy, so it calls this
+    /// to keep memory flat.
+    pub fn discard(&self) {
+        if let Ok(mut b) = self.buf.lock() {
+            b.clear();
+        }
+    }
+
     pub fn stop(self) -> Result<Vec<u8>, String> {
         let _ = self.stop.send(());
         self.done

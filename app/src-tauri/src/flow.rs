@@ -279,6 +279,13 @@ fn job_inner(
     if text.is_empty() || shared.cancelled(run_id) {
         return Ok(None);
     }
+    // "Start listening" / "stop listening": always-on listening (ears.rs).
+    if let Some(reply) = crate::ears::resume_command(app, &text) {
+        return Ok(Some(reply));
+    }
+    if crate::ears::pause_command(app, &text) {
+        return Ok(Some("Listening paused. Say \"start listening\" with the Windows key held, or use the tray, to turn it back on.".into()));
+    }
     // "Remember that ..." / "forget that ..." edit the notes about the person, no agents needed.
     if let Some(reply) = crate::sched::fact_command(&text) {
         return Ok(Some(reply));
