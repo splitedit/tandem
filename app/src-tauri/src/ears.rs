@@ -24,8 +24,6 @@ use tungstenite::{Message, WebSocket};
 
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
-/// The speech service refused the keyterm option once: don't send it again.
-static NO_KEYTERM: AtomicBool = AtomicBool::new(false);
 
 /// 20 ms of 16 kHz audio.
 const FRAME: usize = 320;
@@ -189,19 +187,9 @@ fn token(shared: &Shared) -> Result<String, String> {
 fn connect(shared: &Shared) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
     let tok = token(shared)?;
     let wake: String = shared.cfg.wake_word.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    if !wake.is_empty() && !NO_KEYTERM.load(Ordering::SeqCst) {
-        // Tells the service to listen out for the wake word, so it is heard right.
-        let url = format!("{}&keyterm={wake}", live::URL);
-        match live::connect_to(&url, &tok) {
-            Ok(ws) => return Ok(ws),
-            Err(e) if e.contains("400") => {
-                live::note("always listening: the speech service did not take keyterm, going on without it");
-                NO_KEYTERM.store(true, Ordering::SeqCst);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    live::connect_to(live::URL, &tok)
+    // The wake word and the installed apps' names, so both are heard right.
+    let extra: Vec<String> = if wake.is_empty() { Vec::new() } else { vec![capital(&wake)] };
+    live::connect_best(live::URL, &extra, &tok)
 }
 
 pub fn start(app: AppHandle, shared: Arc<Shared>) {
@@ -428,6 +416,11 @@ impl Ears {
             return;
         }
         self.last_request = Some(Instant::now());
+        // The window you are working in now (the Windows key path records it on key press).
+        let fg = crate::input::foreground();
+        if fg != 0 && !crate::input::is_own(fg) {
+            self.shared.foreground.store(fg, Ordering::SeqCst);
+        }
         let cmd = cmd.trim().trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ':')).trim().to_string();
         if cmd.is_empty() {
             ui::pill(&self.app, "listening", "I'm listening…", 0);

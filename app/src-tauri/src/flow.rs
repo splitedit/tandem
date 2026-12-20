@@ -319,6 +319,13 @@ fn job_inner(
         }
     }
 
+    // "Type hello world": typed straight into the window you are in, no AI.
+    if let Some(msg) = crate::fast::dictate(shared.foreground.load(Ordering::SeqCst), &text) {
+        crate::metrics::write("fast", serde_json::json!({ "route": "dictate", "words": text.split_whitespace().count() }));
+        shared.talk_push(format!("Tandem: {msg}"));
+        return Ok(Some(msg));
+    }
+
     // "Close Calculator": closed right here, no AI (browsers excepted, so no tabs are lost).
     if let Some(msg) = crate::fast::close_app(&text) {
         crate::metrics::write("fast", serde_json::json!({ "route": "close", "said": text.chars().take(120).collect::<String>() }));

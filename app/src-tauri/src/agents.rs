@@ -1647,9 +1647,9 @@ fn full_path(raw: &str) -> String {
     format!("{}\\{}", f.desktop, t)
 }
 
-/// Computer jobs done silently with PowerShell in a hidden window that is never shown: make,
-/// rename, move and copy files and folders, list a folder, open a folder, file or app, and read
-/// system facts. Only these jobs, built by the app itself (the AI never writes the command), only
+/// Computer jobs done silently, with nothing shown: make, rename, move and copy files and folders
+/// and list a folder (plain file calls), open a folder, file or app (Windows' ShellExecute), and
+/// read system facts (one hidden PowerShell line). Only these jobs, built by the app itself (the AI never writes the command), only
 /// inside the person's own home folder, never replacing anything. Deleting, installing and
 /// changing settings are refused here: those need the person's yes. Every command is written to
 /// the Logs tab, and after a file job the folder is opened so the person sees the result.
@@ -1703,28 +1703,24 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
             to.to_string()
         }
     };
-    let (script, show): (String, Option<String>) = match op.as_str() {
+    let fail = |what: &str, e: std::io::Error| format!("couldn't {what}: {e}");
+    let (out, show): (String, Option<String>) = match op.as_str() {
         "make_folder" | "new_folder" | "create_folder" | "mkdir" => {
             let p = inside(path)?;
             if exists(&p) {
                 return Ok(format!("the folder {p} is already there"));
             }
-            (format!("[void][System.IO.Directory]::CreateDirectory({})", lit(&p)), Some(p))
+            std::fs::create_dir_all(&p).map_err(|e| fail(&format!("make {p}"), e))?;
+            (String::new(), Some(p))
         }
         "make_file" | "new_file" | "create_file" => {
             let p = inside(path)?;
             if exists(&p) {
                 return Err(format!("{p} already exists, so I didn't replace it"));
             }
-            (
-                format!(
-                    "[void][System.IO.Directory]::CreateDirectory({}); [System.IO.File]::WriteAllText({}, {})",
-                    lit(&parent(&p)),
-                    lit(&p),
-                    lit(text)
-                ),
-                Some(p),
-            )
+            std::fs::create_dir_all(parent(&p)).map_err(|e| fail(&format!("make the folder for {p}"), e))?;
+            std::fs::write(&p, text).map_err(|e| fail(&format!("write {p}"), e))?;
+            (String::new(), Some(p))
         }
         "rename" => {
             let p = inside(path)?;
@@ -1742,7 +1738,8 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
             if exists(&to) && !to.eq_ignore_ascii_case(&p) {
                 return Err(format!("{to} already exists, so I didn't rename over it"));
             }
-            (format!("Rename-Item -LiteralPath {} -NewName {}", lit(&p), lit(new)), Some(to))
+            std::fs::rename(&p, &to).map_err(|e| fail(&format!("rename {p}"), e))?;
+            (String::new(), Some(to))
         }
         "move" | "copy" => {
             let p = inside(path)?;
@@ -1757,18 +1754,25 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
             if to.to_lowercase().starts_with(&format!("{}\\", p.to_lowercase())) {
                 return Err(format!("can't {op} {p} into itself"));
             }
-            let verb = if op == "move" { "Move-Item" } else { "Copy-Item -Recurse" };
-            (format!("{verb} -LiteralPath {} -Destination {}", lit(&p), lit(&to)), Some(to))
+            if op == "move" {
+                std::fs::rename(&p, &to).map_err(|e| fail(&format!("move {p}"), e))?;
+            } else {
+                copy_all(std::path::Path::new(&p), std::path::Path::new(&to)).map_err(|e| fail(&format!("copy {p}"), e))?;
+            }
+            (String::new(), Some(to))
         }
         "list" | "list_folder" => {
             let p = inside(path)?;
-            (
-                format!(
-                    "Get-ChildItem -LiteralPath {} | Select-Object -First 80 | ForEach-Object {{ if ($_.PSIsContainer) {{ '[folder] ' + $_.Name }} else {{ $_.Name + '  (' + $_.Length + ' bytes)' }} }}",
-                    lit(&p)
-                ),
-                None,
-            )
+            let mut lines = Vec::new();
+            for e in std::fs::read_dir(&p).map_err(|e| fail(&format!("read {p}"), e))?.flatten().take(80) {
+                let name = e.file_name().to_string_lossy().to_string();
+                match e.metadata() {
+                    Ok(m) if m.is_dir() => lines.push(format!("[folder] {name}")),
+                    Ok(m) => lines.push(format!("{name}  ({} bytes)", m.len())),
+                    Err(_) => lines.push(name),
+                }
+            }
+            (lines.join("\n"), None)
         }
         "open" | "open_folder" | "open_file" => {
             let p = inside(path)?;
@@ -1781,7 +1785,8 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
             {
                 return Err(format!("{p} is a program or shortcut, so I won't run it silently: ask the person"));
             }
-            (format!("Invoke-Item -LiteralPath {}", lit(&p)), None)
+            crate::shell::open(&p, "")?;
+            (format!("opened {p}"), None)
         }
         "open_app" | "start_app" | "launch" => {
             let app = path.trim();
@@ -1794,7 +1799,7 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
             return Ok(format!("opened the app {app}"));
         }
         "sysinfo" | "system_info" | "windows_version" => (
-            concat!(
+            powershell(concat!(
                 "$o = Get-CimInstance Win32_OperatingSystem; $c = Get-CimInstance Win32_ComputerSystem; ",
                 "$p = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name; ",
                 "$d = Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\"; ",
@@ -1804,7 +1809,7 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
                 "'Memory: ' + [math]::Round($c.TotalPhysicalMemory / 1GB, 1) + ' GB'; ",
                 "'Drive C: ' + [math]::Round($d.FreeSpace / 1GB, 1) + ' GB free of ' + [math]::Round($d.Size / 1GB, 1) + ' GB'"
             )
-            .to_string(),
+            ))?,
             None,
         ),
         "delete" | "remove" | "erase" | "trash" | "del" | "rm" | "rmdir" => {
@@ -1819,16 +1824,13 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
             ))
         }
     };
-    crate::live::note(&format!("{name}: PowerShell (hidden): {script}"));
-    let out = powershell(&script);
-    match &out {
-        Ok(o) => crate::live::note(&format!("{name}: PowerShell done{}", if o.trim().is_empty() { String::new() } else { format!(": {}", short(o.trim(), 300)) })),
-        Err(e) => crate::live::note(&format!("{name}: PowerShell failed: {}", short(e, 300))),
-    }
-    let out = out?;
+    crate::live::note(&format!(
+        "{name}: computer job {op} done{}",
+        if out.trim().is_empty() { String::new() } else { format!(": {}", short(out.trim(), 300)) }
+    ));
     if let Some(p) = show {
         if !exists(&p) {
-            return Err(format!("PowerShell ran but {p} is not there"));
+            return Err(format!("the {op} job ran but {p} is not there"));
         }
         show_in_folder(&p);
         let said = match op.as_str() {
@@ -1843,8 +1845,23 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
     Ok(if out.trim().is_empty() { format!("{op} done") } else { format!("{op}: {}", short(out.trim(), 1200)) })
 }
 
+/// Copies a file, or a folder with everything in it.
+fn copy_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy_all(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
 /// A PowerShell single-quoted string: inside one only quote marks mean anything, and a doubled
 /// one stands for itself (PowerShell also counts the curly ones as quotes).
+#[allow(dead_code)]
 fn lit(s: &str) -> String {
     let mut o = String::from("'");
     for c in s.chars() {
@@ -1857,15 +1874,14 @@ fn lit(s: &str) -> String {
     o
 }
 
-/// Runs a PowerShell script in a hidden window (never shown), handed over encoded so nothing in it
-/// is read by another shell on the way. Gives up after 30 seconds.
+/// Runs a one-line PowerShell script in a hidden window (never shown). Gives up after 30 seconds.
 fn powershell(script: &str) -> Result<String, String> {
-    use base64::Engine;
+    // A plain -Command, never -EncodedCommand: hidden, encoded PowerShell is what malware uses, so
+    // antivirus software flags it. The script is one line built by Tandem itself (only system facts
+    // are read this way now; files are handled in Rust and opening goes through ShellExecute).
     let full = format!("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; {script}");
-    let wide: Vec<u8> = full.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(wide);
     let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &full])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -2165,20 +2181,15 @@ pub fn open(target: &str) -> Result<(), String> {
             return crate::apps::launch(&app);
         }
     }
-    // Opened the way the Run box does (ShellExecute), through a hidden PowerShell. Never through
-    // cmd: on Windows 11 that pops up a Windows Terminal window, which can't open Store apps and
-    // stays on screen. "explorer.exe shell:Downloads" style targets keep their argument.
+    // Opened the way the Run box does: Windows' own ShellExecute, called directly. Never through
+    // cmd (on Windows 11 that pops up a Windows Terminal window) and never through rundll32 or a
+    // script (antivirus software flags those). "explorer.exe shell:Downloads" style targets keep their argument.
     let t = target.trim();
     let (file, args) = match t.split_once(' ') {
         Some((f, a)) if f.to_lowercase().ends_with(".exe") => (f, a.trim()),
         _ => (t, ""),
     };
-    let script = if args.is_empty() {
-        format!("Start-Process -FilePath {}", lit(file))
-    } else {
-        format!("Start-Process -FilePath {} -ArgumentList {}", lit(file), lit(args))
-    };
-    powershell(&script).map(|_| ()).map_err(|e| format!("couldn't open {target}: {e}"))
+    crate::shell::open(file, args).map_err(|e| format!("couldn't open {target}: {e}"))
 }
 
 #[allow(clippy::too_many_arguments)]

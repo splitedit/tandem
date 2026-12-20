@@ -83,6 +83,56 @@ pub fn close_app(text: &str) -> Option<String> {
     Some(format!("Closed {title}."))
 }
 
+/// "type hello world", "dictate see you at five": the words go straight into the window you are
+/// working in, typed like a keyboard, with no AI. Anything naming another app ("type hi in
+/// Notepad") or a second step ("type hi then press enter") is left to the planner.
+pub fn dictate(fg: isize, text: &str) -> Option<String> {
+    let t = text.trim();
+    let lower = t.to_lowercase();
+    let mut body = None;
+    for lead in ["hey tandem, ", "tandem, ", "hey tandem ", "tandem "] {
+        if lower.starts_with(lead) {
+            return dictate(fg, &t[lead.len()..]);
+        }
+    }
+    for p in ["type out ", "dictate ", "type "] {
+        if lower.starts_with(p) {
+            body = Some(t[p.len()..].trim());
+            break;
+        }
+    }
+    let mut body = body?.trim_matches(|c: char| c == '"' || c == '\u{201c}' || c == '\u{201d}').trim().to_string();
+    let lb = format!(" {} ", body.to_lowercase());
+    if body.is_empty() || lb.contains(" then ") || lb.contains(" and press ") || lb.contains(" and send") || lb.contains(" into ") {
+        return None;
+    }
+    // "... in Notepad" / "... on WhatsApp": a target app, so the planner decides.
+    if let Some((_, tail)) = lb.trim().rsplit_once(" in ").or_else(|| lb.trim().rsplit_once(" on ")) {
+        let tail = tail.trim().trim_end_matches(['.', '!']).trim_start_matches("the ").trim();
+        if !tail.is_empty() && tail.split_whitespace().count() <= 3 {
+            let named_window = crate::input::windows().iter().any(|w| w.title.to_lowercase().contains(tail));
+            if named_window || crate::apps::find_exact(tail).is_some() {
+                return None;
+            }
+        }
+    }
+    // Speech adds a full stop to short phrases; "type hello world" means just those words.
+    if body.split_whitespace().count() <= 4 && body.ends_with('.') && !body[..body.len() - 1].contains('.') {
+        body.pop();
+    }
+    if fg == 0 || crate::input::is_own(fg) || !crate::input::is_shown(fg) {
+        return None;
+    }
+    crate::input::bring_to_front(fg);
+    std::thread::sleep(Duration::from_millis(120));
+    if crate::input::foreground() != fg {
+        return None;
+    }
+    crate::input::type_text(&body);
+    let title: String = crate::input::info(fg).map(|w| w.title).unwrap_or_default().chars().take(50).collect();
+    Some(if title.is_empty() { "Typed it.".to_string() } else { format!("Typed it into {title}.") })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -64,6 +64,33 @@ fn apps() -> Vec<App> {
     v
 }
 
+/// App names to tell the speech service to listen out for ("CapCut", "DaVinci Resolve"), so they
+/// are heard right. Only from the list already read: never waits for a scan.
+pub fn keyterms(n: usize) -> Vec<String> {
+    let list = match CACHE.lock() {
+        Ok(g) => g.as_ref().map(|(_, v)| v.clone()).unwrap_or_default(),
+        Err(_) => return Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for a in list {
+        let name = a.name.trim().to_string();
+        let lower = name.to_lowercase();
+        if name.len() < 3
+            || name.len() > 32
+            || name.chars().any(|c| c.is_ascii_digit())
+            || ["uninstall", "readme", "release notes", "documentation", "help", "setup", "update"].iter().any(|b| lower.contains(*b))
+            || out.iter().any(|o| o.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        out.push(name);
+        if out.len() >= n {
+            break;
+        }
+    }
+    out
+}
+
 /// Reads the app list on a background thread, so the first "open X" doesn't wait for it.
 pub fn refresh_in_background() {
     std::thread::spawn(|| {

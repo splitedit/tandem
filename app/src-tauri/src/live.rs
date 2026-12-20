@@ -121,8 +121,45 @@ pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::Li
     true
 }
 
+static NO_KEYTERMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `base` with keyterms added: words the speech service should listen out for (the wake word, the
+/// names of installed apps), so "CapCut" is not heard as "cap cut" or "Tandem" as "tandem bike".
+pub(crate) fn with_keyterms(base: &str, extra: &[String]) -> String {
+    let mut url = base.to_string();
+    let mut terms: Vec<String> = extra.to_vec();
+    terms.extend(crate::apps::keyterms(40));
+    for t in terms.iter().take(50) {
+        let enc: String = t
+            .bytes()
+            .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
+            .collect();
+        if !enc.is_empty() {
+            url.push_str("&keyterm=");
+            url.push_str(&enc);
+        }
+    }
+    url
+}
+
+/// Connects with keyterms, and without them if the speech service refuses them (once refused,
+/// they are not sent again).
+pub(crate) fn connect_best(base: &str, extra: &[String], token: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    if !NO_KEYTERMS.load(Ordering::SeqCst) {
+        match connect_to(&with_keyterms(base, extra), token) {
+            Ok(ws) => return Ok(ws),
+            Err(e) if e.contains("400") || e.contains("414") => {
+                note("the speech service did not take the app names (keyterm), going on without them");
+                NO_KEYTERMS.store(true, Ordering::SeqCst);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    connect_to(base, token)
+}
+
 fn connect(token: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
-    connect_to(URL, token)
+    connect_best(URL, &[], token)
 }
 
 /// Opens a live stream to the speech service at `url` (always-on listening adds its own options).

@@ -266,10 +266,14 @@ pub struct Plan {
 }
 
 pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
+    // A plan normally comes back in 1 to 4 seconds; one that hangs is dropped and asked again
+    // (the timing log once showed a 43 second wait). Web research answers take longer.
+    let secs = 30;
     let p: Plan = retry("planning", 2, || {
         let r = client()?
             .post(url(cfg, "/api/plan")?)
             .header("x-tandem-key", &cfg.api_key)
+            .timeout(Duration::from_secs(secs))
             .json(&with_about(req))
             .send()
             .map_err(|e| why(&e))?;
@@ -403,6 +407,8 @@ pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
         let r = client()?
             .post(url(cfg, "/api/step")?)
             .header("x-tandem-key", &cfg.api_key)
+            // A step takes 1 to 3 seconds; one that hangs is dropped and asked again.
+            .timeout(Duration::from_secs(25))
             .json(&with_about(req))
             .send()
             .map_err(|e| why(&e))?;

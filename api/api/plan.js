@@ -94,6 +94,20 @@ Write like a careful person: complete sentences with proper punctuation. Never u
 
 
 const MODES = ['quick', 'standard', 'deep'];
+
+// The memory lookups around the planning call must never hold up the person: each gets a short
+// time limit and the plan goes ahead without it when the database is slow (the timing log showed
+// planning calls spending 1 to 2 seconds, and once 43 seconds, outside the AI).
+const within = (p, ms, fallback) =>
+  Promise.race([Promise.resolve(p).catch(() => fallback), new Promise((r) => setTimeout(() => r(fallback), ms))]);
+// Recent jobs change slowly: read them at most every 20 seconds per server instance.
+let recentCache = { at: 0, rows: [] };
+async function recentQuick() {
+  if (Date.now() - recentCache.at < 20000) return recentCache.rows;
+  const rows = await within(recentRuns(6), 450, null);
+  if (rows) recentCache = { at: Date.now(), rows };
+  return rows || recentCache.rows;
+}
 const nul = (v) => (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null' ? v.trim() : null);
 
 // Cleans the planned agents: a research agent always has a mode, and depends_on names only other agents
@@ -138,8 +152,8 @@ module.exports = async (req, res) => {
     if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));
     const transcript = String(b.transcript || '').slice(0, 2000);
     const [recent, examples] = await Promise.all([
-      recentRuns(6),
-      enabled() ? plannerExamples(transcript).catch(() => '') : '',
+      recentQuick(),
+      enabled() ? within(plannerExamples(transcript), 500, '') : '',
     ]);
     content.push({
       type: 'text',
@@ -170,7 +184,8 @@ module.exports = async (req, res) => {
     const clean = tidyAgents(agents);
     // Each agent gets the person's corrections and the playbooks that match its job (best first).
     if (enabled() && clean.length) {
-      const guides = await Promise.all(clean.map((a) => guideFor(a).catch(() => ({ guide: '', playbook_ids: [] }))));
+      const none = { guide: '', playbook_ids: [] };
+      const guides = await Promise.all(clean.map((a) => within(guideFor(a), 900, none)));
       clean.forEach((a, i) => {
         a.guide = guides[i].guide || null;
         a.playbook_ids = guides[i].playbook_ids || [];

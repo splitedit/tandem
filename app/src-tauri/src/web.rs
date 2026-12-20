@@ -219,17 +219,12 @@ pub fn url_for(cmd: &str) -> Option<Hit> {
 }
 
 /// Opens an http(s) address in the default browser. The address is checked first, and Windows is
-/// asked to open exactly that one string (no shell), so nothing can be chained onto it.
+/// asked to open exactly that one string through ShellExecute (no rundll32, which antivirus
+/// software flags), so nothing can be chained onto it.
 #[cfg(windows)]
 pub fn open_url(url: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
     check_url(url)?;
-    std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
-        .creation_flags(0x0800_0000) // no console window
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    crate::shell::open(url, "")
 }
 
 #[cfg(not(windows))]

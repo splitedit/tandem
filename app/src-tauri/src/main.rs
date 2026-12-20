@@ -25,6 +25,7 @@ mod state;
 mod tools;
 mod desk;
 mod ears;
+mod shell;
 mod fast;
 mod vault;
 mod webdrv;
