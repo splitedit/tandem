@@ -34,14 +34,14 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 const FRAME: usize = 320;
 /// Half a second of 16-bit audio kept from before the speech started, so the first word is whole.
 const PRE_ROLL_BYTES: usize = 16_000;
-/// Speech in 10 of the last 15 frames (200 of 300 ms) starts a segment.
-const START_FRAMES: usize = 10;
+/// Speech in 7 of the last 15 frames (140 of 300 ms) starts a segment.
+const START_FRAMES: usize = 7;
 const WINDOW_FRAMES: usize = 15;
 /// 0.9 s of quiet ends it.
 const END_QUIET_FRAMES: usize = 45;
 const MAX_SEGMENT: Duration = Duration::from_secs(45);
 /// A transcript the service itself is unsure of is noise, not a request.
-const MIN_CONFIDENCE: f64 = 0.55;
+const MIN_CONFIDENCE: f64 = 0.35;
 
 pub fn paused() -> bool {
     PAUSED.load(Ordering::SeqCst)
@@ -68,15 +68,6 @@ pub fn resume_command(app: &AppHandle, text: &str) -> Option<String> {
     None
 }
 
-fn norm(s: &str) -> String {
-    s.to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
 
 /// "stop listening" said or typed through the Windows key or the type box.
 pub fn pause_command(app: &AppHandle, text: &str) -> bool {
@@ -97,19 +88,112 @@ fn is_pause(cmd: &str) -> bool {
     )
 }
 
+fn norm(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What speech recognition often writes when you say "Tandem" quickly or quietly.
+const TANDEM_SOUNDS: &[&str] = &[
+    "tell them", "turn them", "tan them", "ten them", "tend them", "then them", "tam them", "tan dem", "tandum",
+    "tanden", "tandom", "tandam", "tandems", "tamden", "tandon", "tandy", "random", "trying to", "tandum's",
+];
+
+/// Words a request to Tandem usually starts with. A wake word that was only heard approximately
+/// counts only when one of these follows it, so ordinary talk ("tell them I'm coming") is ignored.
+const COMMAND_START: &[&str] = &[
+    "open", "close", "quit", "exit", "type", "dictate", "search", "google", "go", "play", "pause", "stop", "start",
+    "make", "write", "find", "show", "click", "scroll", "press", "minimize", "minimise", "maximize", "maximise",
+    "switch", "run", "create", "take", "read", "save", "new", "add", "cut", "export", "undo", "redo", "copy",
+    "paste", "select", "mute", "unmute", "what", "what's", "whats", "how", "who", "when", "where", "which", "why",
+    "can", "could", "would", "will", "please", "look", "check", "send", "reply", "draft", "put", "move", "launch",
+    "bring", "zoom", "help", "tell", "set", "change", "turn", "delete", "remove", "rename", "download", "upload",
+    "skip", "next", "previous", "back", "refresh", "reload", "translate", "summarize", "summarise", "explain",
+    "remind", "remember", "forget", "list", "is", "are", "do", "does", "give", "get", "lock", "sign", "log",
+    "fill", "book", "call", "message", "email", "text", "record", "screenshot", "ripple", "split", "render",
+];
+
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + usize::from(ca != cb));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+fn starts_command(rest: &[&str]) -> bool {
+    rest.first().is_some_and(|w| COMMAND_START.contains(&norm(w).as_str()))
+}
+
 /// The wake word at the start ("Tandem, ...", "hey Tandem ..."): returns what comes after it.
+/// The exact word always counts. A near miss ("tell them", "tandum") counts only when a request
+/// follows it ("tell them open Notepad"), because speech recognition often mishears "Tandem".
 fn after_wake(text: &str, wake: &str) -> Option<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
-    for (i, w) in words.iter().enumerate().take(3) {
-        let b = norm(w);
+    let mut i = 0;
+    while i < words.len().min(4) {
+        let b = norm(words[i]);
         if b == wake || b == format!("{wake}'s") || b == format!("{wake}s") {
             return Some(words[i + 1..].join(" "));
         }
-        if !matches!(b.as_str(), "hey" | "hi" | "ok" | "okay" | "yo" | "so" | "and") {
+        // A near miss: one word close to the wake word, or a known mishearing of "tandem".
+        let two = words.get(i + 1).map(|n| format!("{b} {}", norm(n)));
+        let near1 = wake.chars().count() >= 5 && distance(&b, wake) <= 1;
+        let sounds2 = wake == "tandem" && two.as_deref().is_some_and(|t| TANDEM_SOUNDS.contains(&t));
+        let sounds1 = wake == "tandem" && TANDEM_SOUNDS.contains(&b.as_str());
+        if near1 || sounds1 {
+            if starts_command(&words[i + 1..]) {
+                return Some(words[i + 1..].join(" "));
+            }
+        }
+        if sounds2 && starts_command(&words[i + 2..]) {
+            return Some(words[i + 2..].join(" "));
+        }
+        if !matches!(b.as_str(), "hey" | "hi" | "ok" | "okay" | "yo" | "so" | "and" | "now" | "oh") {
             return None;
         }
+        i += 1;
     }
     None
+}
+
+/// Ignored speech that sounds like a request ("close this pop up"): worth a hint on screen.
+fn looks_like_request(text: &str) -> bool {
+    text.split_whitespace().take(4).any(|w| {
+        let n = norm(w);
+        ["open", "close", "type", "search", "play", "pause", "minimize", "maximize", "launch", "click", "scroll"].contains(&n.as_str())
+    })
+}
+
+/// Makes quiet speech louder before it goes to the speech service, so you never have to shout.
+fn amplify(pcm: &mut [u8], gain: f32) {
+    if (gain - 1.0).abs() < 0.05 {
+        return;
+    }
+    for c in pcm.chunks_exact_mut(2) {
+        let v = f32::from(i16::from_le_bytes([c[0], c[1]])) * gain;
+        let s = v.clamp(-32768.0, 32767.0) as i16;
+        c.copy_from_slice(&s.to_le_bytes());
+    }
+}
+
+/// How much to raise this stretch of speech: quiet voices up to 6 times, loud ones left alone.
+fn gain_for(speech_rms: f32) -> f32 {
+    if speech_rms <= 0.0 {
+        return 1.0;
+    }
+    (0.07 / speech_rms).clamp(1.0, 6.0)
 }
 
 /// The local voice detector: a noise floor that follows the room, and speech as clearly louder
@@ -118,15 +202,23 @@ struct Vad {
     floor: f32,
     recent: VecDeque<bool>,
     quiet: usize,
+    /// "mic_sensitivity" in config.json: 1 is normal, 2 hears quieter speech, 0.5 needs louder.
+    sens: f32,
 }
 
 impl Vad {
-    fn new() -> Self {
-        Self { floor: 0.004, recent: VecDeque::with_capacity(WINDOW_FRAMES + 1), quiet: 0 }
+    fn new(sens: f32) -> Self {
+        Self { floor: 0.003, recent: VecDeque::with_capacity(WINDOW_FRAMES + 1), quiet: 0, sens: sens.clamp(0.25, 4.0) }
+    }
+
+    /// The level that counts as speech: well above the room's own noise, and never below a
+    /// quiet speaking voice (about -48 dB), scaled by the sensitivity setting.
+    fn bar(&self) -> f32 {
+        (self.floor * 2.5).max(0.004) / self.sens
     }
 
     fn frame(&mut self, rms: f32) {
-        let speech = rms > (self.floor * 3.0).max(0.012);
+        let speech = rms > self.bar();
         if speech {
             self.quiet = 0;
         } else {
@@ -193,7 +285,7 @@ fn token(shared: &Shared) -> Result<String, String> {
 fn connect(shared: &Shared) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, bool), String> {
     let tok = token(shared)?;
     if shared.cfg.flux && !FLUX_BAD.load(Ordering::SeqCst) {
-        match live::connect_to(FLUX_URL, &tok) {
+        match live::connect_best(FLUX_URL, &extra_terms(shared), &tok) {
             Ok(ws) => return Ok((ws, true)),
             Err(e) => {
                 live::note(&format!("always listening: Flux not available ({}), using Nova-3", e.chars().take(120).collect::<String>()));
@@ -201,10 +293,13 @@ fn connect(shared: &Shared) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, boo
             }
         }
     }
+    Ok((live::connect_best(live::URL, &extra_terms(shared), &tok)?, false))
+}
+
+/// The wake word, so it is heard right (the installed apps' names are added by connect_best).
+fn extra_terms(shared: &Shared) -> Vec<String> {
     let wake: String = shared.cfg.wake_word.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    // The wake word and the installed apps' names, so both are heard right.
-    let extra: Vec<String> = if wake.is_empty() { Vec::new() } else { vec![capital(&wake)] };
-    Ok((live::connect_best(live::URL, &extra, &tok)?, false))
+    if wake.is_empty() { Vec::new() } else { vec![capital(&wake)] }
 }
 
 pub fn start(app: AppHandle, shared: Arc<Shared>) {
@@ -280,7 +375,7 @@ impl Ears {
     /// Listens until paused. Returns so the microphone can be closed.
     fn listen(&mut self, rec: &voice::Recorder) {
         let tap = rec.live_tap();
-        let mut vad = Vad::new();
+        let mut vad = Vad::new(self.shared.cfg.mic_sensitivity);
         let mut pre: VecDeque<u8> = VecDeque::with_capacity(PRE_ROLL_BYTES + 4096);
         let mut errors = 0u32;
         loop {
@@ -332,6 +427,12 @@ impl Ears {
         let started = Instant::now();
         let (mut ws, flux) = connect(&self.shared)?;
         let connect_ms = crate::metrics::ms(started);
+        // Quiet speech is raised (up to 6 times) before it is sent, from how loud the start was.
+        let bar = vad.bar();
+        let loud: Vec<f32> = frames_rms(&head).into_iter().filter(|r| *r > bar).collect();
+        let gain = gain_for(if loud.is_empty() { 0.0 } else { loud.iter().sum::<f32>() / loud.len() as f32 });
+        let mut head = head;
+        amplify(&mut head, gain);
         let _ = ws.send(Message::Binary(head.into()));
         let mut finals: Vec<String> = Vec::new();
         let mut interim = String::new();
@@ -342,11 +443,12 @@ impl Ears {
         let mut end_ms: Option<u64> = None;
         loop {
             if closing.is_none() {
-                let pcm = tap.take_pcm16();
+                let mut pcm = tap.take_pcm16();
                 if !pcm.is_empty() {
                     for r in frames_rms(&pcm) {
                         vad.frame(r);
                     }
+                    amplify(&mut pcm, gain);
                     if ws.send(Message::Binary(pcm.into())).is_err() {
                         break;
                     }
@@ -441,11 +543,15 @@ impl Ears {
             "ears",
             serde_json::json!({
                 "event": "segment", "model": if flux { "flux" } else { "nova-3" }, "ms": crate::metrics::ms(started),
-                "connect_ms": connect_ms, "end_of_turn_ms": end_ms,
+                "connect_ms": connect_ms, "end_of_turn_ms": end_ms, "gain": gain,
                 "words": text.split_whitespace().count(), "confidence": avg,
             }),
         );
         if avg < MIN_CONFIDENCE {
+            if !text.trim().is_empty() {
+                let short: String = text.chars().take(120).collect();
+                live::note(&format!("always listening: dropped, the speech service was unsure ({avg:.2}): {short}"));
+            }
             return Ok(String::new());
         }
         Ok(text)
@@ -513,7 +619,17 @@ impl Ears {
             serde_json::json!({ "event": "heard", "for_tandem": addressed, "follow_up": follow && !wake.is_empty(), "said": short }),
         );
         if !addressed {
-            live::note(&format!("always listening: not for Tandem, ignored: {short}"));
+            let raw_short: String = raw.chars().take(120).collect();
+            if raw_short.trim() == short.trim() {
+                live::note(&format!("always listening: not for Tandem, ignored: {short}"));
+            } else {
+                live::note(&format!("always listening: not for Tandem, ignored: {short} (heard as: {raw_short})"));
+            }
+            // It sounded like a request: say how to make Tandem act on it.
+            if looks_like_request(&text) {
+                let w = capital(&self.shared.cfg.wake_word);
+                ui::pill(&self.app, "done", format!("I heard \"{short}\". Start with \"{w}\" so I know it's for me."), 0);
+            }
             return;
         }
         self.last_request = Some(Instant::now());
@@ -592,7 +708,7 @@ mod tests {
 
     #[test]
     fn noise_floor_ignores_steady_hum() {
-        let mut v = Vad::new();
+        let mut v = Vad::new(1.0);
         for _ in 0..200 {
             v.frame(0.006);
         }
