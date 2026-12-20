@@ -1653,7 +1653,7 @@ fn pc_facts(win: &input::WinInfo, dialog: Option<&input::WinInfo>) -> String {
 
 /// A file path the agent gave, made full: "recorders.txt" or "Desktop\recorders.txt" go to the real
 /// Desktop, "Documents\..." and "Downloads\..." to those folders.
-fn full_path(raw: &str) -> String {
+pub(crate) fn full_path(raw: &str) -> String {
     let f = folders();
     let t = raw.trim().trim_matches('"').replace('/', "\\");
     if t.len() > 2 && t.as_bytes()[1] == b':' {

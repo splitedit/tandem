@@ -339,6 +339,10 @@ fn job_inner(
         return Ok(Some(reply));
     }
     // "Run benchmark": the set jobs, each timed (see bench.rs).
+    // "Run benchmark 2": the harder list (several apps, files, the web, agents side by side).
+    if crate::bench::is_command_2(&text) {
+        return Ok(Some(crate::bench::run_2(app, shared)));
+    }
     if crate::bench::is_command(&text) {
         return Ok(Some(crate::bench::run(app, shared)));
     }
