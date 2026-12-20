@@ -194,7 +194,7 @@ pub fn browser(args: &[String], stdin: Option<&str>, timeout: Duration) -> Resul
 /// says: buying, paying, sending, deleting, publishing. `extra` comes from confirm_words in
 /// config.json.
 pub fn needs_ok(label: &str, extra: &[String]) -> bool {
-    const WORDS: [&str; 28] = [
+    const WORDS: &[&str] = &[
         "buy", "pay", "pay now", "purchase", "checkout", "check out", "place order", "order now", "send", "send now",
         "delete", "delete forever", "remove account", "publish", "post", "tweet", "reply all", "transfer", "withdraw",
         "subscribe", "donate", "book now", "reserve", "confirm purchase", "confirm order", "confirm payment", "empty trash",
