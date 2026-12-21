@@ -280,9 +280,29 @@ pub fn run(
             sess.cmd(&tools::args(&["snapshot", "-i"]), 20).map(|_| Value::Null)
         }
     };
+    // The tab it picked went away in the moment between choosing and using it (closed, or swapped
+    // by Chrome during a page change): one more go in the tab in front now.
+    let opened = match opened {
+        Err(e) if e.contains("tab_gone") && crate::chrome_debug::on() => {
+            std::thread::sleep(Duration::from_millis(300));
+            match crate::chrome_debug::front_tab() {
+                Some(t) => {
+                    crate::live::note(&format!("{name}: that tab was gone, going on in the tab in front ({})", tools::short(&t.title, 60)));
+                    sess.bind(&t).and_then(|_| match &start {
+                        Some(u) if !(t.host() == host(u)) => sess.cmd(&tools::args(&["open", u]), 60),
+                        _ => sess.cmd(&tools::args(&["snapshot", "-i"]), 20).map(|_| Value::Null),
+                    })
+                }
+                None => open_own_tab(&sess, name, run_id, id, start.as_deref().unwrap_or("about:blank")),
+            }
+        }
+        r => r,
+    };
     let url = start.clone().unwrap_or_default();
     if let Err(e) = opened {
-        let how = if crate::chrome_debug::on() {
+        let how = if crate::chrome_debug::on() && e.contains("tab_gone") {
+            "The Chrome tab it was given had closed"
+        } else if crate::chrome_debug::on() {
             "The debugging Chrome did not answer on its port; check chrome_debug_dir in config.json"
         } else {
             "To let Tandem work inside your own Chrome, open chrome://inspect/#remote-debugging in Chrome, turn remote debugging on, and allow Chrome's prompt the first time"
@@ -521,7 +541,14 @@ pub fn run(
             "back" => sess.cmd(&tools::args(&["back"]), 30).map(|_| "went back".into()),
             "click" | "toggle" | "focus" => {
                 let cmd = match kind { "toggle" => "check", "focus" => "focus", _ => "click" };
-                sess.cmd(&tools::args(&[cmd, &r]), 30).map(|_| label.clone())
+                match sess.cmd(&tools::args(&[cmd, &r]), 30) {
+                    Ok(_) => Ok(label.clone()),
+                    // YouTube and many sites lay a see-through ripple or overlay over their links, and
+                    // the element click refuses to go through it. A real mouse press at the element's
+                    // middle reaches the link the way your own click does.
+                    Err(e) if kind == "click" && covered(&e) => click_at_box(&sess, &r).map(|_| format!("{label} (clicked through an overlay)")).map_err(|e2| format!("{e} | then a mouse click there failed too: {e2}")),
+                    Err(e) => Err(e),
+                }
             }
             "type" | "set" => {
                 let raw = action.text.clone().or(action.value.clone()).unwrap_or_default();
@@ -538,6 +565,31 @@ pub fn run(
                 let keys = action.keys.clone().or(action.text.clone()).unwrap_or_default();
                 let mut out = Ok(format!("pressed {keys}"));
                 for k in keys.split_whitespace() {
+                    // Keys for Chrome itself (address bar, tabs, back, closing) never reach Chrome on
+                    // this path: they go to the page. The YouTube job pressed ctrl+l ten times.
+                    match chrome_key(k) {
+                        ChromeKey::Page => {}
+                        ChromeKey::Back => {
+                            out = sess.cmd(&tools::args(&["back"]), 30).map(|_| "went back".into());
+                            continue;
+                        }
+                        ChromeKey::Forward => {
+                            out = sess.cmd(&tools::args(&["forward"]), 30).map(|_| "went forward".into());
+                            continue;
+                        }
+                        ChromeKey::Reload => {
+                            out = sess.cmd(&tools::args(&["reload"]), 30).map(|_| "reloaded the page".into());
+                            continue;
+                        }
+                        ChromeKey::Window => {
+                            out = Err(format!("{FALLBACK} {k} is for the Chrome window itself"));
+                            break;
+                        }
+                        ChromeKey::Address => {
+                            out = Ok(format!("REFUSED {k}: the address bar can't be reached here. Use open with the web address or search words instead"));
+                            break;
+                        }
+                    }
                     let k = browser_key(k);
                     if let Err(e) = sess.cmd(&["press".to_string(), k], 30) {
                         out = Err(e);
@@ -584,6 +636,62 @@ pub fn run(
     Err(format!("{name} ran out of steps"))
 }
 
+/// What a key the AI pressed means for Chrome itself.
+#[derive(Debug, PartialEq)]
+enum ChromeKey {
+    /// A key for the page (enter, escape, ctrl+a, pagedown...).
+    Page,
+    Back,
+    Forward,
+    Reload,
+    /// Close the tab or window, or a new tab or window: done in the Chrome window itself.
+    Window,
+    /// The address bar.
+    Address,
+}
+
+fn chrome_key(k: &str) -> ChromeKey {
+    match k.to_lowercase().replace("control", "ctrl").as_str() {
+        "alt+left" | "browserback" | "alt+arrowleft" => ChromeKey::Back,
+        "alt+right" | "browserforward" | "alt+arrowright" => ChromeKey::Forward,
+        "f5" | "ctrl+r" => ChromeKey::Reload,
+        "alt+f4" | "ctrl+w" | "ctrl+shift+w" | "ctrl+f4" | "ctrl+t" | "ctrl+n" | "ctrl+shift+n" | "ctrl+shift+t" | "ctrl+tab" | "ctrl+shift+tab" => ChromeKey::Window,
+        "ctrl+l" | "f6" | "alt+d" | "ctrl+k" | "ctrl+e" => ChromeKey::Address,
+        _ => ChromeKey::Page,
+    }
+}
+
+/// An element click that agent-browser refused because something sits over the element.
+fn covered(e: &str) -> bool {
+    let l = e.to_lowercase();
+    l.contains("is covered by") || l.contains("would land on that element") || l.contains("intercepts pointer")
+}
+
+/// The middle of the box that `get box` reports, wherever in the answer it is.
+fn box_center(v: &Value) -> Option<(f64, f64)> {
+    if let Some(o) = v.as_object() {
+        let n = |k: &str| o.get(k).and_then(Value::as_f64);
+        if let (Some(x), Some(y), Some(w), Some(h)) = (n("x"), n("y"), n("width"), n("height")) {
+            if w > 0.0 && h > 0.0 {
+                return Some((x + w / 2.0, y + h / 2.0));
+            }
+        }
+        return o.values().find_map(box_center);
+    }
+    v.as_array().and_then(|a| a.iter().find_map(box_center))
+}
+
+/// A real mouse press at the middle of element `r`, through whatever covers it.
+fn click_at_box(sess: &Sess, r: &str) -> Result<(), String> {
+    let b = sess.cmd(&tools::args(&["get", "box", r]), 20)?;
+    let (x, y) = box_center(&b).ok_or("could not find where the element is")?;
+    let (x, y) = (format!("{x:.1}"), format!("{y:.1}"));
+    sess.cmd(&tools::args(&["mouse", "move", &x, &y]), 20)?;
+    sess.cmd(&tools::args(&["mouse", "down", "left"]), 20)?;
+    sess.cmd(&tools::args(&["mouse", "up", "left"]), 20)?;
+    Ok(())
+}
+
 /// "ctrl+a" style keys from the AI, as Chrome names them ("Control+a").
 fn browser_key(k: &str) -> String {
     k.split('+')
@@ -626,4 +734,24 @@ fn fill_text(text: &str, spec: &AgentSpec) -> Result<(String, bool), String> {
         secret = true;
     }
     Ok((t, secret))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn chrome_keys() {
+        assert_eq!(chrome_key("ctrl+l"), ChromeKey::Address);
+        assert_eq!(chrome_key("Control+L"), ChromeKey::Address);
+        assert_eq!(chrome_key("alt+left"), ChromeKey::Back);
+        assert_eq!(chrome_key("alt+f4"), ChromeKey::Window);
+        assert_eq!(chrome_key("enter"), ChromeKey::Page);
+        assert_eq!(chrome_key("ctrl+a"), ChromeKey::Page);
+    }
+    #[test]
+    fn box_middle() {
+        let v: Value = serde_json::json!({"success": true, "data": {"box": {"x": 10.0, "y": 20.0, "width": 100.0, "height": 40.0}}});
+        assert_eq!(box_center(&v), Some((60.0, 40.0)));
+        assert!(covered("Element '@e54' is covered by <yt-light-touch-feedback-shape> at its click point, so the input would land on that element instead"));
+    }
 }

@@ -265,7 +265,12 @@ fn run_list(app: &AppHandle, shared: &Arc<Shared>, tasks: Vec<Task>, file: &str,
         // A job finished by a route that does the whole thing itself (a sum in Calculator, typing in
         // Notepad) needs no agent: only a plan that just opened an app counts as "only opened".
         let whole = matches!(route.as_str(), "direct" | "quick" | "replay" | "dictate" | "macro" | "tabs" | "here_search" | "word");
-        let only_opened = ended == "done" && t.needs_agent && !agents_ran && !whole;
+        // A "tell me" job answered straight away with the figure asked for (the Tokyo time came back in
+        // 4 seconds with no agent) is a pass, not "only opened".
+        let answered = t.say.to_lowercase().contains("tell me")
+            && said.chars().any(|c| c.is_ascii_digit())
+            && said.split_whitespace().count() >= 5;
+        let only_opened = ended == "done" && t.needs_agent && !agents_ran && !whole && !answered;
         let no_file = ended == "done" && check.as_ref().is_some_and(|p| !p.exists());
         let ok = ended == "done" && !only_opened && !no_file;
         if ok {

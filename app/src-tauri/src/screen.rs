@@ -37,6 +37,33 @@ pub fn capture_at(point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32))
     capture_grid(point).map(|(b64, scale, origin, _)| (b64, scale, origin))
 }
 
+/// The one set of numbers the AI works in: pixels of the shrunk picture of the display that holds
+/// `point`, with 0,0 at that display's top left. Returns (scale, origin x, origin y): a picture point
+/// (x, y) is the real screen point (ox + x * scale, oy + y * scale). The controls list, the history of
+/// clicks and the screenshot all use it, so a number read from one fits the others. (Mixing real
+/// screen pixels in the list with shrunk picture pixels sent clicks 1.6 times too far right and down.)
+#[cfg(windows)]
+pub fn view_at(point: (i32, i32)) -> (f64, i32, i32) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: point.0, y: point.1 }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if mon.is_invalid() || !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return (1.0, 0, 0);
+        }
+        let r = info.rcMonitor;
+        let w = (r.right - r.left).max(1) as u32;
+        let scale = if w > MAX_W { f64::from(w) / f64::from(MAX_W) } else { 1.0 };
+        (scale, r.left, r.top)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn view_at(_point: (i32, i32)) -> (f64, i32, i32) {
+    (1.0, 0, 0)
+}
+
 /// The same, plus the coarse brightness grid used to tell whether the screen changed.
 #[cfg(windows)]
 pub fn capture_grid(point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32), Vec<u8>), String> {

@@ -175,7 +175,15 @@ fn snapshot(app_name: &str, wid: &str) -> Result<Snap, DeskErr> {
         a.push("--app".into());
         a.push(app_name.into());
     }
-    read_snap(a)
+    match read_snap(a.clone()) {
+        // Electron apps (Claude, Slack, VS Code) build their controls list only when asked to: the
+        // Claude app came back "thin" and the job went to screenshots straight away.
+        Err(e) if e.line().contains("force-electron-a11y") => {
+            a.push("--force-electron-a11y".into());
+            read_snap(a)
+        }
+        r => r,
+    }
 }
 
 fn read_snap(a: Vec<String>) -> Result<Snap, DeskErr> {
@@ -393,6 +401,10 @@ fn run_inner(
     let cap: usize = if cfg.unlimited { 300 } else { agents::MAX_STEPS };
     let mut prev: Option<Vec<String>> = None;
     let mut tool_errs = 0usize;
+    // Clicks agent-desktop refused because the control has look-alike copies (Electron apps such as
+    // Claude list hidden duplicates). Those never start working, so after two the screenshot method
+    // takes over instead of retrying the same click fifteen times.
+    let mut ambiguous = 0usize;
     let mut denied = 0usize;
     let mut stuck_key = String::new();
     let mut stuck_n = 0usize;
@@ -688,9 +700,21 @@ fn run_inner(
             }
             "press" => {
                 let keys = action.keys.clone().or(action.text.clone()).unwrap_or_default();
+                let low_keys = keys.to_lowercase();
+                // Save as with a file the goal names: Tandem's own save does it (fills the box, presses
+                // Save, checks the file is there). Driving the dialog by keys lost focus and the
+                // benchmark file was never saved.
+                let save_to = if ["ctrl+shift+s", "ctrl+s", "f12"].iter().any(|k| low_keys.split_whitespace().any(|w| w == *k)) {
+                    agents::save_target(&spec.goal)
+                } else {
+                    None
+                };
                 // Keys go to whatever is in front, so this window waits for its turn on the screen first.
                 let _turn = agents::screen_turn(shared, run_id)?;
-                if let Err(e) = agents::ensure_front(&win) {
+                if let Some(path) = save_to {
+                    crate::live::note(&format!("{name}: saving with Tandem's save as: {path}"));
+                    crate::uia::Uia::new().and_then(|uia| agents::save_as(app, shared, run_id, &win, &uia, &path))
+                } else if let Err(e) = agents::ensure_front(&win) {
                     Err(e)
                 } else {
                     let mut out = Ok(format!("pressed {keys}"));
@@ -832,7 +856,11 @@ fn run_inner(
         }
         match res {
             Ok(said) => {
-                tool_errs = 0;
+                // Looking around (drill, zoom out, wait) is not progress: only a real move clears the
+                // count of failed ones, or a click that fails between two zooms loops for ever.
+                if !matches!(kind, "drill" | "zoom_out" | "wait" | "lookup") {
+                    tool_errs = 0;
+                }
                 if matches!(kind, "click" | "select" | "toggle" | "expand" | "collapse" | "press") {
                     let what = if kind == "press" {
                         format!("press {}", action.keys.clone().unwrap_or_default())
@@ -851,7 +879,13 @@ fn run_inner(
                     return Err(e);
                 }
                 tool_errs += 1;
+                if e.contains("AMBIGUOUS_TARGET") {
+                    ambiguous += 1;
+                }
                 crate::live::note(&format!("{name}: {logged} failed: {}", tools::short(&e, 200)));
+                if ambiguous >= 2 {
+                    return Err(format!("{FALLBACK} this app lists look-alike copies of its controls, so they can't be clicked by name: {}", tools::short(&e, 120)));
+                }
                 history.push(format!("{}. FAILED {logged}: {}", step_no + 1, tools::short(&e, 240)));
                 if tool_errs >= 3 && matches!(kind, "click" | "type" | "set" | "press" | "select" | "scroll" | "toggle" | "expand" | "collapse" | "clear" | "focus") {
                     return Err(format!("{FALLBACK} three desktop actions in a row failed: {}", tools::short(&e, 160)));

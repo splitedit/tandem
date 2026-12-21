@@ -816,6 +816,49 @@ impl Shot {
             (f64::from(y) * self.scale).round() as i32 + self.oy,
         )
     }
+
+    /// A real screen point, in the picture numbers the AI works in (the reverse of `pt`). Everything
+    /// the AI is told (the controls list, what a click hit, why a click was refused) goes through
+    /// this, so it never sees two kinds of numbers.
+    fn back(self, x: i32, y: i32) -> (i32, i32) {
+        let s = if self.scale > 0.0 { self.scale } else { 1.0 };
+        (
+            (f64::from(x - self.ox) / s).round() as i32,
+            (f64::from(y - self.oy) / s).round() as i32,
+        )
+    }
+
+    /// The picture numbers for the display that holds this real screen point.
+    fn view(x: i32, y: i32) -> Shot {
+        let (scale, ox, oy) = crate::screen::view_at((x, y));
+        Shot { scale, ox, oy }
+    }
+}
+
+/// The controls list with every "@x,y wxh" turned into picture numbers, the same ones the screenshot
+/// and the click history use.
+fn view_text(text: &str, shot: Shot) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        out.push_str(&view_line(line, shot).unwrap_or_else(|| line.to_string()));
+    }
+    out
+}
+
+fn view_line(line: &str, shot: Shot) -> Option<String> {
+    let at = line.rfind(" @")?;
+    let (head, tail) = line.split_at(at);
+    let body = tail[2..].trim_end_matches(['\n', '\r']);
+    let ending = &tail[2 + body.len()..];
+    let (pos, size) = body.split_once(' ')?;
+    let (x, y) = pos.split_once(',')?;
+    let (w, h) = size.split_once('x')?;
+    let (x, y, w, h): (i32, i32, i32, i32) = (x.parse().ok()?, y.parse().ok()?, w.parse().ok()?, h.parse().ok()?);
+    let (vx, vy) = shot.back(x, y);
+    let s = if shot.scale > 0.0 { shot.scale } else { 1.0 };
+    let vw = ((f64::from(w) / s).round() as i32).max(1);
+    let vh = ((f64::from(h) / s).round() as i32).max(1);
+    Some(format!("{head} @{vx},{vy} {vw}x{vh}{ending}"))
 }
 
 /// Where a click or scroll goes: the control's centre, or the point picked on a screenshot.
@@ -910,6 +953,7 @@ fn edge_dead_spot(uia: &crate::uia::Uia, win: &input::WinInfo, x: i32, y: i32) -
 
 /// What the agent is told when it aims at such a spot.
 fn edge_words(x: i32, y: i32) -> String {
+    let (x, y) = Shot::view(x, y).back(x, y);
     format!(
         "did NOT click at {x},{y}: that spot is at the bottom edge of the window and there is no link or button there, only the window. It is probably the link address that shows at the bottom while the pointer hovers a link, or a result cut off at the edge"
     )
@@ -918,6 +962,7 @@ fn edge_words(x: i32, y: i32) -> String {
 /// Stops a click that would land on a different app (for example a chat window behind the dialog the
 /// agent was aiming for). Those clicks pulled focus away, the dialog vanished, and the agent spiralled.
 fn refuse_other_app(win: &input::WinInfo, x: i32, y: i32) -> Result<(), String> {
+    let (vx, vy) = Shot::view(x, y).back(x, y);
     // A popup covering the spot (a system dialog, a notification) is closed safely, then checked again.
     if input::click_blocked(win.hwnd, x, y).is_some() && clear_popup(win, Some((x, y)))? {
         let _ = ensure_front(win);
@@ -927,7 +972,7 @@ fn refuse_other_app(win: &input::WinInfo, x: i32, y: i32) -> Result<(), String> 
         Some(other) => {
             crate::live::note(&format!("refused click at {x},{y}: it is on {other}, not on \"{}\"", short(&win.title, 40)));
             Err(format!(
-                "refused to click at {x},{y}: that spot is on {other}, not on this app, so the click was NOT made. What you wanted is not there. Use a control [id] from the list (dialogs are listed first), or look again"
+                "refused to click at {vx},{vy}: that spot is on {other}, not on this app, so the click was NOT made. What you wanted is not there. Use a control [id] from the list (dialogs are listed first), or look again"
             ))
         }
     }
@@ -998,7 +1043,8 @@ fn quick(
                 return Err(format!("{}. Click the link itself in the page, or pick another result or source", edge_words(px, py)));
             }
             mouse_click(shared, win, px, py, a.kind == "right_click", a.kind == "double_click")?;
-            Ok(format!("{} at {px},{py}{}", a.kind.replace('_', " "), what_is_at(uia, px, py)))
+            let (vx, vy) = shot.back(px, py);
+            Ok(format!("{} at {vx},{vy}{}", a.kind.replace('_', " "), what_is_at(uia, px, py)))
         }
         "drag" => {
             if !shared.cfg.allow_mouse {
@@ -1013,7 +1059,8 @@ fn quick(
                 refuse_other_app(win, x2, y2)?;
                 input::drag(x1, y1, x2, y2);
             }
-            Ok(format!("dragged from {x1},{y1} to {x2},{y2}"))
+            let ((a1, b1), (a2, b2)) = (shot.back(x1, y1), shot.back(x2, y2));
+            Ok(format!("dragged from {a1},{b1} to {a2},{b2}"))
         }
         "key" => {
             let keys = a.keys.clone().unwrap_or_default();
@@ -1989,6 +2036,50 @@ fn modified(path: &str) -> Option<std::time::SystemTime> {
 /// instead of retried for ever (even in unlimited test mode).
 static SAVE_FAILS: std::sync::Mutex<(u64, u32)> = std::sync::Mutex::new((0, 0));
 
+/// The file a goal asks to save to, as a full path: "save it on my desktop as tandem tips.txt" gives
+/// the Desktop folder plus "tandem tips.txt". None when the goal names no file with an extension.
+pub(crate) fn save_target(goal: &str) -> Option<String> {
+    let low = goal.to_lowercase();
+    if !low.contains("save") {
+        return None;
+    }
+    let at = low.rfind(" as ")?;
+    let rest = goal[at + 4..].trim();
+    // The name runs up to the first word that ends in a short extension (".txt", ".md", ".csv").
+    let mut name = Vec::new();
+    let mut found = false;
+    for w in rest.split_whitespace() {
+        let w = w.trim_end_matches([',', ';', '!', '?']);
+        let clean = w.trim_end_matches('.');
+        name.push(clean.trim_matches(['"', '\'']).to_string());
+        if let Some((stem, ext)) = clean.rsplit_once('.') {
+            if !stem.is_empty() && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                found = true;
+                break;
+            }
+        }
+        if name.len() > 6 {
+            break;
+        }
+    }
+    if !found {
+        return None;
+    }
+    let name = name.join(" ");
+    if name.contains(['\\', '/', ':']) {
+        return Some(full_path(&name));
+    }
+    let f = folders();
+    let dir = if low.contains("desktop") {
+        &f.desktop
+    } else if low.contains("download") {
+        &f.downloads
+    } else {
+        &f.documents
+    };
+    Some(format!("{}\\{name}", dir.trim_end_matches('\\')))
+}
+
 pub(crate) fn save_as(
     app: &AppHandle,
     shared: &Shared,
@@ -2712,7 +2803,7 @@ fn agent_inner(
             _ => {
                 // No picture this step: any x,y the AI gives are real screen pixels, read from the
                 // controls list, so they must not be stretched by an old screenshot's scale.
-                shot_map = Shot::NONE;
+                shot_map = Shot::view(win.x + win.w / 2, win.y + win.h / 2);
                 None
             }
         };
@@ -2876,7 +2967,7 @@ fn agent_inner(
                     agent: name,
                     goal: &spec.goal,
                     window_title: &win.title,
-                    ui_tree: &format!("{}{}{}", pc_facts(&win, dialog.as_ref()), doc_text(&uia, &win), snap.text),
+                    ui_tree: &format!("{}{}{}", pc_facts(&win, dialog.as_ref()), doc_text(&uia, &win), view_text(&snap.text, shot_map)),
                     history: &history,
                     screenshot_jpeg_b64: shot,
                     steps_left,
@@ -3358,9 +3449,11 @@ fn agent_inner(
                     // A point below or beside the window lands on the taskbar or another app (one
                     // such click opened Windows Search over Chrome and stopped the agent).
                     crate::live::note(&format!("{name}: did not click at {px},{py}: outside the window"));
+                    let (vx, vy) = shot_map.back(px, py);
+                    let (l, t) = shot_map.back(win.x, win.y);
+                    let (r, b) = shot_map.back(win.x + win.w, win.y + win.h);
                     Err(format!(
-                        "did NOT click at {px},{py}: that point is outside the window you work in (it spans {},{} to {},{}), so it would hit the taskbar or another app. Pick a point inside the window on the screenshot",
-                        win.x, win.y, win.x + win.w, win.y + win.h
+                        "did NOT click at {vx},{vy}: that point is outside the window you work in (it spans {l},{t} to {r},{b}), so it would hit the taskbar or another app. Pick a point inside the window on the screenshot"
                     ))
                 } else if let Some(no) = forbidden_press(&format!("{named} {hit}"), &spec.goal) {
                     crate::live::note(&format!("{name}: did not press{hit}: {no}"));
@@ -3384,9 +3477,10 @@ fn agent_inner(
                         ))
                     }
                 } else {
+                    let (vx, vy) = shot_map.back(px, py);
                     mouse_click(shared, &win, px, py, right, double).map(|_| {
                         format!(
-                            "{} at {px},{py}{}{snapped}",
+                            "{} at {vx},{vy}{}{snapped}",
                             action.kind.replace('_', " "),
                             what_is_at(&uia, px, py)
                         )
@@ -3463,7 +3557,8 @@ fn agent_inner(
                                 .map(|_| {
                                     show_cursor(x2, y2, &label);
                                     input::drag(x1, y1, x2, y2);
-                                    format!("dragged from {x1},{y1} to {x2},{y2}")
+                                    let ((a1, b1), (a2, b2)) = (shot_map.back(x1, y1), shot_map.back(x2, y2));
+                                    format!("dragged from {a1},{b1} to {a2},{b2}")
                                 })
                         }
                     }
@@ -3551,7 +3646,7 @@ fn agent_inner(
                             .iter()
                             .map(|s| serde_json::json!({ "url": s.url, "title": s.title }))
                             .collect();
-                        let ui_text: String = snap.text.chars().take(12_000).collect();
+                        let ui_text: String = view_text(&snap.text, shot_map).chars().take(12_000).collect();
                         let body = serde_json::json!({
                             "topic": topic.clone().unwrap_or_else(|| spec.goal.clone()),
                             "url": page_url,
