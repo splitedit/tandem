@@ -302,16 +302,7 @@ pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
     let secs = 30;
     // Three tries: a dropped connection or a name lookup that fails once (seen as "dns error" on the
     // first job after the PC woke) gets a second and third chance a moment later.
-    let p: Plan = retry("planning", 3, || {
-        let r = client()?
-            .post(url(cfg, "/api/plan")?)
-            .header("x-tandem-key", &cfg.api_key)
-            .timeout(Duration::from_secs(secs))
-            .json(&with_about(req))
-            .send()
-            .map_err(|e| why(&e))?;
-        check(r)?.json().map_err(|e| e.to_string())
-    })?;
+    let p: Plan = retry("planning", 3, || post_json(cfg, "/api/plan", &with_about(req), secs)?.json().map_err(|e| e.to_string()))?;
     if let Some(v) = p.vision {
         VISION.store(v, Ordering::Relaxed);
     }
@@ -461,15 +452,8 @@ pub fn first_ok(a: &Action) -> bool {
 
 pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
     let a: Action = retry(&format!("{}: asking the AI for the next step", req.agent), 3, || {
-        let r = client()?
-            .post(url(cfg, "/api/step")?)
-            .header("x-tandem-key", &cfg.api_key)
-            // A step takes 1 to 3 seconds; one that hangs is dropped and asked again.
-            .timeout(Duration::from_secs(25))
-            .json(&with_about(req))
-            .send()
-            .map_err(|e| why(&e))?;
-        check(r)?.json().map_err(|e| e.to_string())
+        // A step takes 1 to 3 seconds; one that hangs is dropped and asked again.
+        post_json(cfg, "/api/step", &with_about(req), 25)?.json().map_err(|e| e.to_string())
     })?;
     if let Some(v) = a.vision {
         VISION.store(v, Ordering::Relaxed);
@@ -599,15 +583,53 @@ struct Notes {
     notes: Vec<Source>,
 }
 
+/// The Research tab in the console: rows from the web for a query or a public page.
+pub fn collect(cfg: &Config, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let r = post_json(cfg, "/api/collect", body, 58)?;
+    let status = r.status();
+    let v: serde_json::Value = r.json().map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(v["error"].as_str().unwrap_or("research failed").to_string());
+    }
+    Ok(v)
+}
+
 fn post_json(cfg: &Config, path: &str, body: &serde_json::Value, secs: u64) -> Result<reqwest::blocking::Response, String> {
-    let r = client()?
-        .post(url(cfg, path)?)
-        .header("x-tandem-key", &cfg.api_key)
-        .timeout(Duration::from_secs(secs))
-        .json(body)
-        .send()
-        .map_err(|e| why(&e))?;
-    check(r)
+    let Some(tool) = crate::plans::mode() else {
+        let r = client()?
+            .post(url(cfg, path)?)
+            .header("x-tandem-key", &cfg.api_key)
+            .timeout(Duration::from_secs(secs))
+            .json(body)
+            .send()
+            .map_err(|e| why(&e))?;
+        return check(r);
+    };
+    // Your own plan: the server answers 409 with the model request, Claude Code or Codex answers it
+    // here, and the request goes again with the answers so far.
+    let mut answers: Vec<String> = Vec::new();
+    for _ in 0..6 {
+        let mut b = body.clone();
+        if let Some(o) = b.as_object_mut() {
+            o.insert("__llm_answers".into(), serde_json::json!(answers));
+        }
+        let r = client()?
+            .post(url(cfg, path)?)
+            .header("x-tandem-key", &cfg.api_key)
+            .header("x-tandem-llm", "client")
+            .timeout(Duration::from_secs(secs))
+            .json(&b)
+            .send()
+            .map_err(|e| why(&e))?;
+        if r.status().as_u16() != 409 {
+            return check(r);
+        }
+        let v: serde_json::Value = r.json().map_err(|e| e.to_string())?;
+        let q = &v["llm_request"];
+        let answer = crate::plans::run(tool, q["system"].as_str().unwrap_or(""), q["text"].as_str().unwrap_or(""), q["image"].as_str())?;
+        answers.push(answer);
+    }
+    Err("too many model requests for one step".into())
 }
 
 /// Reads the page the browser shows and returns the notes taken from it (saved with the source).

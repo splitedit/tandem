@@ -2280,8 +2280,7 @@ fn save_as_inner(
                 ));
             }
             asked = true;
-            ui::pill(app, "ask", format!("{file} already exists. Replace it?"), 0);
-            let replace = shared.wait_answer(run_id, Duration::from_secs(120)).unwrap_or(false);
+            let replace = crate::hover::approve(app, shared, run_id, format!("{file} already exists. Replace it?"));
             ui::pill(app, "agents", "", 0);
             let pick = if replace { yes } else { no };
             let done = pick.map(|i| qs.invoke(i).unwrap_or(false)).unwrap_or(false);
@@ -3374,10 +3373,7 @@ fn agent_inner(
                 .clone()
                 .unwrap_or_else(|| format!("{name} wants to: {label}. OK?"));
             show_window(&win, "waiting");
-            ui::pill(app, "ask", format!("{name}: {q}"), 0);
-            let yes = shared
-                .wait_answer(run_id, Duration::from_secs(120))
-                .unwrap_or(false);
+            let yes = crate::hover::approve(app, shared, run_id, format!("{name}: {q}"));
             ui::pill(app, "agents", "", 0);
             if !yes {
                 history.push(format!(

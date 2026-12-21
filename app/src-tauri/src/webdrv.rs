@@ -477,8 +477,7 @@ pub fn run(
         if (action.risky || guarded) && !matches!(kind, "done" | "fail" | "ask") {
             let q = action.question.clone().unwrap_or_else(|| format!("{name} wants to press \"{}\" on {}. OK?", if el.is_empty() { label.clone() } else { el.clone() }, host(&origin)));
             show(&title, "waiting", None);
-            ui::pill(app, "ask", format!("{name}: {q}"), 0);
-            let yes = shared.wait_answer(run_id, Duration::from_secs(120)).unwrap_or(false);
+            let yes = crate::hover::approve(app, shared, run_id, format!("{name}: {q}"));
             ui::pill(app, "agents", "", 0);
             crate::live::note(&format!("{name}: asked before \"{label}\": {}", if yes { "yes" } else { "no" }));
             if !yes {

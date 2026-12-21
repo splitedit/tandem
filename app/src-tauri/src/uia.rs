@@ -211,6 +211,14 @@ mod imp {
                 let mut rd = Reading { started: Instant::now(), visited: 0, win, skip_docs: false, budget_ms: BUDGET_MS, last_start: None, skip_hwnd };
                 self.walk(&root, 0, &mut snap, &mut rd, MAX_NODES);
             }
+            // Incognito shield: a private window (or a password manager) is never read.
+            let title = crate::input::info(hwnd).map(|w| w.title).unwrap_or_default();
+            if crate::privacy::private_title(&title)
+                || snap.nodes.iter().any(|n| crate::privacy::private_label(&title, &n.role, &n.name))
+            {
+                crate::privacy::mark_private(hwnd);
+                return Err(crate::privacy::SKIPPED.into());
+            }
             Ok(snap)
         }
 

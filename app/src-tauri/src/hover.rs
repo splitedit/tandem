@@ -21,6 +21,8 @@ static WIDGET_REQ: Mutex<Option<String>> = Mutex::new(None);
 static REVIEW: Mutex<Option<Value>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST_STEP: Mutex<String> = Mutex::new(String::new());
+/// How long the next review card waits (seconds): 45 before a sensitive step, longer for questions.
+static ASK_SECS: AtomicU64 = AtomicU64::new(180);
 
 const BAR: (f64, f64) = (424., 52.);
 const PILL_HEIGHT: f64 = 72.;
@@ -34,6 +36,9 @@ struct Store {
     active: i64,
     journal: VecDeque<Value>,
     notes: Vec<Value>,
+    /// Research tables, newest last (the last five, kept until Tandem quits, as in Hover).
+    tables: Vec<Value>,
+    serial: u64,
 }
 
 fn file() -> Option<std::path::PathBuf> {
@@ -91,6 +96,8 @@ fn load() -> Store {
         active,
         journal: saved["journal"].as_array().map(|a| a.iter().cloned().collect()).unwrap_or_default(),
         notes: saved["notes"].as_array().cloned().unwrap_or_default(),
+        tables: Vec::new(),
+        serial: 0,
     }
 }
 
@@ -119,9 +126,41 @@ fn save() {
     }
 }
 
+/// The execution model picked in the console: "tandem" (DeepSeek on the Tandem server), "claude" or
+/// "codex" (your own plan, see plans.rs).
+pub fn vessel() -> String {
+    with(|s| s.prefs["vessel"].as_str().unwrap_or("tandem").to_string())
+}
+
+/// The model name typed for Claude Code or Codex (empty = the tool's own default).
+pub fn model_for(name: &str) -> String {
+    with(|s| s.prefs[if name == "claude" { "claude_model" } else { "codex_model" }].as_str().unwrap_or("").trim().to_string())
+}
+
+/// Incognito shield: skip private browser windows (Connections > Desktop access; on by default).
+pub fn incognito_shield() -> bool {
+    with(|s| s.prefs["incognito_shield"].as_bool().unwrap_or(true))
+}
+
 /// YOLO mode: the person said not to ask before sensitive steps.
 pub fn yolo() -> bool {
     with(|s| s.mode == "yolo")
+}
+
+/// Before a sensitive step (send, buy, delete, replace a file). Safety mode: the review card asks
+/// and waits 45 seconds; no answer means no. YOLO mode: the step goes ahead without asking.
+pub fn approve(app: &AppHandle, shared: &Shared, run_id: u64, question: String) -> bool {
+    if yolo() {
+        crate::live::note(&format!("YOLO mode: went ahead without asking: {question}"));
+        if let Some(req) = CURRENT.lock().ok().and_then(|c| c.as_ref().map(|j| j.id.clone())) {
+            let r = receipt(&req, "verified", &format!("Went ahead (YOLO): {question}"), "");
+            both(app, "step", r);
+        }
+        return true;
+    }
+    ASK_SECS.store(45, Ordering::SeqCst);
+    crate::ui::pill(app, "ask", question, 0);
+    shared.wait_answer(run_id, std::time::Duration::from_secs(45)).unwrap_or(false)
 }
 
 fn now() -> String {
@@ -181,14 +220,24 @@ fn set_state(app: &AppHandle) {
 
 fn snapshot(shared: &Shared) -> Value {
     let (prefs, mode, width) = with(|s| (s.prefs.clone(), s.mode.clone(), s.width));
+    let vessel = prefs["vessel"].as_str().unwrap_or("tandem").to_string();
     let needs = if shared.cfg.api_key.is_empty() {
         "Add your Tandem key to config.json"
+    } else if vessel == "claude" && crate::plans::find("claude").is_none() {
+        "Install Claude Code, or choose another model in Connections"
+    } else if vessel == "codex" && crate::plans::find("codex").is_none() {
+        "Install the Codex command line tool, or choose another model in Connections"
     } else {
         ""
     };
+    let executor = match vessel.as_str() {
+        "claude" => format!("{}Claude Code · your Claude plan", model_prefix(&prefs["claude_model"])),
+        "codex" => format!("{}Codex · your ChatGPT plan", model_prefix(&prefs["codex_model"])),
+        _ => "DeepSeek · Tandem server".to_string(),
+    };
     let id = format!("{:x}", fxhash(&prefs.to_string()));
     json!({
-        "prefs": prefs, "executor": "DeepSeek · Tandem server", "settings_id": id,
+        "prefs": prefs, "executor": executor, "settings_id": id,
         "keys": {"google": false, "fish": false, "firecrawl": false, "anthropic": false, "openai": false, "compatible": false},
         "sources": {}, "router_key": false, "mode": mode, "state": state_name(),
         "permissions": {"capture": true, "accessibility": true, "monitor": true, "monitor_allowed": true, "microphone": true},
@@ -199,6 +248,10 @@ fn snapshot(shared: &Shared) -> Value {
             "grok_composer": false, "credential_store": true, "global_shortcut": true},
         "isolated_profile": false, "smoke": false, "voice_active": !crate::ears::paused(),
     })
+}
+
+fn model_prefix(v: &Value) -> String {
+    v.as_str().map(str::trim).filter(|m| !m.is_empty()).map(|m| format!("{m} · ")).unwrap_or_default()
 }
 
 fn fxhash(s: &str) -> u64 {
@@ -348,7 +401,8 @@ pub fn pill(app: &AppHandle, state: &str, text: &str) {
                 "nonce": new_id(), "req_id": req, "label": text, "context": "Tandem is waiting for your answer.",
                 "reason": "Tandem asks before this step.", "details": "", "probability": 0.5,
                 "rect": {"x": 0, "y": 0, "w": 0, "h": 0},
-                "expires": (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)) + 45_000,
+                "expires": (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0))
+                    + 1000 * ASK_SECS.swap(180, Ordering::SeqCst) as i64,
             });
             if let Ok(mut r) = REVIEW.lock() {
                 *r = Some(card.clone());
@@ -571,6 +625,49 @@ pub fn start(app: &AppHandle) {
     }
 }
 
+/// A research table as CSV, TSV, JSON or JSON Lines.
+fn table_text(t: &Value, format: &str) -> Result<String, String> {
+    let rows = t["rows"].as_array().cloned().unwrap_or_default();
+    let mut cols: Vec<String> = Vec::new();
+    for r in &rows {
+        if let Some(o) = r.as_object() {
+            for k in o.keys() {
+                if !cols.contains(k) {
+                    cols.push(k.clone());
+                }
+            }
+        }
+    }
+    let cell = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        o => o.to_string(),
+    };
+    Ok(match format {
+        "json" => serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?,
+        "ndjson" | "jsonl" => rows.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("\n"),
+        "csv" | "tsv" => {
+            let sep = if format == "csv" { "," } else { "\t" };
+            let esc = |s: String| {
+                if format == "csv" && (s.contains(',') || s.contains('"') || s.contains('\n')) {
+                    format!("\"{}\"", s.replace('"', "\"\""))
+                } else if format == "tsv" {
+                    s.replace(['\t', '\n'], " ")
+                } else {
+                    s
+                }
+            };
+            let mut out = cols.iter().map(|c| esc(c.clone())).collect::<Vec<_>>().join(sep);
+            for r in &rows {
+                out.push('\n');
+                out.push_str(&cols.iter().map(|c| esc(cell(&r[c.as_str()]))).collect::<Vec<_>>().join(sep));
+            }
+            out
+        }
+        _ => return Err("Choose CSV, TSV, JSON or JSON Lines".into()),
+    })
+}
+
 fn arg<'a>(data: &'a Value, key: &str) -> Result<&'a str, String> {
     data[key].as_str().ok_or_else(|| format!("Missing {key}"))
 }
@@ -659,7 +756,19 @@ pub async fn control(
             let field = arg(&data, "field")?;
             let choice = arg(&data, "choice")?;
             match (field, choice) {
-                ("vessel", "tandem") => with(|s| s.prefs["vessel"] = json!("tandem")),
+                ("vessel", "tandem" | "claude" | "codex") => {
+                    if choice != "tandem" && crate::plans::find(choice).is_none() {
+                        return Err(crate::plans::missing(choice));
+                    }
+                    with(|s| s.prefs["vessel"] = json!(choice));
+                }
+                ("codex_model", m) | ("claude_model", m) => {
+                    let m = m.trim().to_string();
+                    if m.len() > 80 || m.chars().any(|c| !(c.is_ascii_alphanumeric() || "-._:/[]".contains(c))) {
+                        return Err("Enter a valid model name".into());
+                    }
+                    with(|s| s.prefs[field] = json!(m));
+                }
                 ("voice", "tandem") | ("voice", "text") => {
                     with(|s| s.prefs["voice"] = json!(choice));
                     crate::ears::set_paused(&app, choice == "text");
@@ -673,10 +782,13 @@ pub async fn control(
             let draft = data["draft"].as_object().ok_or("Missing settings")?.clone();
             with(|s| {
                 if let Some(p) = s.prefs.as_object_mut() {
-                    for k in ["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded"] {
+                    for k in ["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model"] {
                         if let Some(v) = draft.get(k) {
                             p.insert(k.to_string(), v.clone());
                         }
+                    }
+                    if let Some(v) = draft.get("vessel").and_then(|v| v.as_str()).filter(|v| matches!(*v, "tandem" | "claude" | "codex")) {
+                        p.insert("vessel".into(), json!(v));
                     }
                 }
             });
@@ -761,8 +873,60 @@ pub async fn control(
             ok
         }
         "workflows" => Ok(json!([])),
-        "datasets" => Ok(json!([])),
-        "forget_datasets" => ok,
+        "datasets" => Ok(with(|s| json!(s.tables.clone()))),
+        "forget_datasets" => {
+            with(|s| s.tables.clear());
+            Ok(json!({"cleared": true}))
+        }
+        "research" => {
+            let body = json!({
+                "query": arg(&data, "query")?, "mode": data["mode"].as_str().unwrap_or("auto"),
+                "limit": data["limit"].as_u64().unwrap_or(5), "columns": data["columns"].as_str().unwrap_or(""),
+            });
+            let cfg = shared.cfg.clone();
+            let v = tauri::async_runtime::spawn_blocking(move || crate::brain::collect(&cfg, &body))
+                .await
+                .map_err(|e| e.to_string())??;
+            let rows = v["rows"].as_array().cloned().unwrap_or_default();
+            if rows.is_empty() {
+                return Err("No rows came back. Try other words or a public page.".into());
+            }
+            let table = with(|s| {
+                s.serial += 1;
+                let t = json!({
+                    "id": format!("table-{}", s.serial), "serial": s.serial, "origin": "local",
+                    "mode": v["mode"].as_str().unwrap_or("search"), "rows": rows, "pages": v["pages"],
+                    "summary": v["summary"].as_str().unwrap_or(""), "query": data["query"],
+                });
+                s.tables.push(t.clone());
+                let extra = s.tables.len().saturating_sub(5);
+                s.tables.drain(..extra);
+                t
+            });
+            desk(&app, "console", "dataset", table.clone());
+            if let Some(sum) = table["summary"].as_str().filter(|x| !x.is_empty()) {
+                desk(&app, "console", "research_summary", json!({"id": table["id"], "summary": sum}));
+            }
+            Ok(table)
+        }
+        "export" => {
+            let format = arg(&data, "format")?;
+            let (name, body) = if let Some(id) = data["id"].as_str() {
+                let t = with(|s| s.tables.iter().find(|t| t["id"] == id).cloned()).ok_or("That table is gone")?;
+                (format!("tandem-research-{}", t["serial"]), table_text(&t, format)?)
+            } else if format == "jsonl" {
+                let lines = with(|s| s.journal.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("\n"));
+                ("tandem-activity".to_string(), lines)
+            } else {
+                return Err("Choose a table to export".into());
+            };
+            let ext = match format { "csv" => "csv", "tsv" => "tsv", "json" => "json", _ => "jsonl" };
+            let dir = std::env::var_os("USERPROFILE").map(|h| std::path::PathBuf::from(h).join("Downloads")).ok_or("No Downloads folder")?;
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(format!("{name}-{}.{ext}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)));
+            std::fs::write(&path, body).map_err(|e| e.to_string())?;
+            Ok(json!({"path": path.to_string_lossy()}))
+        }
         "memory" => {
             let q = arg(&data, "query")?.trim().to_string();
             if data["save"] == true {
@@ -832,7 +996,37 @@ pub async fn control(
             ok
         }
         "permission" | "reveal_app" | "enable_screen_pixels" => ok,
-        "login_state" | "auth_status" => Ok(json!({})),
+        "login_state" => Ok(json!({})),
+        "auth_status" => {
+            let accounts = tauri::async_runtime::spawn_blocking(|| {
+                json!({"claude": {"state": crate::plans::state("claude")}, "codex": {"state": crate::plans::state("codex")}})
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({"accounts": accounts, "profiles": {}, "offline": false}))
+        }
+        "login" => {
+            let name = match arg(&data, "name")? {
+                "claude" => "claude",
+                "codex" => "codex",
+                _ => return Err("Choose Claude or ChatGPT".into()),
+            };
+            tauri::async_runtime::spawn_blocking(move || crate::plans::sign_in(name))
+                .await
+                .map_err(|e| e.to_string())??;
+            if crate::plans::state(name) != "subscription" {
+                return Err("Sign-in didn't finish. Try again, and close the window when it says you're signed in.".into());
+            }
+            Ok(json!({"signed_in": true}))
+        }
+        "setup_guide" => {
+            let url = match arg(&data, "name")? {
+                "claude" => "https://code.claude.com/docs/en/setup",
+                _ => "https://developers.openai.com/codex/cli",
+            };
+            crate::web::open_url(url)?;
+            ok
+        }
         "list_models" => Ok(json!({"models": []})),
         "bridge" => Ok(json!({"active": false, "port": 0, "access": {"desktop": true, "research": false}})),
         o if o.starts_with("voice_") || o.starts_with("direct_") || o.contains("fish") || o == "list_voices" || o == "preview_voice" => {

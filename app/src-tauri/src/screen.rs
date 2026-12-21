@@ -68,6 +68,10 @@ pub fn view_at(_point: (i32, i32)) -> (f64, i32, i32) {
 #[cfg(windows)]
 pub fn capture_grid(point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32), Vec<u8>), String> {
     use image::{imageops::FilterType, DynamicImage};
+    // Incognito shield: no picture while a private window or a password manager is in front.
+    if crate::privacy::private_window(crate::input::foreground()) {
+        return Err(crate::privacy::SKIPPED.into());
+    }
     let m = match point.and_then(|(x, y)| xcap::Monitor::from_point(x, y).ok()) {
         Some(m) => m,
         None => {

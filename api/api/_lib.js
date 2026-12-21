@@ -18,6 +18,40 @@
 //   LLM_TIMEOUT_MS      longest wait for one model call before it is tried again (default 25000)
 'use strict';
 
+// Your own Claude or ChatGPT plan (from Hover): when the app sends x-tandem-llm: client, this server
+// prepares each model request as usual but doesn't call a model. It answers 409 with the request; the
+// app runs Claude Code or Codex on your PC, signed in with your plan, and sends the request again with
+// the answers in __llm_answers, which are used in order.
+const { AsyncLocalStorage } = require('async_hooks');
+const clientLlm = new AsyncLocalStorage();
+
+function clientAnswer(opts) {
+  const c = clientLlm.getStore();
+  if (!c) return undefined;
+  if (c.used < c.answers.length) {
+    const text = c.answers[c.used++];
+    try {
+      return extractJson(text);
+    } catch (e) {
+      const err = new Error('your Claude or ChatGPT plan did not answer in JSON');
+      err.kind = 'client';
+      throw err;
+    }
+  }
+  const parts = Array.isArray(opts.content) ? opts.content : [{ type: 'text', text: String(opts.content || '') }];
+  const text = parts.filter((p) => p && p.type === 'text').map((p) => p.text).join('\n\n');
+  const img = parts.find((p) => p && p.type === 'image' && p.source && p.source.data);
+  c.need = {
+    system: String(opts.system || '') + JSON_NUDGE,
+    text,
+    image: img ? img.source.data : null,
+    max_tokens: opts.maxTokens || 800,
+  };
+  const err = new Error('this step runs on your Claude or ChatGPT plan');
+  err.kind = 'client';
+  throw err;
+}
+
 function allowed(req, res) {
   const want = process.env.TANDEM_KEY || '';
   if (!want || req.headers['x-tandem-key'] !== want) {
@@ -37,6 +71,7 @@ function allowed(req, res) {
     send(res, 200, { ok: true });
     return false;
   }
+  if (req.headers['x-tandem-llm'] === 'client') clientLlm.enterWith({ answers: [], used: 0, need: null });
   return true;
 }
 
@@ -59,12 +94,24 @@ function readRaw(req, limit) {
 }
 
 async function readJson(req) {
-  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
-  const raw = await readRaw(req, 12 * 1024 * 1024);
-  return raw.length ? JSON.parse(raw.toString('utf8')) : {};
+  let b;
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) b = req.body;
+  else {
+    const raw = await readRaw(req, 12 * 1024 * 1024);
+    b = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+  }
+  const c = clientLlm.getStore();
+  if (c && b && Array.isArray(b.__llm_answers)) c.answers = b.__llm_answers.map((a) => String(a)).slice(0, 8);
+  if (b && typeof b === 'object') delete b.__llm_answers;
+  return b;
 }
 
 function send(res, code, obj) {
+  const c = clientLlm.getStore();
+  if (c && c.need) {
+    code = 409;
+    obj = { llm_request: c.need };
+  }
   res.statusCode = code;
   res.setHeader('content-type', 'application/json');
   res.end(JSON.stringify(obj));
@@ -389,6 +436,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // in prose instead of JSON is tried once more with a "JSON only" nudge, and an empty or cut-off answer
 // once more with much more room. Everything stays inside Vercel's 60 second limit.
 async function claudeJson(opts) {
+  const fromPlan = clientAnswer(opts);
+  if (fromPlan !== undefined) return fromPlan;
   const base = opts.maxTokens || 800;
   const perCall = Math.max(5000, Number(opts.timeoutMs) || Number(process.env.LLM_TIMEOUT_MS) || 25000);
   const deadline = Date.now() + (Number(opts.budgetMs) || 52000);
@@ -452,6 +501,7 @@ function quickVia(model) {
 }
 
 async function quickJson(opts) {
+  if (clientLlm.getStore()) return claudeJson(opts);
   const blocks = Array.isArray(opts.content) ? opts.content : [];
   const picture = blocks.some((b) => b && b.type === 'image');
   const model = process.env.QUICK_MODEL;
@@ -474,6 +524,7 @@ async function quickJson(opts) {
 // One call on Groq (QUICK_PROVIDER=groq with GROQ_API_KEY), text only, or null when it isn't set up,
 // fails or is slow; the caller then asks the main model as usual.
 async function groqJson(opts, model) {
+  if (clientLlm.getStore()) return null;
   if (!model || !quickVia(model)) return null;
   const blocks = Array.isArray(opts.content) ? opts.content : [];
   if (blocks.some((b) => b && b.type === 'image')) return null;

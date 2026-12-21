@@ -17,6 +17,8 @@ export const sw = (key, title, desc) =>
   `<label class="switch-row"><span><strong>${title}</strong><small>${desc}</small></span><input type="checkbox" id="${key}" role="switch"><span class="switch"></span></label>`
 export const providers = {
   tandem: 'DeepSeek · Tandem server',
+  claude: 'Claude · your Claude plan',
+  codex: 'ChatGPT · your ChatGPT plan',
 }
 // Tandem's other execution models, kept for its Connections page. Tandem adds them one by one.
 export const hoverProviders = {
@@ -261,9 +263,9 @@ function session() {
 }
 function research() {
   return `<section class="page" id="research" hidden>
-  ${header('Research', 'Search the web or collect structured rows from public pages.', `<button type="button" class="badge" data-tab="connections" data-destination="keys" title="Manage Firecrawl access">${fireIcon}<span id="fire-status">Firecrawl</span>${icon('caret-right')}</button>`)}
+  ${header('Research', 'Search the web or collect rows from public pages. Tandem\'s server does the searching.', `<button type="button" class="badge" data-tab="connections" data-destination="keys" title="Manage Firecrawl access">${fireIcon}<span id="fire-status">Firecrawl</span>${icon('caret-right')}</button>`)}
   <section id="research-summary" class="panel form-panel" aria-labelledby="research-summary-heading" hidden>
-    <h2 id="research-summary-heading">Firecrawl summary</h2><p></p>
+    <h2 id="research-summary-heading">Summary</h2><p></p>
   </section>
   <form id="lookup" class="panel form-panel"><label for="query">Query or public URL</label>
    <textarea id="query" rows="3" maxlength="4000" placeholder="Compare the pricing tiers on a public website" required></textarea>

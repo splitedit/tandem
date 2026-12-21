@@ -291,7 +291,11 @@ fn run_job_outcome_inner(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> (
 pub(crate) fn plan_request(shared: &Shared, text: &str, previous: Vec<String>) -> brain::PlanRequest {
     let fg = shared.foreground.load(Ordering::SeqCst);
     let fg_info = input::info(fg);
-    let windows: Vec<String> = input::windows().into_iter().map(|w| w.title).take(30).collect();
+    let windows: Vec<String> = input::windows()
+        .into_iter()
+        .map(|w| if crate::privacy::private_title(&w.title) { "[private window]".to_string() } else { w.title })
+        .take(30)
+        .collect();
     let (ui_tree, shot) = if needs_screen(text) {
         let tree = std::thread::spawn(move || {
             crate::uia::Uia::new()
