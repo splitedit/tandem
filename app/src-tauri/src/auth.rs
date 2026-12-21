@@ -41,10 +41,14 @@ fn pill(text: &str) {
     crate::live::note(text);
 }
 
+/// Opens a web page in the default browser. Through Windows' "open" (ShellExecute), not explorer.exe:
+/// explorer.exe opened the Documents folder instead when the address had more than one "&" part.
 fn open_in_browser(url: &str) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+        if crate::shell::open(url, "").is_err() {
+            let _ = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn();
+        }
     }
     #[cfg(not(windows))]
     {
