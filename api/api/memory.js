@@ -116,7 +116,7 @@ async function onCorrection(input) {
 }
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     if (!mem.enabled()) return send(res, 200, { ok: true, stored: false, found: false });
     const b = await readJson(req);

@@ -4,7 +4,7 @@
 const { allowed, send } = require('./_lib');
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const r = await fetch('https://api.deepgram.com/v1/auth/grant', {
       method: 'POST',

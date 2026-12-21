@@ -201,7 +201,7 @@ Rules:
 - done only with proof on screen. Plain words, no dashes.`;
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const b = await readJson(req);
     const driver = b.driver === 'desktop' || b.driver === 'browser' ? b.driver : null;

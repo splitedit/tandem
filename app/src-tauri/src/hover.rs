@@ -129,11 +129,18 @@ fn save() {
 /// The execution model picked in the console: "tandem" (DeepSeek on the Tandem server), "claude" or
 /// "codex" (your own plan, see plans.rs).
 pub fn vessel() -> String {
+    // The public app only ever uses Tandem's own server; plan and model choices are admin-only.
+    if !cfg!(feature = "admin") {
+        return "tandem".into();
+    }
     with(|s| s.prefs["vessel"].as_str().unwrap_or("tandem").to_string())
 }
 
 /// The model name typed for Claude Code or Codex (empty = the tool's own default).
 pub fn model_for(name: &str) -> String {
+    if !cfg!(feature = "admin") {
+        return String::new();
+    }
     with(|s| s.prefs[if name == "claude" { "claude_model" } else { "codex_model" }].as_str().unwrap_or("").trim().to_string())
 }
 
@@ -250,11 +257,13 @@ fn set_state(app: &AppHandle) {
     both(app, "state", json!({ "state": state_name() }));
 }
 
-fn snapshot(shared: &Shared) -> Value {
+fn snapshot(_shared: &Shared) -> Value {
     let (prefs, mode, width) = with(|s| (s.prefs.clone(), s.mode.clone(), s.width));
-    let vessel = prefs["vessel"].as_str().unwrap_or("tandem").to_string();
-    let needs = if shared.cfg.api_key.is_empty() {
-        "Add your Tandem key to config.json"
+    let vessel = vessel();
+    let needs = if !crate::server::ready() {
+        "Download Tandem again from the website and reinstall it"
+    } else if !crate::auth::signed_in() {
+        "Sign in to start: finish signing in on the page that opened in your browser"
     } else if vessel == "claude" && crate::plans::find("claude").is_none() {
         "Install Claude Code, or choose another model in Connections"
     } else if vessel == "codex" && crate::plans::find("codex").is_none() {
@@ -265,10 +274,21 @@ fn snapshot(shared: &Shared) -> Value {
     let executor = match vessel.as_str() {
         "claude" => format!("{}Claude Code · your Claude plan", model_prefix(&prefs["claude_model"])),
         "codex" => format!("{}Codex · your ChatGPT plan", model_prefix(&prefs["codex_model"])),
+        _ if !cfg!(feature = "admin") => "Remy".to_string(),
         _ => "DeepSeek · Tandem server".to_string(),
     };
     let id = format!("{:x}", fxhash(&prefs.to_string()));
+    // The public app never sends model or plan settings to its screens.
+    let mut prefs = prefs;
+    if !cfg!(feature = "admin") {
+        if let Some(p) = prefs.as_object_mut() {
+            for k in ["vessel", "codex_profile", "claude_profile", "claude_use_token", "codex_model", "codex_preset", "claude_model"] {
+                p.remove(k);
+            }
+        }
+    }
     json!({
+        "edition": if cfg!(feature = "admin") { "admin" } else { "user" },
         "prefs": prefs, "executor": executor, "settings_id": id,
         "keys": {"google": crate::decide::available(), "fish": false, "firecrawl": false, "anthropic": false, "openai": false, "compatible": false},
         "sources": {}, "router_key": false, "mode": mode, "state": state_name(),
@@ -826,6 +846,9 @@ pub async fn control(
         "select_model" => {
             let field = arg(&data, "field")?;
             let choice = arg(&data, "choice")?;
+            if !cfg!(feature = "admin") && field != "voice" {
+                return Err("That setting isn't available.".into());
+            }
             match (field, choice) {
                 ("vessel", "tandem" | "claude" | "codex") => {
                     if choice != "tandem" && crate::plans::find(choice).is_none() {
@@ -853,7 +876,12 @@ pub async fn control(
             let draft = data["draft"].as_object().ok_or("Missing settings")?.clone();
             with(|s| {
                 if let Some(p) = s.prefs.as_object_mut() {
-                    for k in ["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model", "reflex"] {
+                    let keys: &[&str] = if cfg!(feature = "admin") {
+                        &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model", "reflex"]
+                    } else {
+                        &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "reflex"]
+                    };
+                    for k in keys.iter().copied() {
                         if let Some(v) = draft.get(k) {
                             p.insert(k.to_string(), v.clone());
                         }
@@ -861,7 +889,7 @@ pub async fn control(
                     if draft.contains_key("pixels") {
                         p.insert("pixels_chosen".into(), json!(true));
                     }
-                    if let Some(v) = draft.get("vessel").and_then(|v| v.as_str()).filter(|v| matches!(*v, "tandem" | "claude" | "codex")) {
+                    if let Some(v) = draft.get("vessel").and_then(|v| v.as_str()).filter(|v| cfg!(feature = "admin") && matches!(*v, "tandem" | "claude" | "codex")) {
                         p.insert("vessel".into(), json!(v));
                     }
                 }
@@ -1078,6 +1106,8 @@ pub async fn control(
         }
         "permission" | "reveal_app" | "enable_screen_pixels" => ok,
         "login_state" => Ok(json!({})),
+        "auth_status" if !cfg!(feature = "admin") => Ok(json!({"accounts": {}, "profiles": {}, "offline": false})),
+        "login" | "setup_guide" | "list_models" if !cfg!(feature = "admin") => Err("That setting isn't available.".into()),
         "auth_status" => {
             let accounts = tauri::async_runtime::spawn_blocking(|| {
                 json!({"claude": {"state": crate::plans::state("claude")}, "codex": {"state": crate::plans::state("codex")}})

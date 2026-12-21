@@ -8,6 +8,7 @@
 
 mod agents;
 mod apps;
+mod auth;
 mod bench;
 mod brain;
 mod cleanup;
@@ -34,6 +35,7 @@ mod vocab;
 mod metrics;
 mod record;
 mod screen;
+mod server;
 mod speak;
 mod state;
 mod tools;
@@ -137,9 +139,17 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let shared = Arc::new(state::Shared::new(config::load()));
+    // Ask the server whether it moved to a new domain, and follow it.
+    server::follow_moves();
     chrome_debug::init(&shared.cfg);
     let result = tauri::Builder::default()
         .manage(shared.clone())
+        // The public app marks its screens so the model, key and app-connection settings stay hidden.
+        .on_page_load(|webview, payload| {
+            if !cfg!(feature = "admin") && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                let _ = webview.eval("document.documentElement.dataset.edition='user'");
+            }
+        })
         .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit, agents_get, agents_save, agent_run_now, hover::control])
         .setup(move |app| {
             ui::place_windows(app.handle());
@@ -157,8 +167,10 @@ fn main() {
             quick::start_map(shared.clone());
             chrome_setup::start(app.handle().clone(), shared.clone());
             chrome_debug::first_run(app.handle().clone(), shared.clone());
-            // No key ships in the installer: say so once at start, where the person can see it.
-            if shared.cfg.api_key.is_empty() {
+            // Public app: sign in (or pick up the saved sign-in) and report usage.
+            auth::start(app.handle().clone());
+            // A build made without its server settings can't work: say so once, where it can be seen.
+            if !server::ready() {
                 live::note(brain::NO_KEY);
                 let h = app.handle().clone();
                 std::thread::spawn(move || {

@@ -159,7 +159,8 @@ fn cache_dir() -> Option<std::path::PathBuf> {
 fn cache_key(cfg: &Config, text: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    cfg.api_base.hash(&mut h);
+    let _ = cfg;
+    "tandem-voice".hash(&mut h);
     text.trim().to_lowercase().hash(&mut h);
     format!("{:016x}", h.finish())
 }

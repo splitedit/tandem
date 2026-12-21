@@ -6,7 +6,7 @@ const { allowed, readJson, send } = require('./_lib');
 const { writeSummary, serverResearch } = require('./_write');
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const b = await readJson(req);
     // {op: "research", topic, mode}: the server searches, reads and writes it in one go.

@@ -200,7 +200,7 @@ function plainQuestion(t) {
 }
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const b = await readJson(req);
     const content = [];

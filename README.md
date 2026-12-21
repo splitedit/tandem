@@ -56,14 +56,27 @@ api/             Vercel functions: transcribe, plan, step (keys stay here)
 Server (Vercel): set `TANDEM_KEY`, `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` (optional
 `PLAN_MODEL`, `STEP_MODEL`) and deploy the repo.
 
-App: create `%APPDATA%\Tandem\config.json`:
+App: nothing to set up. There are two builds from the same code:
 
-```json
-{ "api_base": "https://your-deployment.vercel.app", "api_key": "same as TANDEM_KEY" }
-```
+- the public app (released on every push to main): each person signs in with their own account
+  from the website; it carries no key, no model or plan settings and no admin screens
+- the admin app (`--features admin`): model and plan choices, API keys and the admin key; never
+  released, only kept as a private download on each Actions run
 
-Build on Windows: `cd app && npx @tauri-apps/cli@2 dev` (or `build` for the installer).
-Every push to `main` builds the installer on GitHub Actions (artifact "Tandem-Windows").
+GitHub settings (Settings → Secrets and variables → Actions):
+
+- secret `TANDEM_KEY`: the same value as `TANDEM_KEY` on Vercel, built into the admin app only
+  (without it the admin app is skipped)
+- variable `TANDEM_API_BASE` (optional): the website's address, default `https://trytandem.vercel.app`
+
+Accounts need `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_KEY` on Vercel and
+`api/supabase-accounts.sql` run once in Supabase. The free plan allows 2 hours of Remy working a day
+(`TANDEM_FREE_SECONDS` to change it). When the website moves to a new domain, installed apps
+follow it by themselves (`/api/where`).
+
+Build on Windows: `cd app && npx @tauri-apps/cli@2 dev` (or `build`), with `TANDEM_API` set for a
+local server; add `--features admin` and `TANDEM_KEY` for the admin app.
+Every push to `main` builds both on GitHub Actions; only the public installer is published.
 
 ## Next
 

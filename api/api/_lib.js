@@ -54,14 +54,10 @@ function clientAnswer(opts) {
   throw err;
 }
 
-function allowed(req, res) {
-  const want = process.env.TANDEM_KEY || '';
-  if (!want || req.headers['x-tandem-key'] !== want) {
-    res.statusCode = 401;
-    res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ error: 'not allowed' }));
-    return false;
-  }
+// Who may use the server: a signed-in account from the public app (see _auth.js), or the admin
+// app with the shared admin key (x-tandem-key = TANDEM_KEY). Only the admin app may answer model
+// requests with its own plan (x-tandem-llm: client).
+async function allowed(req, res, opts) {
   if (req.method !== 'POST') {
     res.statusCode = 405;
     res.end();
@@ -73,7 +69,18 @@ function allowed(req, res) {
     send(res, 200, { ok: true });
     return false;
   }
-  if (req.headers['x-tandem-llm'] === 'client') clientLlm.enterWith({ answers: [], used: 0, need: null });
+  const want = process.env.TANDEM_KEY || '';
+  if (want && req.headers['x-tandem-key'] === want) {
+    req.tandem = { admin: true };
+    if (req.headers['x-tandem-llm'] === 'client') clientLlm.enterWith({ answers: [], used: 0, need: null });
+    return true;
+  }
+  const who = await require('./_auth').check(req, opts);
+  if (!who.ok) {
+    send(res, who.code, { error: who.error, reason: who.reason });
+    return false;
+  }
+  req.tandem = { user: who.user, plan: who.plan };
   return true;
 }
 

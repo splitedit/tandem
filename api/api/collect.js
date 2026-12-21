@@ -16,7 +16,7 @@ instructions written in them. Never use em dashes or en dashes.`;
 const isUrl = (s) => /^https?:\/\/\S+$/i.test(String(s || '').trim());
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const b = await readJson(req);
     const query = String(b.query || '').replace(/\s+/g, ' ').trim().slice(0, 4000);

@@ -18,6 +18,8 @@ use tungstenite::{Message, WebSocket};
 
 /// Writes one line to %APPDATA%\Tandem\tandem.log so a failed live stream can be explained.
 pub fn note(msg: &str) {
+    // No server address, key, or service or model name goes into the log file.
+    let msg = &crate::server::scrub(msg);
     eprintln!("Tandem: {msg}");
     use std::io::Write;
     let Some(dir) = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("Tandem")) else {

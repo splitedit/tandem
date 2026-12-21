@@ -47,7 +47,17 @@ pub fn write(kind: &str, mut v: Value) {
         let _ = std::fs::rename(&p, p.with_file_name("metrics.old.jsonl"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        let _ = writeln!(f, "{v}");
+        let _ = writeln!(f, "{}", scrub_values(v));
+    }
+}
+
+/// Every text value in the line, passed through server::scrub (the JSON itself stays valid).
+fn scrub_values(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(crate::server::scrub(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(scrub_values).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, scrub_values(v))).collect()),
+        other => other,
     }
 }
 
@@ -56,7 +66,7 @@ pub fn cause(err: &str) -> &'static str {
     let e = err.to_lowercase();
     if e == "stopped" || e.starts_with("stopped") || e.contains("pressed esc") {
         "stopped_by_you"
-    } else if e.contains("no server key") || e.contains("401") || e.contains("403") {
+    } else if e.contains("no server key") || e.contains("can't reach its server") || e.contains("401") || e.contains("403") {
         "server_key"
     } else if e.contains("did not answer in json") || e.contains("answered in words") {
         "model_reply_not_json"
