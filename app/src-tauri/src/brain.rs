@@ -99,9 +99,6 @@ fn url(_cfg: &Config, path: &str) -> Result<String, String> {
         crate::auth::need_sign_in();
         return Err(SIGNED_OUT.into());
     }
-    if !matches!(path, "/api/memory" | "/api/voice-token") {
-        crate::auth::touch();
-    }
     Ok(format!("{}{}", crate::server::base(), path))
 }
 
