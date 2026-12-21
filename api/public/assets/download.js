@@ -7,7 +7,6 @@ class Component extends DCLogic {
         TandemDC.setCfg({ FILE_SIZE: Math.round(j.size / 1048576) + ' MB', LATEST_VERSION: j.version });
       }
     }).catch(() => {});
-    try { if (new URLSearchParams(location.search).has('start')) this.run(); } catch (e) {}
   }
   componentWillUnmount() { if (this.ac) this.ac.abort(); }
   async run() {
