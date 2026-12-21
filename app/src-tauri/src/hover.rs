@@ -167,6 +167,34 @@ pub fn yolo() -> bool {
 
 /// Before a sensitive step (send, buy, delete, replace a file). Safety mode: the review card asks
 /// and waits 45 seconds; no answer means no. YOLO mode: the step goes ahead without asking.
+/// "Hold the Windows key to talk" (Settings in the user app). On unless switched off.
+pub fn hold_to_talk() -> bool {
+    with(|s| s.prefs["hold_to_talk"].as_bool().unwrap_or(true))
+}
+
+/// "Remy talks back" (Settings in the user app). On unless switched off.
+pub fn talk_back() -> bool {
+    with(|s| s.prefs["talk_back"].as_bool().unwrap_or(true))
+}
+
+/// The app, once started.
+pub fn app() -> Option<AppHandle> {
+    APP.get().cloned()
+}
+
+/// The sign-in changed: the app's screens update.
+pub fn account_changed(app: &AppHandle) {
+    both(app, "account", crate::auth::account());
+    if let Some(sh) = app.try_state::<Arc<Shared>>() {
+        both(app, "settings", snapshot(&sh));
+    }
+}
+
+/// Opens Tandem's window on the setup screens (signing in comes first there).
+pub fn show_setup(app: &AppHandle) {
+    show_console(app, Some("setup"));
+}
+
 pub fn approve(app: &AppHandle, shared: &Shared, run_id: u64, question: String) -> bool {
     if yolo() {
         crate::live::note(&format!("YOLO mode: went ahead without asking: {question}"));
@@ -299,6 +327,8 @@ fn snapshot(_shared: &Shared) -> Value {
             "tab_batches": true, "displays": true, "window_actions": true, "system_commands": true,
             "grok_composer": false, "credential_store": true, "global_shortcut": true},
         "isolated_profile": false, "smoke": false, "voice_active": !crate::ears::paused(),
+        "account": crate::auth::account(), "chrome_fast": crate::chrome_debug::on(),
+        "telegram": crate::telegram::linked(), "version": env!("CARGO_PKG_VERSION"),
     })
 }
 
@@ -470,6 +500,10 @@ pub fn pill(app: &AppHandle, state: &str, text: &str) {
         }
         "idle" => {
             close_review(app);
+            both(app, "hearing", json!({"text": "", "on": false}));
+        }
+        "listening" => {
+            both(app, "hearing", json!({"text": text, "on": true}));
         }
         "done" | "error" => {
             // Replies outside a job (listening paused, "Stopped.", setup notes) show as a notice.
@@ -522,6 +556,15 @@ fn widget_size(view: &str, content_width: Option<u64>) -> Result<(f64, f64), Str
 
 /// Hover's own sizing of the command bar: centred near the top of the screen, never off it.
 fn resize_widget(app: &AppHandle, view: &str, content_width: Option<u64>, draft_height: Option<u64>, anchor: bool) -> Result<(), String> {
+    if !cfg!(feature = "admin") {
+        // The user app's floating Remy has its own sizes (remy.html).
+        let v = match view {
+            "compose" | "welcome" => "cmd",
+            "expanded" | "controls" | "setup" => "med",
+            other => other,
+        };
+        return remy_resize(app, v);
+    }
     let w = app.get_webview_window("widget").ok_or("Controls unavailable")?;
     let (mut width, mut height) = widget_size(view, content_width)?;
     if view == "compose" {
@@ -586,6 +629,70 @@ fn move_widget(app: &AppHandle, x: f64, y: f64) -> Result<(), String> {
     let left = ((mouse.x - x * k) as i32).clamp(area.position.x, area.position.x + area.size.width.saturating_sub(size.width) as i32);
     let top = ((mouse.y - y * k) as i32).clamp(area.position.y, area.position.y + area.size.height.saturating_sub(size.height) as i32);
     w.set_position(PhysicalPosition::new(left, top)).map_err(e)?;
+    if VIEW.lock().map(|v| v.as_str() != "cmd").unwrap_or(true) {
+        if let Ok(mut c) = CORNER.lock() {
+            *c = Some((left + size.width as i32, top + size.height as i32));
+        }
+    }
+    Ok(())
+}
+
+/// Where floating Remy's bottom-right corner sits (physical pixels), so he stays where he was put.
+static CORNER: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+/// Floating Remy's current view: mini, hint, med or cmd.
+static VIEW: Mutex<String> = Mutex::new(String::new());
+
+/// Floating Remy (the user app): small Remy, Remy with a note beside him, the opened card, or the
+/// command bar. Small, note and card keep his bottom-right corner where it was; the command bar
+/// opens at the top centre of the screen, and closing it puts Remy back.
+fn remy_resize(app: &AppHandle, view: &str) -> Result<(), String> {
+    let w = app.get_webview_window("widget").ok_or("Controls unavailable")?;
+    let (width, height) = match view {
+        "mini" | "rest" | "pebble" | "compact" => (132., 104.),
+        "hint" => (360., 150.),
+        "med" => (400., 480.),
+        "cmd" => (640., 300.),
+        _ => return Err("Unknown size".into()),
+    };
+    let view = if matches!(view, "rest" | "pebble" | "compact") { "mini" } else { view };
+    let e = |e: tauri::Error| e.to_string();
+    let prev_view = VIEW.lock().map(|v| v.clone()).unwrap_or_default();
+    let pos = w.outer_position().map_err(e)?;
+    let prev = w.outer_size().map_err(e)?;
+    if prev_view != "cmd" && !prev_view.is_empty() {
+        if let Ok(mut c) = CORNER.lock() {
+            *c = Some((pos.x + prev.width as i32, pos.y + prev.height as i32));
+        }
+    }
+    let screen = if view == "cmd" {
+        let p = app.cursor_position().map_err(e)?;
+        app.monitor_from_point(p.x, p.y).map_err(e)?.or(w.current_monitor().map_err(e)?)
+    } else {
+        w.current_monitor().map_err(e)?.or(w.primary_monitor().map_err(e)?)
+    };
+    let Some(screen) = screen else { return Ok(()) };
+    let scale = screen.scale_factor();
+    let size = LogicalSize::new(width, height).to_physical::<u32>(scale);
+    let area = screen.work_area();
+    let (ax, ay, aw, ah) = (area.position.x, area.position.y, area.size.width as i32, area.size.height as i32);
+    let (x, y) = if view == "cmd" {
+        (ax + (aw - size.width as i32) / 2, ay + (ah as f64 * 0.12) as i32)
+    } else {
+        let (cx, cy) = CORNER
+            .lock()
+            .ok()
+            .and_then(|c| *c)
+            .unwrap_or((ax + aw - (20. * scale) as i32, ay + ah - (16. * scale) as i32));
+        (cx - size.width as i32, cy - size.height as i32)
+    };
+    let x = x.clamp(ax, ax + (aw - size.width as i32).max(0));
+    let y = y.clamp(ay, ay + (ah - size.height as i32).max(0));
+    w.set_size(size).map_err(e)?;
+    w.set_position(PhysicalPosition::new(x, y)).map_err(e)?;
+    if let Ok(mut v) = VIEW.lock() {
+        *v = view.to_string();
+    }
+    desk(app, "widget", "view", json!({"view": view}));
     Ok(())
 }
 
@@ -879,7 +986,8 @@ pub async fn control(
                     let keys: &[&str] = if cfg!(feature = "admin") {
                         &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model", "reflex"]
                     } else {
-                        &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "reflex"]
+                        &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "reflex",
+                          "setup_done", "eats", "heard_from", "language", "talk_back", "hold_to_talk", "remy_voice", "log"]
                     };
                     for k in keys.iter().copied() {
                         if let Some(v) = draft.get(k) {
@@ -1105,6 +1213,52 @@ pub async fn control(
             ok
         }
         "permission" | "reveal_app" | "enable_screen_pixels" => ok,
+        "sign_in" => {
+            crate::auth::sign_in_web(data["with"].as_str() != Some("web"));
+            ok
+        }
+        "email_code" => {
+            let email = arg(&data, "email")?.to_string();
+            tauri::async_runtime::spawn_blocking(move || crate::auth::email_send(&email)).await.map_err(|e| e.to_string())??;
+            Ok(json!({"sent": true}))
+        }
+        "email_verify" => {
+            let email = arg(&data, "email")?.to_string();
+            let code = arg(&data, "code")?.to_string();
+            tauri::async_runtime::spawn_blocking(move || crate::auth::email_verify(&email, &code)).await.map_err(|e| e.to_string())??;
+            Ok(crate::auth::account())
+        }
+        "sign_out" => {
+            crate::auth::sign_out();
+            ok
+        }
+        "account" => Ok(crate::auth::account()),
+        "open_site" => {
+            // Only Tandem's own pages: plans, terms, privacy.
+            let page = match arg(&data, "page")? {
+                "plans" => "/plans",
+                "terms" => "/terms",
+                "privacy" => "/privacy",
+                _ => return Err("Unknown page".into()),
+            };
+            crate::web::open_url(&format!("{}{}", crate::server::base(), page))?;
+            ok
+        }
+        "chrome_setup" => {
+            crate::chrome_setup::setup_now(&app);
+            ok
+        }
+        "telegram_link" => {
+            let token = arg(&data, "token")?.trim().to_string();
+            let (a, sh) = (app.clone(), shared.clone());
+            tauri::async_runtime::spawn_blocking(move || crate::telegram::link(a, sh, &token)).await.map_err(|e| e.to_string())??;
+            Ok(json!({"waiting": true}))
+        }
+        "remy_view" => {
+            let view = arg(&data, "view")?.to_string();
+            remy_resize(&app, &view)?;
+            ok
+        }
         "login_state" => Ok(json!({})),
         "auth_status" if !cfg!(feature = "admin") => Ok(json!({"accounts": {}, "profiles": {}, "offline": false})),
         "login" | "setup_guide" | "list_models" if !cfg!(feature = "admin") => Err("That setting isn't available.".into()),
