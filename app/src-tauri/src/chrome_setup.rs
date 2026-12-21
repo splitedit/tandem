@@ -62,6 +62,10 @@ fn chrome_installed() -> bool {
 pub fn start(app: AppHandle, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
+        // Asked only after setup is finished (setup has its own "Make Chrome fast" step).
+        while !crate::hover::ready() {
+            std::thread::sleep(Duration::from_secs(5));
+        }
         let (done, asked) = state();
         if crate::chrome_debug::on() || done || asked > 0 || !chrome_installed() {
             return;
@@ -117,6 +121,12 @@ fn run(app: &AppHandle) {
         return;
     }
     set_state(false, now_secs());
+    // Started from the setup screens, Remy's pointer still needs to show on Chrome's page.
+    let overlay = tauri::Manager::get_webview_window(app, "overlay");
+    if let Some(o) = &overlay {
+        let _ = o.show();
+    }
+    let hide_after = !crate::hover::ready();
     let _ = crate::shell::open("chrome.exe", "chrome://inspect/#remote-debugging");
     ui::pill(app, "done", "Turn on the switch on this Chrome page so I can work in Chrome fast. Then click Allow when Chrome asks.", 0);
     crate::live::note("Chrome setup: opened chrome://inspect/#remote-debugging and pointed at the switch");
@@ -133,12 +143,22 @@ fn run(app: &AppHandle) {
             crate::live::note("Chrome setup: connected");
             crate::metrics::write("chrome_setup", serde_json::json!({ "connected": true, "secs": started.elapsed().as_secs() }));
             RUNNING.store(false, Ordering::SeqCst);
+            if hide_after && !crate::hover::ready() {
+                if let Some(o) = &overlay {
+                    let _ = o.hide();
+                }
+            }
             return;
         }
     }
     crate::live::note("Chrome setup: not switched on, Chrome jobs use the screenshot method for now");
     crate::metrics::write("chrome_setup", serde_json::json!({ "connected": false }));
     RUNNING.store(false, Ordering::SeqCst);
+    if hide_after && !crate::hover::ready() {
+        if let Some(o) = &overlay {
+            let _ = o.hide();
+        }
+    }
 }
 
 /// Flies Tandem's cursor to the remote debugging switch on the page. True once it is shown.
