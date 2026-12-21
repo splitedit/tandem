@@ -1,0 +1,17 @@
+body{margin:0;background:#2C2B2C}
+a{color:#F2EFEA}a:hover{color:#E2703F}
+.wrap{max-width:1200px;margin:0 auto;padding:0 32px}
+.px span{display:inline}.px span:hover,.hx:hover{font-family:'Pixelify Sans',monospace}
+.px .f1{animation:flick 5s steps(1) infinite}
+@keyframes rise{from{transform:translateY(24px) rotate(2deg);opacity:0}}.rise{animation:rise .45s ease-out both}@keyframes flick{0%{font-family:'Pixelify Sans',monospace}12%{font-family:inherit}100%{font-family:inherit}}
+.btn{background:#E2703F;color:#1A191A;box-shadow:0 0 0 3px #2C2B2C,0 0 0 5px #E8E4DE}.btn:hover{background:#F08A5D;color:#1A191A;font-family:'Pixelify Sans',monospace}
+.doc h2{font-weight:800;font-size:30px;letter-spacing:-0.03em;margin:52px 0 12px}.doc h2:hover{font-family:'Pixelify Sans',monospace}
+.doc p,.doc li{max-width:68ch;color:#D8D4CE}.doc p{margin:0 0 14px}.doc ul{margin:0 0 14px;padding-left:22px}.doc b{color:#F2EFEA}
+.toc a{text-decoration:none;color:#A8A4A0}.toc a:hover{color:#E2703F;font-family:'Pixelify Sans',monospace}
+@media (prefers-reduced-motion: reduce){.px .f1,.rise{animation:none}}
+@media (max-width:760px){.wrap{padding:0 18px}header nav{display:none !important}header>a{font-size:28px !important;padding:4px 16px 8px !important}header>div a{font-size:15px !important;padding:11px 16px !important}h1.px{font-size:clamp(44px,13vw,64px) !important}}
+.trackfill{animation:track 7s cubic-bezier(.4,0,.2,1) infinite}@keyframes track{0%{transform:scaleX(0)}60%,100%{transform:scaleX(1)}}
+.stage{animation:stage 7s infinite}.stage2{animation-delay:1s}.stage3{animation-delay:2s}.stage4{animation-delay:3s}
+@keyframes stage{0%{opacity:.35;transform:translateY(8px)}10%,100%{opacity:1;transform:none}}
+.stage span[aria-hidden]{animation:blip 7s infinite;animation-delay:inherit}@keyframes blip{0%{transform:scale(.4)}6%{transform:scale(1.35)}12%,100%{transform:none}}
+@media (prefers-reduced-motion: reduce){.trackfill,.stage,.stage span[aria-hidden]{animation:none}}
