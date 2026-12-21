@@ -277,4 +277,34 @@ async function readPage(url, prefer, max = 5000) {
   return cached('page', { u: cleanUrl(u), prefer: prefer || '', max }, 6 * 3600, () => readPageLive(url, prefer, max), (r) => r && typeof r.text === 'string' && r.text.length > 200);
 }
 
-module.exports = { research, search, readPage, readPlain, firecrawlRead, cleanUrl, isSearchPage };
+// The parts of a long page that are about the topic: the lines with the most topic words, kept in page
+// order, up to `max` characters (the start of the page is always kept, it usually says what the page is).
+const STOP = new Set('the and for with that this from what which when where who how are was were have has had into about your their them they its also than then there these those will would should could does did not but all any can our out more most some such only very just over under after before between three'.split(' '));
+function focusText(text, topic, max = 9000) {
+  const t = String(text || '');
+  if (t.length <= max) return t;
+  const keys = [...new Set(String(topic || '').toLowerCase().match(/[a-z0-9]{4,}/g) || [])].filter((w) => !STOP.has(w));
+  const lines = t.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  if (!keys.length) return t.slice(0, max);
+  const head = t.slice(0, Math.min(1500, Math.floor(max / 5)));
+  const scored = lines.map((l, i) => {
+    const low = l.toLowerCase();
+    let s = 0;
+    for (const k of keys) if (low.includes(k)) s += 1;
+    // Lines with figures next to topic words are usually the answer (population, price, date).
+    if (s && /\d/.test(l)) s += 0.5;
+    return { i, l, s };
+  });
+  const picked = new Set();
+  let size = head.length;
+  for (const x of scored.filter((x) => x.s > 0).sort((a, b) => b.s - a.s || a.i - b.i)) {
+    if (size + x.l.length + 1 > max) continue;
+    picked.add(x.i);
+    // The line after a hit often holds its value (tables come out as one cell per line).
+    if (lines[x.i + 1] && size + x.l.length + lines[x.i + 1].length + 2 <= max) picked.add(x.i + 1);
+    size += x.l.length + 1;
+  }
+  return head + '\n...\n' + scored.filter((x) => picked.has(x.i)).map((x) => x.l).join('\n');
+}
+
+module.exports = { research, search, readPage, readPlain, firecrawlRead, cleanUrl, isSearchPage, focusText };

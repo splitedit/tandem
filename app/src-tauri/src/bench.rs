@@ -264,7 +264,7 @@ fn run_list(app: &AppHandle, shared: &Arc<Shared>, tasks: Vec<Task>, file: &str,
         let (route, ai_ms) = crate::flow::last_route();
         // A job finished by a route that does the whole thing itself (a sum in Calculator, typing in
         // Notepad) needs no agent: only a plan that just opened an app counts as "only opened".
-        let whole = matches!(route.as_str(), "direct" | "quick" | "replay" | "dictate" | "macro");
+        let whole = matches!(route.as_str(), "direct" | "quick" | "replay" | "dictate" | "macro" | "tabs" | "here_search" | "word");
         let only_opened = ended == "done" && t.needs_agent && !agents_ran && !whole;
         let no_file = ended == "done" && check.as_ref().is_some_and(|p| !p.exists());
         let ok = ended == "done" && !only_opened && !no_file;

@@ -156,15 +156,37 @@
       cur.t = setTimeout(() => ripple(cur.m.el), 230);
     }
     cur.label = c.label;
+    // A finished agent's cursor leaves the screen: soon after "done" or "failed", and any cursor
+    // that hasn't moved for a while (its agent stopped or was replaced), so the screen never fills up.
+    clearTimeout(cur.gone);
+    const finished = /^(done|failed|stopped|finished)\b/i.test(c.label || '');
+    cur.gone = setTimeout(() => fade(c.id), finished ? 1400 : 12000);
   });
+
+  const fade = (id) => {
+    const cur = cursors[id];
+    if (!cur) return;
+    clearTimeout(cur.t);
+    clearTimeout(cur.gone);
+    delete cursors[id];
+    const el = cur.m.el;
+    el.style.transition = 'opacity .45s ease';
+    el.style.opacity = '0';
+    setTimeout(() => {
+      movers.delete(cur.m);
+      el.remove();
+    }, 480);
+  };
+  T.event.listen('cursor_gone', (e) => fade(e.payload.id));
 
   // No glow is drawn around the app an agent works in: the person asked for it to go.
 
   // Fade everything out instead of blinking it away.
   T.event.listen('clear', () => {
     for (const k of Object.keys(cursors)) {
-      const { m, t } = cursors[k];
+      const { m, t, gone } = cursors[k];
       clearTimeout(t);
+      clearTimeout(gone);
       movers.delete(m);
       m.el.remove();
       delete cursors[k];

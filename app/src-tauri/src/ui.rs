@@ -354,6 +354,11 @@ pub fn agent_window(app: &AppHandle, w: AgentWindow) {
     let _ = app.emit_to("overlay", "agentwin", w);
 }
 
+/// One agent has finished: its cursor fades away now instead of staying on screen.
+pub fn agent_gone(app: &AppHandle, id: usize) {
+    let _ = app.emit_to("overlay", "cursor_gone", serde_json::json!({ "id": id }));
+}
+
 pub fn clear_agents(app: &AppHandle) {
     let _ = app.emit_to("overlay", "clear", ());
 }

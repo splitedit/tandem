@@ -30,6 +30,15 @@ static FLUX_BAD: AtomicBool = AtomicBool::new(false);
 /// moment earlier that you probably have (EagerEndOfTurn), so the plan can be drafted.
 const FLUX_URL: &str = "wss://api.deepgram.com/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eager_eot_threshold=0.6&eot_threshold=0.75";
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Until when (ms clock) Tandem keeps listening without the wake word because a job just finished.
+static AWAKE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AWAKE_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(120);
+
+/// A job just finished: whatever you say next for a while counts as a request, no wake word needed.
+pub fn keep_awake() {
+    let until = crate::metrics::now_ms() + AWAKE_SECS.load(Ordering::SeqCst) * 1000;
+    AWAKE_MS.fetch_max(until, Ordering::SeqCst);
+}
 
 /// 20 ms of 16 kHz audio.
 const FRAME: usize = 320;
@@ -671,6 +680,7 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
     if let Ok(mut w) = WAKE.lock() {
         *w = capital(shared.cfg.wake_word.trim());
     }
+    AWAKE_SECS.store(shared.cfg.awake_secs.max(10), Ordering::SeqCst);
     // Requests run one after another, like the commands of one spoken sentence.
     let (tx, rx) = mpsc::channel::<(u64, String)>();
     {
@@ -709,6 +719,8 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
             last_conf: 1.0,
             pending: None,
             interrupted: false,
+            last_speaker: None,
+            owner: None,
         };
         loop {
             if paused() {
@@ -769,6 +781,11 @@ struct Ears {
     pending: Option<(String, Instant)>,
     /// "Stop" was already acted on in this stretch of speech.
     interrupted: bool,
+    /// Who spoke most of the last stretch of speech (the speech service tells voices apart).
+    last_speaker: Option<i64>,
+    /// The voice that gives Tandem its requests. Other voices (people nearby, the TV) are ignored
+    /// in the stretch after a request. Reset when a new speech stream opens.
+    owner: Option<i64>,
 }
 
 impl Ears {
@@ -782,7 +799,18 @@ impl Ears {
     /// also hears Tandem's own voice. Whatever is taken cuts Tandem off.
     fn heard_over_voice(&self, text: &str) -> bool {
         let wake = norm(&wake_name());
-        after_wake(text, &wake).is_some() || is_interrupt(text, &wake)
+        if after_wake(text, &wake).is_some() || is_interrupt(text, &wake) {
+            return true;
+        }
+        // You talking over Tandem counts; Tandem's own voice coming back through the microphone
+        // (the same words it is saying, or a different voice than yours) doesn't.
+        if crate::speak::echo_of(text) {
+            return false;
+        }
+        match (self.owner, self.last_speaker) {
+            (Some(o), Some(s)) => o == s,
+            _ => text.split_whitespace().count() >= 2,
+        }
     }
 
     /// Whether the stream stays open between requests: Nova-3 does (Flux opens one per request).
@@ -804,6 +832,8 @@ impl Ears {
                 self.ws_used = Instant::now();
                 self.ws_retry = None;
                 self.ws_fails = 0;
+                // Voices are numbered afresh on each stream.
+                self.owner = None;
             }
             Err(e) => {
                 self.ws_fails += 1;
@@ -926,6 +956,7 @@ impl Ears {
         amplify(&mut head, gain);
         let mut alive = ws.send(Message::Binary(head.into())).is_ok();
         let mut finals: Vec<String> = Vec::new();
+        let mut voices: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
         let mut interim = String::new();
         let mut conf: Vec<f64> = Vec::new();
         let mut closing: Option<Instant> = None;
@@ -986,6 +1017,14 @@ impl Ears {
                                 self.check_interrupt(&format!("{} {}", finals.join(" "), text));
                             }
                             if v.get("is_final").and_then(|b| b.as_bool()).unwrap_or(false) {
+                                // Who said these words (with speaker separation on).
+                                if let Some(ws_) = alt.and_then(|a| a.get("words")).and_then(|w| w.as_array()) {
+                                    for w in ws_ {
+                                        if let Some(sp) = w.get("speaker").and_then(|x| x.as_i64()) {
+                                            *voices.entry(sp).or_default() += 1;
+                                        }
+                                    }
+                                }
                                 if !text.is_empty() {
                                     finals.push(text);
                                     if let Some(c) = c {
@@ -1080,6 +1119,7 @@ impl Ears {
             finals.push(std::mem::take(&mut interim));
         }
         let text = finals.join(" ");
+        self.last_speaker = voices.iter().max_by_key(|(_, n)| **n).map(|(s, _)| *s);
         let avg = if conf.is_empty() { 1.0 } else { conf.iter().sum::<f64>() / conf.len() as f64 };
         crate::metrics::write(
             "ears",
@@ -1229,7 +1269,7 @@ impl Ears {
 
     /// In the two minutes after the wake word, every sentence counts as a request.
     fn awake(&self) -> bool {
-        self.awake_until.is_some_and(|t| Instant::now() < t)
+        self.awake_until.is_some_and(|t| Instant::now() < t) || crate::metrics::now_ms() < AWAKE_MS.load(Ordering::SeqCst)
     }
 
     /// A sentence said with no wake word that is clearly a request: it starts like one ("open",
@@ -1404,18 +1444,41 @@ impl Ears {
             }
             return;
         };
+        // Someone else talking near you (another voice than the one that gives Tandem its requests)
+        // is not taken as a request when you didn't say the wake word.
+        if matches!(how, "awake" | "follow_up") {
+            if let (Some(o), Some(s)) = (self.owner, self.last_speaker) {
+                if o != s {
+                    live::note(&format!("always listening: another voice, ignored: {short}"));
+                    return;
+                }
+            }
+        }
+        // The voice that says the wake word, or a clear request, is the one Tandem listens to.
+        if how == "wake" || self.owner.is_none() {
+            self.owner = self.last_speaker;
+        }
         // "I didn't say write a new one, I said copy the one before": the corrected request only.
         let cmd = correction(&cmd).unwrap_or(cmd);
+        // "Remember the word n8n", "n8n is spelled n 8 n": new words for the speech service.
+        if let Some(reply) = crate::vocab::teach(&cmd) {
+            live::note(&format!("always listening: learned a word: {short}"));
+            ui::pill(&self.app, "done", reply.clone(), 0);
+            crate::speak::say(&self.shared.cfg, &reply);
+            self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
+            return;
+        }
         let bare = cmd.trim().trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ':')).trim().to_string();
         // Small talk ("thank you", "oh", "can you hear me") is never a job, even with the wake word.
         if is_small_talk(&bare) {
-            if norm(&bare).contains("hear") || norm(&bare).contains("listening") || norm(&bare).contains("awake") {
+            let nb = norm(&bare);
+            if nb.contains("hear") || nb.contains("listening") || nb.contains("awake") || nb.contains("there") {
                 ui::pill(&self.app, "done", "Yes, I'm listening.", 0);
+                crate::speak::say(&self.shared.cfg, "Yes, I'm listening.");
             }
             live::note(&format!("always listening: small talk, nothing to do: {short}"));
-            if how == "wake" {
-                self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
-            }
+            // Talking to Tandem at all keeps it listening.
+            self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
             return;
         }
         // Talk around a request ("No. No. Go back on YouTube tab.", "It's you. Click on join glitch."):
@@ -1435,22 +1498,33 @@ impl Ears {
                 None => bare,
             }
         };
-        // In the awake window, only requests and real questions count; a few words to someone
-        // else ("who is Charles?") don't.
-        if (how == "awake" || how == "follow_up") && shape(&bare, true).is_none() && !real_question(&bare) {
+        // "Cancel this", "stop that": stopped now, whatever else was said.
+        if is_interrupt(&bare, &norm(&self.shared.cfg.wake_word)) {
+            crate::fast::cancel_queued();
+            crate::speak::stop();
+            if self.shared.busy.load(Ordering::SeqCst) {
+                flow::stop_all(&self.app, &self.shared);
+            }
+            ui::pill(&self.app, "done", "Stopped.", 0);
+            return;
+        }
+        // In the conversation after a request, what you say to Tandem counts even when it isn't
+        // shaped like a command ("you can search glitch here on this tab now", "view the page you
+        // are on"): the planner works out what you mean. Only stray fragments ("tab.", "and") are
+        // dropped.
+        if (how == "awake" || how == "follow_up")
+            && shape(&bare, true).is_none()
+            && !real_question(&bare)
+            && bare.split_whitespace().count() < 3
+        {
             live::note(&format!("always listening: not a request, ignored: {short}"));
             return;
         }
         let cmd = bare.clone();
-        // The wake word keeps Tandem listening to everything for a while; each request resets it.
-        if how == "wake" || how == "awake" {
-            self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
-        }
-        // A request said with no wake word doesn't open the follow-up window: talk after it is
-        // still judged on its own.
-        if how != "command" {
-            self.last_request = Some(Instant::now());
-        }
+        // Any request keeps Tandem listening to everything for a while (each one resets it), so a
+        // conversation never needs the wake word again. Other voices are still told apart.
+        self.awake_until = Some(Instant::now() + Duration::from_secs(self.shared.cfg.awake_secs.max(10)));
+        self.last_request = Some(Instant::now());
         // The window you are working in now (the Windows key path records it on key press).
         let fg = crate::input::foreground();
         if fg != 0 && !crate::input::is_own(fg) {

@@ -23,6 +23,7 @@ mod quick;
 mod replay;
 mod chrome_setup;
 mod chrome_debug;
+mod vocab;
 mod metrics;
 mod record;
 mod screen;
@@ -71,6 +72,8 @@ fn submit_text(text: String, app: tauri::AppHandle, shared: tauri::State<'_, Arc
         return;
     }
     let shared = shared.inner().clone();
+    // Words typed with digits or capitals inside (n8n, CapCut) are learned for listening.
+    vocab::learn_typed(&text);
     std::thread::spawn(move || {
         // Let the type box disappear first, so it is not in the screenshot the planner looks at.
         std::thread::sleep(std::time::Duration::from_millis(180));
@@ -139,6 +142,7 @@ fn main() {
             ears::start(app.handle().clone(), shared.clone());
             quick::start_map(shared.clone());
             chrome_setup::start(app.handle().clone(), shared.clone());
+            chrome_debug::first_run(app.handle().clone(), shared.clone());
             // No key ships in the installer: say so once at start, where the person can see it.
             if shared.cfg.api_key.is_empty() {
                 live::note(brain::NO_KEY);

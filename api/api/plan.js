@@ -34,6 +34,14 @@ A search COMMAND ("search how to lose a guy in 10 days", "look up best laptops",
 question for you to answer: the person wants the browser to show the results. Put the Google search
 address in "open", for example https://www.google.com/search?q=how+to+lose+a+guy+in+10+days, return
 "agents": [] and never answer it in "say". Never open extra tabs.
+FOLLOW-UPS ACT WHERE THE PERSON IS. When the request names no app, site, browser or tab, it is about the
+window in front and the conversation so far, never a fresh start. "search burna boy" while the window in
+front is YouTube (or the conversation just opened YouTube) means search YouTube itself, in that same tab:
+plan ONE agent with "window" set to that browser window's title, "launch" null, and a goal like "In the
+YouTube tab that is open, search for burna boy using YouTube's own search box. Do not open a new tab." The
+same in any app: "type hello" types in the app in front, "make it bold" acts in the document in front,
+"play the first one" acts on the page in front, "go back", "scroll down", "click X" act in the window in
+front. Only use Google or a new tab when the person says so ("google it", "new tab").
 BUT if the person names the browser or a tab ("open Chrome and search X", "search X in Chrome", "open a
 new tab and search X"), they want to watch it being done: plan ONE agent for the browser, not "open".
 Example agent: {"name":"Chrome","window":"Chrome","launch":"chrome","goal":"Search Google for how to lose
@@ -159,7 +167,7 @@ function tidyAgents(agents) {
       let mode = nul(a.mode);
       mode = mode && MODES.includes(mode.toLowerCase()) ? mode.toLowerCase() : null;
       if (!mode && /^\s*research:/i.test(goal)) mode = 'standard';
-      return { name: noDash(a.name), window: a.window, launch: nul(a.launch), goal, mode, depends_on: nul(a.depends_on), first: firstMove(a.first) };
+      return { name: noDash(a.name), window: a.window, launch: nul(a.launch), goal, mode, depends_on: nul(a.depends_on), first: firstMove(a.first), server: a.server === true };
     });
   const names = out.map((a) => String(a.name || '').toLowerCase());
   const deps = out.map(() => []);
@@ -230,6 +238,12 @@ module.exports = async (req, res) => {
       return send(res, 200, { say: r.say || 'I could not find that.', open: r.open, agents: [], researched: true, found: r.found, vision: visionOn(), model_ms: modelMs });
     }
     const agents = Array.isArray(plan.agents) ? plan.agents.slice(0, 4) : [];
+    // Research for a write-up is done on the server (a web search and the top pages read side by side)
+    // unless the person asked to watch it in the browser or asked for a deep dive: seconds, not a minute.
+    const watch = /\b(chrome|browser|show me|watch|let me see|in the tab|on screen)\b/i.test(transcript);
+    for (const a of agents) {
+      if (a && /^\s*research:/i.test(String(a.goal || '')) && a.mode !== 'deep' && !watch) a.server = true;
+    }
     const open = typeof plan.open === 'string' && plan.open.trim() && plan.open.trim().toLowerCase() !== 'null' ? plan.open.trim() : null;
     const clean = tidyAgents(agents);
     // Each agent gets the person's corrections and the playbooks that match its job (best first).

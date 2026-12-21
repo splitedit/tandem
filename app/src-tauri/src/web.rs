@@ -107,7 +107,7 @@ fn clean(cmd: &str) -> String {
         .to_string();
     loop {
         let before = s.clone();
-        for lead in ["hey tandem ", "tandem ", "okay ", "ok ", "please ", "can you ", "could you ", "now ", "just "] {
+        for lead in ["hey tandem ", "tandem ", "hey remy ", "remy ", "okay ", "ok ", "please ", "can you ", "could you ", "now ", "just ", "and ", "so "] {
             if let Some(rest) = s.strip_prefix(lead) {
                 s = rest.trim_start().to_string();
             }
@@ -117,6 +117,109 @@ fn clean(cmd: &str) -> String {
         }
     }
     s
+}
+
+/// Asks for something after the page opens: reading it out, clicking, playing a result.
+fn wants_more(s: &str) -> bool {
+    let p = format!(" {s} ");
+    [
+        " tell me", " read out", " read me", " read it", " what it says", " what does it say", " and say ", " and click",
+        " click the", " and play the", " play the first", " first video", " first result", " first link", " and open the",
+        " and copy", " and write", " and type", " and save", " and download", " and sign", " and log in",
+    ]
+    .iter()
+    .any(|w| p.contains(w))
+}
+
+/// A plain search that names no site, browser or tab ("search burna boy", "look up jollof rice"):
+/// the words to search for. Used to search on the site you already have open.
+pub fn bare_search(cmd: &str) -> Option<String> {
+    let s = clean(cmd);
+    if s.is_empty() || wants_more(&s) {
+        return None;
+    }
+    let padded = format!(" {s} ");
+    for w in [" chrome ", " browser ", " tab ", " tabs ", " edge ", " firefox ", " brave ", " window ", " google ", " my ", " this "] {
+        if padded.contains(w) {
+            return None;
+        }
+    }
+    for verb in ["search for ", "search up ", "search ", "look up ", "lookup ", "find "] {
+        let Some(rest) = s.strip_prefix(verb) else { continue };
+        let rest = rest.trim();
+        if rest.is_empty() || rest.split_whitespace().count() > 12 {
+            return None;
+        }
+        // "search youtube for X", "search X on amazon": a site is named, so this isn't a bare search.
+        let named = SITES.iter().any(|site| {
+            site.names.iter().any(|n| rest.starts_with(&format!("{n} ")) || rest == *n || rest.ends_with(&format!(" on {n}")) || rest.ends_with(&format!(" in {n}")))
+        });
+        if named {
+            return None;
+        }
+        return Some(rest.trim_start_matches("for ").to_string());
+    }
+    None
+}
+
+/// The search page for `q` on the site at `host` ("youtube.com"), or None when Tandem doesn't know
+/// that site's search address.
+pub fn search_on_host(host: &str, q: &str) -> Option<Hit> {
+    let h = host.trim().trim_start_matches("www.").to_lowercase();
+    if h.is_empty() {
+        return None;
+    }
+    let site = SITES.iter().find(|s| {
+        let home = s.home.split_once("://").map(|x| x.1).unwrap_or(s.home);
+        let home_host = home.split('/').next().unwrap_or("").trim_start_matches("www.");
+        let home_path = home.split_once('/').map(|x| x.1).unwrap_or("");
+        // Google Maps lives under google.com: only by its path, so plain Google search wins.
+        home_path.is_empty() && (h == home_host || h.ends_with(&format!(".{home_host}")))
+    })?;
+    search_hit(site, q)
+}
+
+/// "open three tabs: github.com, wikipedia.org and youtube.com", "open github, wikipedia and youtube
+/// in new tabs": each site's address, when every one of them is known.
+pub fn tab_list(cmd: &str) -> Option<Vec<Hit>> {
+    let s = clean(cmd);
+    if !(s.starts_with("open") || s.starts_with("launch")) || !(s.contains(" tab") || s.contains("tabs")) || wants_more(&s) {
+        return None;
+    }
+    // The list: after a colon, else after "open ... tabs" / before "in tabs".
+    let list = if let Some((_, after)) = s.split_once(':') {
+        after.to_string()
+    } else {
+        let mut t = s.clone();
+        for cut in [" in new tabs", " in separate tabs", " in different tabs", " in tabs", " in three tabs", " in two tabs", " in 3 tabs", " in 2 tabs", " in chrome"] {
+            t = t.replace(cut, "");
+        }
+        let t = t.trim_start_matches("open up ").trim_start_matches("open ").trim_start_matches("launch ").to_string();
+        let t = ["new tabs ", "tabs ", "three tabs ", "two tabs ", "four tabs ", "3 tabs ", "2 tabs ", "4 tabs "]
+            .iter()
+            .fold(t, |acc, w| acc.strip_prefix(w).map(|x| x.to_string()).unwrap_or(acc));
+        let t = t.trim_start_matches("for ").trim_start_matches("with ").to_string();
+        let t = ["chrome and open ", "chrome with ", "chrome, "].iter().fold(t, |acc, w| acc.strip_prefix(w).map(|x| x.to_string()).unwrap_or(acc));
+        t
+    };
+    let list = list.replace(", and ", ",").replace(" and ", ",");
+    let items: Vec<&str> = list.split(',').map(|x| x.trim().trim_end_matches('.')).filter(|x| !x.is_empty()).collect();
+    if items.len() < 2 || items.len() > 8 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for it in items {
+        let hit = site_by_name(it)
+            .map(|site| Hit { url: site.home.to_string(), label: site.pretty.to_string() })
+            .or_else(|| domain(it).map(|url| Hit { label: url.trim_start_matches("https://").to_string(), url }))?;
+        out.push(hit);
+    }
+    Some(out)
+}
+
+/// The Google search page for `q`.
+pub fn google_hit(q: &str) -> Option<Hit> {
+    search_hit(site_by_name("google")?, q)
 }
 
 fn search_hit(site: &Site, q: &str) -> Option<Hit> {
@@ -138,6 +241,11 @@ fn search_hit(site: &Site, q: &str) -> Option<Hit> {
 pub fn url_for(cmd: &str) -> Option<Hit> {
     let s = clean(cmd);
     if s.is_empty() || s.contains('\n') {
+        return None;
+    }
+    // Something to do after the page opens ("and tell me what it says", "and click the first one"):
+    // opening the address alone would leave the job half done, so the planner takes it.
+    if wants_more(&s) {
         return None;
     }
     // The person named the browser or a tab ("open Chrome and search X", "in a new tab"): they want to
@@ -452,5 +560,49 @@ mod tests {
         assert!(check_url("https://x.com/a b").is_err());
         assert!(check_url("file:///c:/windows").is_err());
         assert!(check_url("https://x.com/\"; calc").is_err());
+    }
+}
+
+#[cfg(test)]
+mod here_tests {
+    use super::*;
+
+    #[test]
+    fn bare_searches() {
+        assert_eq!(bare_search("search burna boy").as_deref(), Some("burna boy"));
+        assert_eq!(bare_search("Search for Glitch.").as_deref(), Some("glitch"));
+        assert!(bare_search("search youtube for burna boy").is_none());
+        assert!(bare_search("search burna boy on youtube").is_none());
+        assert!(bare_search("open chrome and search x").is_none());
+        assert!(bare_search("search my files").is_none());
+    }
+
+    #[test]
+    fn site_search_by_host() {
+        assert_eq!(search_on_host("youtube.com", "burna boy").unwrap().url, "https://www.youtube.com/results?search_query=burna%20boy");
+        assert!(search_on_host("en.wikipedia.org", "lagos").unwrap().url.starts_with("https://en.wikipedia.org/w/index.php?search="));
+        assert!(search_on_host("example.com", "x").is_none());
+    }
+
+    #[test]
+    fn tell_me_is_not_just_a_link() {
+        assert!(url_for("search Google for the current time in Tokyo and tell me what it says").is_none());
+        assert!(url_for("search youtube for lofi beats").is_some());
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    #[test]
+    fn tab_lists() {
+        let t = tab_list("open Chrome and open three tabs: github.com, wikipedia.org and youtube.com").unwrap();
+        assert_eq!(t.len(), 3);
+        assert_eq!(t[0].url, "https://github.com");
+        let t = tab_list("open github, wikipedia and youtube in new tabs").unwrap();
+        assert_eq!(t.len(), 3);
+        assert!(tab_list("open a new tab").is_none());
+        assert!(tab_list("open youtube").is_none());
     }
 }

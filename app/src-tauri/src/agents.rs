@@ -173,6 +173,14 @@ pub fn run(
                 std::thread::spawn(move || {
                     let color = COLORS[id % COLORS.len()].to_string();
                     let r = agent(&app, &shared, run_id, id, &name, &color, &spec, &job_uid, i);
+                    // Its cursor leaves the screen a moment after it finishes.
+                    {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(1200));
+                            ui::agent_gone(&app, id);
+                        });
+                    }
                     if let Err(e) = &r {
                         eprintln!("Tandem agent {name}: {e}");
                     }
@@ -1742,6 +1750,16 @@ pub(crate) fn os_job(name: &str, op: &str, path: &str, dest: &str, text: &str) -
         "make_file" | "new_file" | "create_file" => {
             let p = inside(path)?;
             if exists(&p) {
+                // Already made with exactly this text (often by this same job a step earlier): done.
+                let now = std::fs::read_to_string(&p).unwrap_or_default();
+                if now == text || (now.trim() == text.trim() && !text.trim().is_empty()) {
+                    return Ok(format!("{p} is already there with that text, so that part is done"));
+                }
+                // An empty file is filled in rather than refused.
+                if now.is_empty() && !text.is_empty() {
+                    std::fs::write(&p, text).map_err(|e| fail(&format!("write {p}"), e))?;
+                    return Ok(format!("wrote the text into {p} (it was empty)"));
+                }
                 return Err(format!("{p} already exists, so I didn't replace it"));
             }
             std::fs::create_dir_all(parent(&p)).map_err(|e| fail(&format!("make the folder for {p}"), e))?;
@@ -2272,6 +2290,24 @@ fn agent(
     let mut at_step: usize = 0;
     let mut checklist: Vec<(String, bool)> = Vec::new();
     log_tasks(shared, job_uid, &run_uid, name, &spec.goal, spec.depends_on.as_deref(), "active", "", &[]);
+    // Research for a write-up, done on the server (a web search and the top pages read side by side):
+    // seconds instead of a minute of clicking through pages. The browser is used if it fails.
+    if spec.server {
+        if let Some(topic) = research_topic(spec) {
+            let mode = spec.mode.clone().unwrap_or_else(|| "standard".into());
+            ui::pill(app, "agents", format!("Researching {}", short(&topic, 50)), 0);
+            crate::live::note(&format!("{name}: researching on the server: {topic}"));
+            match brain::server_research(&shared.cfg, &topic, &mode) {
+                Ok(s) if !s.text.trim().is_empty() => {
+                    crate::live::note(&format!("{name}: research written on the server ({} characters)", s.text.len()));
+                    log_tasks(shared, job_uid, &run_uid, name, &spec.goal, spec.depends_on.as_deref(), "done", "", &[]);
+                    return Ok(AgentOut { said: format!("Researched {}.", short(&topic, 60)), doc: Some(s.text) });
+                }
+                Ok(_) => crate::live::note(&format!("{name}: the server found nothing to write, using the browser")),
+                Err(e) => crate::live::note(&format!("{name}: server research failed ({}), using the browser", short(&e, 120))),
+            }
+        }
+    }
     // Native apps go through agent-desktop first (controls by reference, not by pixel). If it
     // can't handle this app, the older screenshot and click loop takes over, history kept.
     let first = if crate::webdrv::wants(spec) {

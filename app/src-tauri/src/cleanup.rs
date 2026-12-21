@@ -48,6 +48,8 @@ pub fn clean(text: &str) -> String {
         i += 1;
     }
     let joined = out.join(" ").replace(" ,", ",").replace(",,", ",");
+    // Your own words first ("n eight n" -> "n8n", "any ten" -> "n8n" once taught).
+    let joined = crate::vocab::apply(&joined);
     let joined = join_spelled(&joined);
     let joined = fix_sites(&joined);
     joined

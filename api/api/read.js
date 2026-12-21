@@ -7,7 +7,7 @@
 //   Notes from an unfinished research on the same topic in the last day, so it carries on where it stopped.
 'use strict';
 const { allowed, readJson, send, claudeJson, imageBlock, pickModel, noDash, visionOn } = require('./_lib');
-const { readPage, cleanUrl, isSearchPage } = require('./_research');
+const { readPage, cleanUrl, isSearchPage, focusText } = require('./_research');
 const mem = require('./_memory');
 
 const SYSTEM = `You take research notes for a person. You get a research topic and the text of one web page
@@ -67,10 +67,13 @@ async function onRead(b) {
   let page = null;
   let via = 'screen';
   if (url) {
-    page = await readPage(url, 'firecrawl', 9000);
+    // The whole page is read, then the parts about the topic are kept: on long pages (a Wikipedia
+    // article) the fact asked for was past the first 9000 characters, so the agent was told
+    // "nothing on it about the goal" and scrolled for a minute.
+    page = await readPage(url, 'firecrawl', 60000);
     if (page && page.text) via = 'web';
   }
-  const pageText = page && page.text ? page.text : String(b.ui_text || '').slice(0, 9000);
+  const pageText = page && page.text ? focusText(page.text, topic, 9000) : String(b.ui_text || '').slice(0, 9000);
   const content = [];
   if (via === 'screen' && b.screenshot_jpeg_b64 && visionOn()) content.push(imageBlock(b.screenshot_jpeg_b64));
   const done = Array.isArray(b.sources_done) ? b.sources_done.slice(-20) : [];

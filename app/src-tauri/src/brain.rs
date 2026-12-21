@@ -115,6 +115,8 @@ fn transient(e: &str) -> bool {
         || e.contains("server said 5")
         || e.contains("server said 429")
         || e.contains("connection")
+        || e.contains("dns error")
+        || e.contains("no such host")
         || e.contains("fetch failed")
         || e.contains("did not answer")
         || e.contains("error decoding response body")
@@ -267,8 +269,12 @@ pub struct AgentSpec {
     /// shortcut, or typing into the box that has the focus), so it is done with no extra AI call.
     #[serde(default)]
     pub first: Option<Action>,
-    /// Text handed over by the agent this one waited for (the research summary). Set by the app.
-    #[serde(skip)]
+    /// A research job the server does itself (search and read on the server, no browser).
+    #[serde(default)]
+    pub server: bool,
+    /// Text handed over by the agent this one waited for (the research summary). Set by the app,
+    /// or by the server when it did the research itself.
+    #[serde(default, skip_serializing)]
     pub attached: Option<String>,
 }
 
@@ -294,7 +300,9 @@ pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
     // A plan normally comes back in 1 to 4 seconds; one that hangs is dropped and asked again
     // (the timing log once showed a 43 second wait). Web research answers take longer.
     let secs = 30;
-    let p: Plan = retry("planning", 2, || {
+    // Three tries: a dropped connection or a name lookup that fails once (seen as "dns error" on the
+    // first job after the PC woke) gets a second and third chance a moment later.
+    let p: Plan = retry("planning", 3, || {
         let r = client()?
             .post(url(cfg, "/api/plan")?)
             .header("x-tandem-key", &cfg.api_key)
@@ -626,6 +634,12 @@ pub struct Summary {
     pub title: String,
     #[serde(default)]
     pub text: String,
+}
+
+/// The whole research done on the server: searched, read and written up in one call.
+pub fn server_research(cfg: &Config, topic: &str, mode: &str) -> Result<Summary, String> {
+    let body = serde_json::json!({ "op": "research", "topic": topic, "mode": mode });
+    retry("researching on the server", 2, || post_json(cfg, "/api/synthesize", &body, 80)?.json().map_err(|e| e.to_string()))
 }
 
 /// Writes the research summary from the notes.

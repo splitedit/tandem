@@ -242,6 +242,11 @@ fn run_job_outcome(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> (&'stat
             "result": msg.chars().take(160).collect::<String>(),
         }),
     );
+    // Just finished something: you'll likely say what's next, so Tandem keeps listening without
+    // the wake word for a while.
+    if state != "idle" {
+        crate::ears::keep_awake();
+    }
     if state == "idle" {
         if left == 0 && !listening(shared) {
             ui::pill(app, "idle", "", 0);
@@ -249,8 +254,8 @@ fn run_job_outcome(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> (&'stat
         return (state, result);
     }
     // Never talk while the microphone is open, or it would hear itself as a new command.
-    if state == "done" && !msg.starts_with("Opened ") && !listening(shared) {
-        crate::speak::say(&shared.cfg, &msg);
+    if state == "done" && !msg.starts_with("Opened ") && !msg.starts_with("Searched ") && !listening(shared) {
+        crate::speak::say(&shared.cfg, &crate::speak::brief(&msg));
     }
     if listening(shared) {
         ui::say(app, state, &msg);
@@ -353,12 +358,48 @@ fn job_inner(
     }
     let previous = shared.talk_snapshot();
     shared.talk_push(format!("Person: {text}"));
+    // "Remember the word n8n": a word for listening, not a job.
+    if let Some(reply) = crate::vocab::teach(&text) {
+        set_route("word", 0);
+        shared.talk_push(format!("Tandem: {reply}"));
+        return Ok(Some(reply));
+    }
 
     // "good", "you failed at this step because ...", or the reason after an Esc: that is feedback on
     // the last job, saved for learning, not a new request.
     if let Some(reply) = feedback(shared, &text) {
         shared.talk_push(format!("Tandem: {reply}"));
         return Ok(Some(reply));
+    }
+
+    // "Search burna boy" while you are on YouTube: searched right there, on that site, in the same
+    // tab. A follow-up acts where you are; it never opens Google in a new tab.
+    if let Some(q) = crate::web::bare_search(&text) {
+        if let Some(tab) = crate::chrome_debug::tab_in(shared.foreground.load(Ordering::SeqCst)) {
+            let hit = crate::web::search_on_host(&tab.host(), &q).or_else(|| crate::web::google_hit(&q));
+            if let Some(hit) = hit {
+                if crate::chrome_debug::navigate(&tab, &hit.url).is_ok() {
+                    set_route("here_search", 0);
+                    crate::metrics::write("fast", serde_json::json!({ "route": "here_search", "site": tab.host() }));
+                    let msg = format!("Searched {}.", hit.label);
+                    shared.talk_push(format!("Tandem: {msg} (in the same tab)"));
+                    return Ok(Some(msg));
+                }
+            }
+        }
+    }
+
+    // "Open three tabs: github.com, wikipedia.org and youtube.com": each one opened, no AI.
+    if let Some(hits) = crate::web::tab_list(&text) {
+        let opened = hits.iter().filter(|h| crate::web::open_in("chrome.exe", &h.url).is_ok()).count();
+        if opened == hits.len() {
+            set_route("tabs", 0);
+            crate::metrics::write("fast", serde_json::json!({ "route": "tabs", "count": opened }));
+            let names: Vec<&str> = hits.iter().map(|h| h.label.as_str()).collect();
+            let msg = format!("Opened {} tabs: {}.", opened, names.join(", "));
+            shared.talk_push(format!("Tandem: {msg}"));
+            return Ok(Some(msg));
+        }
     }
 
     // "Open Chrome and search jollof rice": the search page, opened straight in that browser.

@@ -122,14 +122,20 @@ pub fn start(app: &AppHandle, shared: &Arc<Shared>, session: u64, tap: voice::Li
 }
 
 static NO_KEYTERMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NO_DIARIZE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `base` with keyterms added: words the speech service should listen out for (the wake word, the
 /// names of installed apps), so "CapCut" is not heard as "cap cut" or "Tandem" as "tandem bike".
 pub(crate) fn with_keyterms(base: &str, extra: &[String]) -> String {
     let mut url = base.to_string();
-    let mut terms: Vec<String> = extra.to_vec();
-    terms.extend(crate::apps::keyterms(40));
-    for t in terms.iter().take(50) {
+    // Your own words first (n8n, names you taught it), so they are never the ones cut off.
+    let mut terms: Vec<String> = crate::vocab::keyterms(40);
+    for t in extra.iter().cloned().chain(crate::apps::keyterms(40)) {
+        if !terms.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+            terms.push(t);
+        }
+    }
+    for t in terms.iter().take(80) {
         let enc: String = t
             .bytes()
             .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
@@ -145,6 +151,20 @@ pub(crate) fn with_keyterms(base: &str, extra: &[String]) -> String {
 /// Connects with keyterms, and without them if the speech service refuses them (once refused,
 /// they are not sent again).
 pub(crate) fn connect_best(base: &str, extra: &[String], token: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    // Speaker separation: each word says which voice said it, so other people talking nearby can be
+    // told apart from you. Left off for good if the speech service refuses it.
+    if !NO_DIARIZE.load(Ordering::SeqCst) && !base.contains("/v2/") {
+        let with = format!("{base}&diarize=true");
+        let url = if NO_KEYTERMS.load(Ordering::SeqCst) { with.clone() } else { with_keyterms(&with, extra) };
+        match connect_to(&url, token) {
+            Ok(ws) => return Ok(ws),
+            Err(e) if e.contains("400") || e.contains("414") => {
+                note("the speech service did not take speaker separation (diarize), going on without it");
+                NO_DIARIZE.store(true, Ordering::SeqCst);
+            }
+            Err(e) => return Err(e),
+        }
+    }
     if !NO_KEYTERMS.load(Ordering::SeqCst) {
         match connect_to(&with_keyterms(base, extra), token) {
             Ok(ws) => return Ok(ws),

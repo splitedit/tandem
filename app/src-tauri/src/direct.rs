@@ -13,9 +13,15 @@ pub fn run(text: &str) -> Option<Result<String, String>> {
     if n.is_empty() {
         return None;
     }
-    make_folder(&t, &n)
+    folder_and_file(&t)
+        .or_else(|| copy_file(&t))
+        .or_else(|| make_folder(&t, &n))
         .or_else(|| open_folder(&n))
         .or_else(|| windows_version(&n))
+        .or_else(|| screen_resolution(&n))
+        .or_else(|| disk_space(&n))
+        .or_else(|| folder_count(&n))
+        .or_else(|| top_memory_app(&n))
         .or_else(|| calculator(&n))
         .or_else(|| notepad_type(&t, &n))
 }
@@ -61,6 +67,71 @@ fn place_of(word: &str) -> Option<&'static str> {
         "downloads" | "my downloads" | "the downloads" => Some("Downloads"),
         _ => None,
     }
+}
+
+/// "make a folder called Bench Two on my desktop and inside it make a text file called notes.txt that
+/// says hello from Tandem": the folder and the file made on disk at once, and shown.
+fn folder_and_file(t: &str) -> Option<Result<String, String>> {
+    let l = t.to_lowercase();
+    if l.len() != t.len() {
+        return None;
+    }
+    let joins = [" and inside it ", " and in it ", " and inside that folder ", " and inside the folder ", ", inside it ", " then inside it "];
+    let (cut, jlen) = joins.iter().filter_map(|j| l.find(j).map(|i| (i, j.len()))).min_by_key(|x| x.0)?;
+    let first = &t[..cut];
+    let second = &t[cut + jlen..];
+    let (folder, place) = folder_target(first, &norm(first))?;
+    let s = second.to_lowercase();
+    let s = s.trim_start_matches("please ");
+    let rest = ["make a text file called ", "create a text file called ", "make a file called ", "create a file called ", "make a text file named ", "create a file named ", "make a file named ", "create a text file named "]
+        .iter()
+        .find_map(|p| s.strip_prefix(p).map(|r| r.len()))?;
+    let after = &second[second.len() - rest..];
+    let al = after.to_lowercase();
+    let (file, text) = match [" that says ", " saying ", " with the text ", " containing ", " with "]
+        .iter()
+        .filter_map(|k| al.find(k).map(|i| (i, k.len())))
+        .min_by_key(|x| x.0)
+    {
+        Some((i, k)) => (after[..i].trim(), after[i + k..].trim().trim_end_matches(['.', '!']).trim_matches(['"', '\'', '“', '”'])),
+        None => (after.trim().trim_end_matches(['.', '!']), ""),
+    };
+    if file.is_empty() || file.chars().count() > 80 || file.chars().any(|c| "\\/:*?\"<>|".contains(c)) {
+        return None;
+    }
+    let file = if file.contains('.') { file.to_string() } else { format!("{file}.txt") };
+    let dir = format!("{place}\\{folder}");
+    if let Err(e) = crate::agents::os_job("Tandem", "make_folder", &dir, "", "") {
+        return Some(Err(e));
+    }
+    Some(crate::agents::os_job("Tandem", "make_file", &format!("{dir}\\{file}"), "", text).map(|_| {
+        if text.is_empty() {
+            format!("Made the folder {folder} on your {place} with {file} in it.")
+        } else {
+            format!("Made the folder {folder} on your {place} with {file} in it, saying \"{text}\".")
+        }
+    }))
+}
+
+/// "copy the file tandem tips.txt from my desktop into my Documents folder": copied on disk at once.
+fn copy_file(t: &str) -> Option<Result<String, String>> {
+    let l = t.to_lowercase();
+    if l.len() != t.len() {
+        return None;
+    }
+    let (op, rest) = ["copy the file ", "copy file ", "copy ", "move the file ", "move file "]
+        .iter()
+        .find_map(|p| l.strip_prefix(p).map(|r| (if p.starts_with("copy") { "copy" } else { "move" }, r)))?;
+    let fi = rest.find(" from ")?;
+    let name = t[t.len() - rest.len()..][..fi].trim().trim_matches(['"', '\'']);
+    let after = &rest[fi + 6..];
+    let ti = [" into ", " to "].iter().filter_map(|k| after.find(k).map(|i| (i, k.len()))).min_by_key(|x| x.0)?;
+    let from = place_of(after[..ti.0].trim())?;
+    let to = place_of(after[ti.0 + ti.1..].trim().trim_end_matches(['.', '!']))?;
+    if name.is_empty() || !name.contains('.') || name.chars().any(|c| "\\/:*?\"<>|".contains(c)) {
+        return None;
+    }
+    Some(crate::agents::os_job("Tandem", op, &format!("{from}\\{name}"), to, ""))
 }
 
 /// "make a folder called Tandem Bench on my desktop": made on disk at once, and shown.
@@ -121,6 +192,154 @@ fn windows_version(n: &str) -> Option<Result<String, String>> {
         let _ = crate::shell::open("ms-settings:about", "");
     }
     Some(Ok(format!("You're on {v}.")))
+}
+
+/// "open Settings and tell me my screen resolution": read from Windows at once.
+fn screen_resolution(n: &str) -> Option<Result<String, String>> {
+    if !n.contains("resolution") || n.contains("change") || n.contains("set ") || n.contains("lower") || n.contains("raise") {
+        return None;
+    }
+    let (w, h, scale) = read_resolution()?;
+    if n.contains("settings") {
+        let _ = crate::shell::open("ms-settings:display", "");
+    }
+    Some(Ok(if scale != 100 { format!("Your screen resolution is {w} by {h}, at {scale}% scale.") } else { format!("Your screen resolution is {w} by {h}.") }))
+}
+
+#[cfg(windows)]
+fn read_resolution() -> Option<(u32, u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let ok = unsafe { EnumDisplaySettingsW(windows::core::PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool();
+    if !ok || dm.dmPelsWidth == 0 {
+        return None;
+    }
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() };
+    Some((dm.dmPelsWidth, dm.dmPelsHeight, if dpi == 0 { 100 } else { dpi * 100 / 96 }))
+}
+
+#[cfg(not(windows))]
+fn read_resolution() -> Option<(u32, u32, u32)> {
+    None
+}
+
+/// "how much free space is on my C drive": read from Windows at once.
+fn disk_space(n: &str) -> Option<Result<String, String>> {
+    let asks = ["free space", "space left", "space is left", "storage left", "disk space", "free storage", "space free", "space do i have", "space have i"]
+        .iter()
+        .any(|w| n.contains(w));
+    if !asks {
+        return None;
+    }
+    // "my D drive", "the e: drive": that letter; C otherwise.
+    let words: Vec<&str> = n.split_whitespace().collect();
+    let letter = words
+        .windows(2)
+        .find(|p| p[1].starts_with("drive") && p[0].trim_end_matches(':').len() == 1)
+        .and_then(|p| p[0].chars().next())
+        .filter(|c| c.is_ascii_alphabetic())
+        .unwrap_or('c')
+        .to_ascii_uppercase();
+    let (free, total) = read_disk(letter)?;
+    let gb = |b: u64| b as f64 / 1_073_741_824.0;
+    Some(Ok(format!("Your {letter}: drive has {:.1} GB free of {:.0} GB.", gb(free), gb(total))))
+}
+
+#[cfg(windows)]
+fn read_disk(letter: char) -> Option<(u64, u64)> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain(std::iter::once(0)).collect();
+    let (mut free, mut total) = (0u64, 0u64);
+    unsafe { GetDiskFreeSpaceExW(windows::core::PCWSTR(root.as_ptr()), Some(&mut free), Some(&mut total), None) }.ok()?;
+    (total > 0).then_some((free, total))
+}
+
+#[cfg(not(windows))]
+fn read_disk(_letter: char) -> Option<(u64, u64)> {
+    None
+}
+
+/// "how many items are in my Documents folder": counted on disk at once (and shown when asked).
+fn folder_count(n: &str) -> Option<Result<String, String>> {
+    if !n.contains("how many") {
+        return None;
+    }
+    let what = ["items", "files", "things", "folders", "documents in", "stuff"].iter().find(|w| n.contains(**w))?;
+    let place = ["documents", "desktop", "downloads"].into_iter().find(|p| n.contains(p))?;
+    let name = place_of(place)?;
+    let dir = crate::agents::full_path(name);
+    let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(&dir).ok()?.filter_map(|e| e.ok()).collect();
+    let visible: Vec<&std::fs::DirEntry> = entries
+        .iter()
+        .filter(|e| {
+            let f = e.file_name().to_string_lossy().to_lowercase();
+            !(f == "desktop.ini" || f.starts_with('~') || f == "thumbs.db")
+        })
+        .collect();
+    let folders = visible.iter().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).count();
+    let files = visible.len() - folders;
+    if n.contains("open") || n.contains("explorer") || n.contains("show") {
+        let _ = crate::agents::os_job("Tandem", "open", name, "", "");
+    }
+    let msg = match *what {
+        "files" => format!("Your {name} folder has {files} files (and {folders} folders)."),
+        "folders" => format!("Your {name} folder has {folders} folders (and {files} files)."),
+        _ => format!("Your {name} folder has {} items: {folders} folders and {files} files.", visible.len()),
+    };
+    Some(Ok(msg))
+}
+
+/// "which app is using the most memory": read from Windows' own process list at once.
+fn top_memory_app(n: &str) -> Option<Result<String, String>> {
+    let asks = ["most memory", "most ram", "the most memory", "most of my memory", "most of the memory", "highest memory", "biggest memory", "memory hog"]
+        .iter()
+        .any(|w| n.contains(w));
+    if !asks {
+        return None;
+    }
+    let mut cmd = std::process::Command::new("tasklist");
+    cmd.args(["/fo", "csv", "/nh"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut by_app: std::collections::HashMap<String, (u64, usize)> = std::collections::HashMap::new();
+    for line in text.lines() {
+        let cols: Vec<String> = line.split("\",\"").map(|c| c.trim_matches('"').to_string()).collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        let kb: u64 = cols[4].chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+        let name = cols[0].trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+        if matches!(name.to_lowercase().as_str(), "system" | "memory compression" | "registry" | "system idle process" | "svchost" | "vmmem") {
+            continue;
+        }
+        let e = by_app.entry(name).or_default();
+        e.0 += kb;
+        e.1 += 1;
+    }
+    let (name, (kb, count)) = by_app.into_iter().max_by_key(|(_, (kb, _))| *kb)?;
+    let pretty = match name.to_lowercase().as_str() {
+        "chrome" => "Google Chrome".to_string(),
+        "msedge" => "Microsoft Edge".to_string(),
+        "firefox" => "Firefox".to_string(),
+        "code" => "Visual Studio Code".to_string(),
+        "explorer" => "File Explorer".to_string(),
+        _ => name.clone(),
+    };
+    if n.contains("task manager") && (n.contains("open") || n.contains("show")) {
+        let _ = crate::shell::open("taskmgr.exe", "");
+    }
+    let mb = kb as f64 / 1024.0;
+    let size = if mb >= 1024.0 { format!("{:.1} GB", mb / 1024.0) } else { format!("{mb:.0} MB") };
+    Some(Ok(if count > 1 {
+        format!("{pretty} is using the most memory: about {size} across {count} processes.")
+    } else {
+        format!("{pretty} is using the most memory: about {size}.")
+    }))
 }
 
 fn read_version() -> Option<String> {

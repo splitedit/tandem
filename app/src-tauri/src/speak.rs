@@ -19,6 +19,62 @@ pub fn stop() {
 static SPEAKING: AtomicBool = AtomicBool::new(false);
 static SPOKE_AT: AtomicU64 = AtomicU64::new(0);
 
+/// The first sentence of a result, at most about 20 words: said out loud so it doesn't talk over you
+/// for long. The whole result stays in the bubble.
+pub fn brief(text: &str) -> String {
+    let t = text.trim();
+    let first = match t.find(['.', '!', '?']) {
+        Some(i) if i > 12 => &t[..=i],
+        _ => t,
+    };
+    let words: Vec<&str> = first.split_whitespace().collect();
+    if words.len() <= 20 {
+        first.to_string()
+    } else {
+        format!("{}.", words[..20].join(" ").trim_end_matches([',', ';', ':']))
+    }
+}
+
+/// What Tandem said lately (its words, lower case) and when, so its own voice coming back through
+/// the microphone can be told apart from you talking over it.
+static SAID: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn words_of(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_string())
+        .collect()
+}
+
+/// True when `heard` is most likely Tandem's own voice (most of its words are in what Tandem said in
+/// the last 15 seconds), not the person talking.
+pub fn echo_of(heard: &str) -> bool {
+    let h = words_of(heard);
+    if h.is_empty() {
+        return true;
+    }
+    let now = crate::metrics::now_ms();
+    let said: std::collections::HashSet<String> = SAID
+        .lock()
+        .map(|v| v.iter().filter(|(t, _)| now.saturating_sub(*t) < 15_000).flat_map(|(_, s)| words_of(s)).collect())
+        .unwrap_or_default();
+    if said.is_empty() {
+        return false;
+    }
+    let inside = h.iter().filter(|w| said.contains(*w)).count();
+    // One or two words: only when every word was Tandem's. Longer: at least 70%.
+    if h.len() <= 2 { inside == h.len() } else { inside * 10 >= h.len() * 7 }
+}
+
+fn remember_said(text: &str) {
+    if let Ok(mut v) = SAID.lock() {
+        let now = crate::metrics::now_ms();
+        v.retain(|(t, _)| now.saturating_sub(*t) < 30_000);
+        v.push((now, text.to_string()));
+    }
+}
+
 pub fn busy() -> bool {
     SPEAKING.load(Ordering::SeqCst) || crate::metrics::now_ms().saturating_sub(SPOKE_AT.load(Ordering::SeqCst)) < 900
 }
@@ -53,6 +109,7 @@ pub fn say(cfg: &Config, text: &str) {
     if t.is_empty() {
         return;
     }
+    remember_said(&t);
     let mine = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let cfg = cfg.clone();
     std::thread::spawn(move || {

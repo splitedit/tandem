@@ -141,11 +141,31 @@ struct Sess {
 
 impl Sess {
     fn cmd(&self, parts: &[String], timeout: u64) -> Result<Value, String> {
-        let mut a = vec!["--session".to_string(), self.name.clone()];
-        a.extend(crate::chrome_debug::target_args());
-        a.push("--pin-tab".into());
-        a.extend_from_slice(parts);
-        tools::browser(&a, None, Duration::from_secs(timeout))
+        let run = || {
+            let mut a = vec!["--session".to_string(), self.name.clone()];
+            a.extend(crate::chrome_debug::target_args());
+            a.push("--pin-tab".into());
+            a.extend_from_slice(parts);
+            tools::browser(&a, None, Duration::from_secs(timeout))
+        };
+        match run() {
+            // The tab it was working in was closed (by you, or by a page): it carries on in the tab
+            // you are looking at now instead of failing.
+            Err(e) if e.contains("tab_gone") && crate::chrome_debug::on() => match crate::chrome_debug::front_tab() {
+                Some(t) => {
+                    crate::live::note(&format!("{}: its tab was closed, going on in the tab in front ({})", self.name, tools::short(&t.title, 60)));
+                    self.bind(&t)?;
+                    run()
+                }
+                None => Err(e),
+            },
+            r => r,
+        }
+    }
+
+    /// Makes the session work in tab `t` (the next pinned command binds to it).
+    fn bind(&self, t: &crate::chrome_debug::Tab) -> Result<Value, String> {
+        self.cmd_unpinned(&tools::args(&["tab", &t.id]), 20)
     }
 
     /// Like `cmd`, but without pinning the session to a tab yet. Used to make the agent's own tab, so
@@ -227,10 +247,38 @@ pub fn run(
         }
     }
     let sess = Sess { name: format!("tandem_{run_id}_{id}"), recording: false };
-    // No address: the job is in the tab you have open. The first pinned command binds to it.
+    // The tab you are looking at in the debugging Chrome (the window you were in when you spoke).
+    let here = if crate::chrome_debug::on() {
+        crate::chrome_debug::tab_in(shared.foreground.load(std::sync::atomic::Ordering::SeqCst)).or_else(crate::chrome_debug::front_tab)
+    } else {
+        None
+    };
+    // No address: the job is in the tab you have open, never a blank one in the background.
+    // With an address: a blank tab in front, or one already on that site, is used for it, so a
+    // follow-up ("now search burna boy") stays in the same tab instead of opening another.
     let opened = match &start {
-        Some(url) => open_own_tab(&sess, name, run_id, id, url),
-        None => sess.cmd(&tools::args(&["snapshot", "-i"]), 20).map(|_| Value::Null),
+        Some(url) => match here.as_ref().filter(|t| t.blank() || t.host() == host(url)) {
+            Some(t) => sess.bind(t).and_then(|_| {
+                let home_only = {
+                    let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
+                    rest.split_once('/').map(|x| x.1.trim_matches('/').is_empty()).unwrap_or(true)
+                };
+                if !t.blank() && home_only {
+                    crate::live::note(&format!("{name}: working in the {} tab you already have open", host(url)));
+                    Ok(Value::Null)
+                } else {
+                    sess.cmd(&tools::args(&["open", url]), 60)
+                }
+            }),
+            None => open_own_tab(&sess, name, run_id, id, url),
+        },
+        None => {
+            if let Some(t) = &here {
+                let _ = sess.bind(t);
+                crate::live::note(&format!("{name}: working in the tab you have open ({})", tools::short(&t.title, 60)));
+            }
+            sess.cmd(&tools::args(&["snapshot", "-i"]), 20).map(|_| Value::Null)
+        }
     };
     let url = start.clone().unwrap_or_default();
     if let Err(e) = opened {

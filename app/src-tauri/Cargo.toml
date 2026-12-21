@@ -33,4 +33,5 @@ windows = { version = "0.101", features = [
   "Win32_System_SystemInformation",
   "Win32_Graphics_Gdi",
   "Win32_UI_HiDpi",
+  "Win32_Storage_FileSystem",
 ] }

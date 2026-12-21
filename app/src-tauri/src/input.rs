@@ -668,5 +668,11 @@ pub fn click_blocked(win: isize, x: i32, y: i32) -> Option<String> {
         return None;
     }
     let title = info(at).map(|i| i.title).unwrap_or_default();
+    // The same app in another window of its own (Settings and other Store apps draw their content
+    // in a separate window with the same title): that is the app, not something in the way.
+    let mine = info(win).map(|i| i.title).unwrap_or_default();
+    if !title.trim().is_empty() && title.trim().eq_ignore_ascii_case(mine.trim()) {
+        return None;
+    }
     Some(if title.trim().is_empty() { "another app (or the desktop or taskbar)".to_string() } else { format!("\"{}\"", title.chars().take(60).collect::<String>()) })
 }
