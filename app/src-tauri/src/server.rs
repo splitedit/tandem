@@ -1,6 +1,6 @@
 // Where Tandem's server is, with nothing for the person to set up.
 //
-// The address and the app key are baked into the app when CI builds it (see build.rs). Neither is
+// The address (and, in the admin app only, the admin key) is baked in when CI builds it (see build.rs). Neither is
 // read from or written to config.json, and neither appears as readable text in any file.
 // When the website moves to a new domain, the server says so: at start the app asks the server
 // it knows for the current address (/api/where) and uses that from then on. The answer is kept,
@@ -51,12 +51,15 @@ pub fn init() {
     if let Some(saved) = saved_path().and_then(|p| std::fs::read(p).ok()).map(|b| unscramble_file(&b)).and_then(|s| clean(&s)) {
         base = saved;
     }
-    let mut key = unscramble(embedded::KEY);
+    // Only the admin app has a key; the public app signs in per person (auth.rs).
+    let mut key = if cfg!(feature = "admin") { unscramble(embedded::KEY) } else { String::new() };
     if let Ok(v) = std::env::var("TANDEM_API") {
         base = v.trim().trim_end_matches('/').to_string();
     }
     if let Ok(v) = std::env::var("TANDEM_KEY") {
-        key = v.trim().to_string();
+        if cfg!(feature = "admin") {
+            key = v.trim().to_string();
+        }
     }
     *BASE.write().unwrap_or_else(|e| e.into_inner()) = base;
     *KEY.write().unwrap_or_else(|e| e.into_inner()) = key;
@@ -70,9 +73,9 @@ pub fn key() -> String {
     KEY.read().map(|k| k.clone()).unwrap_or_default()
 }
 
-/// True when this copy of the app knows where its server is and has its key.
+/// True when this copy of the app knows where its server is (and, for the admin app, has its key).
 pub fn ready() -> bool {
-    !base().is_empty() && !key().is_empty()
+    !base().is_empty() && (!cfg!(feature = "admin") || !key().is_empty())
 }
 
 /// Asks the server for its current address and moves to it if it changed. Runs in the background.
@@ -86,7 +89,7 @@ pub fn follow_moves() {
             return;
         }
         let Ok(c) = reqwest::blocking::Client::builder().timeout(Duration::from_secs(8)).build() else { return };
-        let Ok(r) = c.get(format!("{now}/api/where")).header("x-tandem-key", key()).send() else { return };
+        let Ok(r) = c.get(format!("{now}/api/where")).send() else { return };
         // A moved site answers from its new address after a redirect: that address counts too.
         let landed = r.url().clone();
         let Ok(v) = r.json::<serde_json::Value>() else { return };
