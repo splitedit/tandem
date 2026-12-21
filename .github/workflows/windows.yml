@@ -27,9 +27,24 @@ jobs:
 
       # The public app: people sign in with their own account. It carries no key, no model or
       # plan settings, and no admin screens.
+      # The admin screens (Hover's console, with model and provider settings) are set aside so they
+      # are not inside the public app at all; the public app has its own screens (user.html, remy.html).
+      - name: Set the admin screens aside
+        shell: pwsh
+        working-directory: app
+        run: |
+          New-Item -ItemType Directory -Force -Path admin-ui | Out-Null
+          $files = @('index.html','app.js','app.css','studio-input.js','input-worklet.js','firecrawl.png','hills.svg','plane.svg','sphere.svg','notes.svg','brand.svg','display-italic.woff2','display-normal.woff2','geist.woff2','geist-mono.woff2')
+          foreach ($f in $files) { if (Test-Path "ui/$f") { Move-Item "ui/$f" admin-ui/ } }
+          Get-ChildItem ui -Filter 'part-*.js' | Move-Item -Destination admin-ui/
+          Get-ChildItem ui -Filter 'instrument-*.svg' | Move-Item -Destination admin-ui/
       - name: Build the public installer
         working-directory: app
         run: npx --yes @tauri-apps/cli@^2 build
+      - name: Put the admin screens back
+        shell: pwsh
+        working-directory: app
+        run: Get-ChildItem admin-ui | Move-Item -Destination ui/
       - name: Publish the public installer as a GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -57,7 +72,7 @@ jobs:
         working-directory: app
         env:
           TANDEM_APP_KEY: ${{ secrets.TANDEM_KEY }}
-        run: npx --yes @tauri-apps/cli@^2 build --features admin
+        run: npx --yes @tauri-apps/cli@^2 build --features admin --config src-tauri/tauri.admin.conf.json
       - name: Keep the admin installer (private, on this run only)
         if: steps.admin.outputs.build == 'yes'
         uses: actions/upload-artifact@v4
