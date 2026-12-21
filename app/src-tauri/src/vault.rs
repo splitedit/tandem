@@ -10,6 +10,7 @@
 const PREFIX: &str = "Tandem:";
 
 #[cfg(windows)]
+#[cfg_attr(feature = "admin", allow(dead_code))]
 mod imp {
     use std::ffi::c_void;
 
@@ -33,6 +34,8 @@ mod imp {
     extern "system" {
         fn CredEnumerateW(filter: *const u16, flags: u32, count: *mut u32, creds: *mut *mut *mut CredentialW) -> i32;
         fn CredReadW(target: *const u16, kind: u32, flags: u32, cred: *mut *mut CredentialW) -> i32;
+        fn CredWriteW(cred: *const CredentialW, flags: u32) -> i32;
+        fn CredDeleteW(target: *const u16, kind: u32, flags: u32) -> i32;
         fn CredFree(buf: *const c_void);
     }
 
@@ -99,9 +102,39 @@ mod imp {
             String::from_utf8(bytes).ok()
         }
     }
+
+    /// Saves `value` (as UTF-16, the way read() expects) under `target`, for this Windows user.
+    pub fn write(target: &str, value: &str) -> bool {
+        let mut t = wide(target);
+        let mut user = wide("Tandem");
+        let mut blob: Vec<u8> = value.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let cred = CredentialW {
+            flags: 0,
+            kind: CRED_TYPE_GENERIC,
+            target_name: t.as_mut_ptr(),
+            comment: std::ptr::null_mut(),
+            last_written: [0, 0],
+            blob_size: blob.len() as u32,
+            blob: blob.as_mut_ptr(),
+            persist: 2, // CRED_PERSIST_LOCAL_MACHINE: this user, this PC
+            attribute_count: 0,
+            attributes: std::ptr::null_mut(),
+            target_alias: std::ptr::null_mut(),
+            user_name: user.as_mut_ptr(),
+        };
+        unsafe { CredWriteW(&cred, 0) != 0 }
+    }
+
+    pub fn delete(target: &str) {
+        let t = wide(target);
+        unsafe {
+            CredDeleteW(t.as_ptr(), CRED_TYPE_GENERIC, 0);
+        }
+    }
 }
 
 #[cfg(not(windows))]
+#[cfg_attr(feature = "admin", allow(dead_code))]
 mod imp {
     pub fn targets(_prefix: &str) -> Vec<String> {
         Vec::new()
@@ -109,6 +142,10 @@ mod imp {
     pub fn read(_target: &str) -> Option<String> {
         None
     }
+    pub fn write(_target: &str, _value: &str) -> bool {
+        false
+    }
+    pub fn delete(_target: &str) {}
 }
 
 /// The names of the saved secrets (without "Tandem:"), for the AI.
@@ -131,4 +168,26 @@ pub fn get(name: &str) -> Option<String> {
         return None;
     }
     imp::read(&format!("{PREFIX}{name}"))
+}
+
+/// Tandem's own saved values (the account sign-in), under names that do not start with
+/// "Tandem:", so they are never listed to the AI or typed by an agent.
+#[cfg_attr(feature = "admin", allow(dead_code))]
+pub fn save(target: &str, value: &str) -> bool {
+    !target.starts_with(PREFIX) && imp::write(target, value)
+}
+
+#[cfg_attr(feature = "admin", allow(dead_code))]
+pub fn read_named(target: &str) -> Option<String> {
+    if target.starts_with(PREFIX) {
+        return None;
+    }
+    imp::read(target).filter(|v| !v.is_empty())
+}
+
+#[cfg_attr(feature = "admin", allow(dead_code))]
+pub fn forget(target: &str) {
+    if !target.starts_with(PREFIX) {
+        imp::delete(target);
+    }
 }
