@@ -89,7 +89,9 @@
     if (!Object.keys(cfg).length) return;
     root.querySelectorAll('[data-cfg]').forEach(function (el) {
       var v = cfg[el.getAttribute('data-cfg')];
-      if (v && el.textContent !== v) el.textContent = v;
+      // "-" hides the placeholder (for notes like [REMOVE ONCE THE INSTALLER IS SIGNED]).
+      if (v === '-') { el.textContent = ''; el.hidden = true; }
+      else if (v && el.textContent !== v) el.textContent = v;
     });
     root.querySelectorAll('[data-cfgtpl-href]').forEach(function (el) {
       var v = sub(el.getAttribute('data-cfgtpl-href'));

@@ -38,6 +38,10 @@ words in capitals with underscores. Unset ones stay as brackets.
 
 `[FILE SIZE]` fills itself from the newest release.
 
+Set a variable to `-` to hide its placeholder instead of filling it. Use this for notes to yourself
+such as `[REMOVE ONCE THE INSTALLER IS SIGNED]` or `[CONFIRM]`. `site.env` next to this file has
+values ready to import into Vercel.
+
 ## Sign-up and the Mac waitlist
 
 - `/signup` uses Supabase Auth (email code, and Google if you switch the Google provider on in
