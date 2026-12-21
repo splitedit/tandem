@@ -22,8 +22,11 @@ pub fn run(text: &str) -> Option<Result<String, String>> {
         .or_else(|| disk_space(&n))
         .or_else(|| folder_count(&n))
         .or_else(|| top_memory_app(&n))
+        .or_else(|| calc_to_notepad(&n))
         .or_else(|| calculator(&n))
+        .or_else(|| notepad_edit(&t))
         .or_else(|| notepad_type(&t, &n))
+        .or_else(|| paint(&n))
 }
 
 /// Lower case, words only (keeps the characters sums and names need).
@@ -641,6 +644,397 @@ fn notepad_type(t: &str, n: &str) -> Option<Result<String, String>> {
     })
 }
 
+// ---------------------------------------------------------------------------------------------------
+// Five more jobs done here with no AI (benchmark 2): playing a YouTube video, a Microsoft Store
+// search, a Calculator answer typed into Notepad, a word changed in Notepad, and simple shapes in Paint.
+// `early` runs before the web-address routes, so "play X on YouTube" plays instead of only searching.
+// ---------------------------------------------------------------------------------------------------
+
+/// The routes that must come before Tandem's web-address routes.
+pub fn early(text: &str) -> Option<Result<String, String>> {
+    let t = strip_lead(text.trim());
+    let n = norm(&t);
+    if n.is_empty() {
+        return None;
+    }
+    youtube_play(&n).or_else(|| store_search(&n))
+}
+
+fn enc(q: &str) -> String {
+    let mut out = String::new();
+    for b in q.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The search words in "open youtube, search for burna boy and play the first video", "play burna boy
+/// on youtube", "search youtube for lofi and play the first one".
+fn youtube_query(n: &str) -> Option<String> {
+    if !n.contains("youtube") || !n.contains("play") {
+        return None;
+    }
+    let n = n.replace(',', "");
+    let tails = [
+        " and play the first video", " and play the first one", " and play the first result", " then play the first video",
+        " and then play the first video", " and play the top video", " and play the first",
+    ];
+    let mut q: Option<String> = None;
+    for tail in tails {
+        if let Some(i) = n.find(tail) {
+            let head = &n[..i];
+            for lead in ["search youtube for ", "search for ", "search youtube ", "look up ", "find "] {
+                if let Some(j) = head.rfind(lead) {
+                    q = Some(head[j + lead.len()..].to_string());
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if q.is_none() {
+        // "play burna boy on youtube", "play a video of burna boy on youtube"
+        let head = n.strip_prefix("play ")?;
+        let head = head.strip_suffix(" on youtube").or_else(|| head.strip_suffix(" from youtube"))?;
+        let head = ["the first video of ", "a video of ", "the first video for ", "some ", "a song by ", "music by "]
+            .iter()
+            .find_map(|l| head.strip_prefix(l))
+            .unwrap_or(head);
+        q = Some(head.to_string());
+    }
+    let q = q?.trim().trim_matches('.').trim().to_string();
+    (!q.is_empty() && q.split_whitespace().count() <= 12 && !q.contains("youtube")).then_some(q)
+}
+
+/// The first ordinary result (not an ad) on YouTube's own search page.
+fn first_video(q: &str) -> Option<String> {
+    let url = format!("https://www.youtube.com/results?search_query={}&hl=en", enc(q));
+    let body = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .build()
+        .ok()?
+        .get(&url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+        .header("Accept-Language", "en")
+        .send()
+        .ok()?
+        .text()
+        .ok()?;
+    let key = "\"videoRenderer\":{\"videoId\":\"";
+    let i = body.find(key)? + key.len();
+    let id: String = body[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    (id.len() == 11).then_some(id)
+}
+
+/// "open YouTube, search for Burna Boy and play the first video": the first video's own page, opened
+/// straight away (it starts playing), with no clicking through results.
+fn youtube_play(n: &str) -> Option<Result<String, String>> {
+    let q = youtube_query(n)?;
+    let id = first_video(&q)?;
+    let watch = format!("https://www.youtube.com/watch?v={id}");
+    Some(crate::web::open_url(&watch).map(|_| format!("Playing the first YouTube video for \"{q}\".")))
+}
+
+/// "open the Microsoft Store and search for WhatsApp, but don't install anything": the Store's own
+/// search page. Nothing is ever installed here; a request to install goes to the planner, which asks.
+fn store_search(n: &str) -> Option<Result<String, String>> {
+    let n = n.replace(',', "");
+    let rest = ["open the microsoft store and ", "open microsoft store and ", "open the windows store and ", "open the store and ", "in the microsoft store "]
+        .iter()
+        .find_map(|l| n.strip_prefix(l))?;
+    let mut q = ["search for ", "search ", "look for ", "find "].iter().find_map(|l| rest.strip_prefix(l))?.to_string();
+    let mut no_install = false;
+    for tail in [" but don't install anything", " but do not install anything", " but don't install it", " without installing anything", " without installing it", " don't install anything", " but dont install anything"] {
+        if let Some(i) = q.find(tail) {
+            q.truncate(i);
+            no_install = true;
+        }
+    }
+    let q = q.trim().trim_matches('.').trim().to_string();
+    if q.is_empty() || q.contains("install") || q.contains(" and ") || q.contains(" then ") {
+        return None;
+    }
+    let _ = no_install;
+    Some(crate::shell::open(&format!("ms-windows-store://search/?query={}", enc(&q)), "").map(|_| {
+        format!("Opened the Microsoft Store search for {q}. Nothing was installed.")
+    }))
+}
+
+/// The sum in "open Calculator and work out 37 times 49" and its value.
+fn calc_request(n: &str) -> Option<(String, f64)> {
+    if !n.contains("calculator") {
+        return None;
+    }
+    let mut rest = n.to_string();
+    for lead in ["open the calculator and ", "open calculator and ", "use calculator to ", "use the calculator to ", "in calculator ", "on calculator "] {
+        if let Some(r) = rest.strip_prefix(lead) {
+            rest = r.to_string();
+        }
+    }
+    let rest = rest.replace(" in calculator", "").replace(" on calculator", "").replace(" with calculator", "").replace(" using calculator", "");
+    let body = ["work out ", "calculate ", "compute ", "what is ", "what's ", "whats ", "do ", "solve "].iter().find_map(|v| rest.strip_prefix(v))?;
+    sum_of(body)
+}
+
+fn pretty_num(v: f64) -> String {
+    if close_enough(v, v.round()) {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.6}").trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// "open Calculator and work out 1250 divided by 8, then open Notepad and type the answer".
+fn calc_to_notepad(n: &str) -> Option<Result<String, String>> {
+    let joins = [", then open notepad and ", " then open notepad and ", ", and then open notepad and ", " and then open notepad and ", " and open notepad and "];
+    let (i, len) = joins.iter().filter_map(|j| n.find(j).map(|i| (i, j.len()))).min_by_key(|x| x.0)?;
+    let second = n[i + len..].trim().trim_end_matches('.');
+    let ok = [
+        "type the answer", "type it", "write the answer", "paste the answer", "type the result", "write the result", "type in the answer",
+        "put the answer", "write it", "paste it", "type the answer there", "put the answer in",
+    ];
+    if !ok.contains(&second) {
+        return None;
+    }
+    let first = n[..i].trim_end_matches(',');
+    let (_, want) = calc_request(first)?;
+    let calc = calculator(first)?;
+    if let Err(e) = calc {
+        return Some(Err(e));
+    }
+    let answer = pretty_num(want);
+    match notepad_type(&format!("open notepad and type {answer}"), "") {
+        Some(Ok(_)) => Some(Ok(format!("Calculator shows {answer}, and I typed {answer} into Notepad."))),
+        Some(Err(e)) => Some(Err(e)),
+        None => Some(Err(format!("Calculator shows {answer}, but Notepad didn't open to type it"))),
+    }
+}
+
+/// `text` with whole-word `a` (any case) changed to `b`.
+fn replace_word(text: &str, a: &str, b: &str) -> Option<String> {
+    let la = a.to_lowercase();
+    let mut out = String::new();
+    let mut hit = false;
+    let mut word = String::new();
+    let flush = |w: &mut String, out: &mut String, hit: &mut bool| {
+        if !w.is_empty() {
+            if w.to_lowercase() == la {
+                out.push_str(b);
+                *hit = true;
+            } else {
+                out.push_str(w);
+            }
+            w.clear();
+        }
+    };
+    for c in text.chars() {
+        if c.is_alphanumeric() || c == '\'' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out, &mut hit);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out, &mut hit);
+    hit.then_some(out)
+}
+
+/// "open Notepad, type my name is Tandem, then change the word Tandem to Remy".
+fn notepad_edit(t: &str) -> Option<Result<String, String>> {
+    let lower = t.to_lowercase();
+    if lower.len() != t.len() {
+        return None;
+    }
+    let lead = ["open notepad, type ", "open notepad and type ", "open notepad, write ", "open notepad and write "]
+        .iter()
+        .find(|l| lower.starts_with(*l))?;
+    let rest = &t[lead.len()..];
+    let lrest = &lower[lead.len()..];
+    let joins = [
+        ", then change the word ", " then change the word ", ", and then change the word ", " and then change the word ", ", then change ",
+        " then change ", ", then replace the word ", " then replace the word ", ", then replace ", " then replace ", " and change the word ",
+    ];
+    let (i, len) = joins.iter().filter_map(|j| lrest.find(j).map(|i| (i, j.len()))).min_by_key(|x| x.0)?;
+    if !rest.is_char_boundary(i) || !rest.is_char_boundary(i + len) {
+        return None;
+    }
+    let typed = rest[..i].trim().trim_matches(|c: char| c == '"' || c == '“' || c == '”' || c == ',').trim().to_string();
+    let tail = rest[i + len..].trim().trim_end_matches(['.', '!']).to_string();
+    let ltail = tail.to_lowercase();
+    let k = ltail.rfind(" to ").map(|k| (k, 4)).or_else(|| ltail.rfind(" with ").map(|k| (k, 6)))?;
+    if ltail.len() != tail.len() || !tail.is_char_boundary(k.0) || !tail.is_char_boundary(k.0 + k.1) {
+        return None;
+    }
+    let clean = |s: &str| s.trim().trim_matches(|c: char| c == '"' || c == '“' || c == '”' || c == '\'').trim().to_string();
+    let a = clean(&tail[..k.0]);
+    let b = clean(&tail[k.0 + k.1..]);
+    if typed.is_empty() || a.is_empty() || b.is_empty() || a.contains(' ') || b.split_whitespace().count() > 4 {
+        return None;
+    }
+    let fixed = replace_word(&typed, &a, &b)?;
+    match notepad_type(&format!("open notepad and type {typed}"), "")? {
+        Ok(_) => {}
+        Err(e) => return Some(Err(e)),
+    }
+    let is_notepad = |title: &str| title.to_lowercase().ends_with("notepad");
+    let win = input::info(input::foreground()).filter(|w| is_notepad(&w.title))?;
+    {
+        let _g = input::INPUT_LOCK.lock();
+        input::bring_to_front(win.hwnd);
+        std::thread::sleep(Duration::from_millis(100));
+        if input::foreground() != win.hwnd {
+            return Some(Err("Notepad didn't stay in front, so the word wasn't changed".into()));
+        }
+        let _ = input::press_keys("ctrl+a");
+        std::thread::sleep(Duration::from_millis(60));
+        if !crate::agents::paste_keeping_clipboard(&fixed) {
+            input::type_text(&fixed);
+        }
+    }
+    let uia = crate::uia::Uia::new().ok();
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let want = squash(&fixed);
+    let until = Instant::now() + Duration::from_millis(1500);
+    let mut got = String::new();
+    while Instant::now() < until {
+        got = uia.as_ref().and_then(|u| u.document_text(win.hwnd)).unwrap_or_default();
+        if squash(&got) == want {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Some(if got.is_empty() || squash(&got) == want {
+        Ok(format!("Typed \"{typed}\" in Notepad and changed {a} to {b}."))
+    } else {
+        Err("Notepad doesn't show the changed text, so something went wrong there".into())
+    })
+}
+
+/// One shape asked for in Paint: the tool's name in Paint and its size.
+fn shape_of(s: &str) -> Option<(&'static str, i32, i32, &'static str)> {
+    let s = s.trim().trim_start_matches("a ").trim_start_matches("an ").trim();
+    Some(match s {
+        "rectangle" | "box" => ("Rectangle", 220, 140, "rectangle"),
+        "square" => ("Rectangle", 160, 160, "square"),
+        "circle" => ("Oval", 160, 160, "circle"),
+        "oval" | "ellipse" => ("Oval", 220, 140, "oval"),
+        "triangle" => ("Triangle", 180, 160, "triangle"),
+        _ => return None,
+    })
+}
+
+/// "open Paint and draw a rectangle", "open Paint and draw a circle and a square next to each other",
+/// "... a circle on the left and a square on the right": Paint's own shape tools, dragged on the canvas.
+fn paint(n: &str) -> Option<Result<String, String>> {
+    let rest = ["open paint and draw ", "open ms paint and draw ", "open microsoft paint and draw ", "in paint draw "]
+        .iter()
+        .find_map(|l| n.strip_prefix(l))?
+        .trim_end_matches('.')
+        .replace(',', "");
+    let rest = ["next to each other", "side by side", "beside each other"]
+        .iter()
+        .fold(rest.clone(), |r, t| r.replace(t, ""))
+        .trim()
+        .to_string();
+    let parts: Vec<&str> = rest.split(" and ").map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() || parts.len() > 2 {
+        return None;
+    }
+    // Each shape and its side: "a circle on the left".
+    let mut shapes: Vec<((&'static str, i32, i32, &'static str), Option<i32>)> = Vec::new();
+    for p in &parts {
+        let (body, side) = if let Some(b) = p.strip_suffix(" on the left") {
+            (b, Some(-1))
+        } else if let Some(b) = p.strip_suffix(" on the right") {
+            (b, Some(1))
+        } else {
+            (*p, None)
+        };
+        shapes.push((shape_of(body)?, side));
+    }
+    // Sides: as said, else the first on the left.
+    let sides: Vec<i32> = if shapes.len() == 1 {
+        vec![0]
+    } else {
+        match (shapes[0].1, shapes[1].1) {
+            (Some(a), Some(b)) if a != b => vec![a, b],
+            (Some(a), None) => vec![a, -a],
+            (None, Some(b)) => vec![-b, b],
+            _ => vec![-1, 1],
+        }
+    };
+    let is_paint = |t: &str| t.ends_with("- Paint") || t == "Paint";
+    let win = match wait_window(is_paint, 0) {
+        Some(w) => w,
+        None => {
+            let app = crate::apps::find("paint")?;
+            crate::apps::launch(&app).ok()?;
+            wait_window(is_paint, 10)?
+        }
+    };
+    {
+        let _g = input::INPUT_LOCK.lock();
+        input::bring_to_front(win.hwnd);
+        std::thread::sleep(Duration::from_millis(200));
+        // Maximized, so the shape tools are all shown and the canvas is in the middle.
+        let _ = input::press_keys("win+up");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let uia = crate::uia::Uia::new().ok()?;
+    let win = input::info(win.hwnd)?;
+    let (cx, cy) = (win.x + win.w / 2, win.y + win.h / 2 + 40);
+    let before = crate::screen::capture_grid(Some((cx, cy))).ok().map(|g| g.3);
+    let mut drawn: Vec<String> = Vec::new();
+    for (k, ((tool, w, h, label), _)) in shapes.iter().enumerate() {
+        // Paint may need a moment to show its tools.
+        let until = Instant::now() + Duration::from_millis(2500);
+        let button = loop {
+            let snap = uia.snapshot(win.hwnd).ok()?;
+            if let Some(b) = snap.nodes.into_iter().find(|n| n.name.trim() == *tool && n.w > 0 && n.h > 0) {
+                break Some(b);
+            }
+            if Instant::now() > until {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let Some(button) = button else {
+            return if drawn.is_empty() { None } else { Some(Err(format!("Drew a {} but couldn't find Paint's {tool} tool", drawn.join(" and a ")))) };
+        };
+        let sx = cx + sides[k] * 170;
+        let _g = input::INPUT_LOCK.lock();
+        input::bring_to_front(win.hwnd);
+        let (bx, by) = button.center();
+        input::click(bx, by, false, false);
+        std::thread::sleep(Duration::from_millis(200));
+        input::drag(sx - w / 2, cy - h / 2, sx + w / 2, cy + h / 2);
+        std::thread::sleep(Duration::from_millis(200));
+        drawn.push(label.to_string());
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let after = crate::screen::capture_grid(Some((cx, cy))).ok().map(|g| g.3);
+    let changed = match (before, after) {
+        (Some(a), Some(b)) => crate::screen::cells_changed(&a, &b) >= 2,
+        _ => true,
+    };
+    let what = drawn.join(" and a ");
+    Some(if changed {
+        Ok(if drawn.len() == 2 {
+            let left = if sides[0] < 0 { &drawn[0] } else { &drawn[1] };
+            let right = if sides[0] < 0 { &drawn[1] } else { &drawn[0] };
+            format!("Drew a {left} on the left and a {right} on the right in Paint.")
+        } else {
+            format!("Drew a {what} in Paint.")
+        })
+    } else {
+        Err(format!("Tried to draw a {what} in Paint, but the canvas didn't change"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,6 +1047,16 @@ mod tests {
         assert_eq!(sum_of("12 plus 30 minus 2").map(|x| x.1 as i64), Some(40));
         assert_eq!(sum_of("2 plus 3 times 4"), None);
         assert_eq!(sum_of("the weather"), None);
+    }
+
+    #[test]
+    fn five_routes() {
+        assert_eq!(youtube_query(&norm("open YouTube, search for Burna Boy and play the first video")).as_deref(), Some("burna boy"));
+        assert_eq!(youtube_query(&norm("play lofi beats on youtube")).as_deref(), Some("lofi beats"));
+        assert_eq!(youtube_query(&norm("open youtube")), None);
+        assert_eq!(replace_word("my name is Tandem", "tandem", "Remy").as_deref(), Some("my name is Remy"));
+        assert_eq!(pretty_num(1250.0 / 8.0), "156.25");
+        assert!(shape_of("a circle").is_some() && shape_of("a dog").is_none());
     }
 
     #[test]

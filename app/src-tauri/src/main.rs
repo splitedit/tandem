@@ -18,6 +18,7 @@ mod hover;
 mod privacy;
 mod plans;
 mod decide;
+mod bridge;
 mod workflows;
 mod hotkey;
 mod input;
@@ -118,6 +119,12 @@ fn close_typebox(app: tauri::AppHandle) {
 }
 
 fn main() {
+    // "Tandem.exe mcp": started by an MCP client (Claude Code, Codex...) to reach the running Tandem's
+    // local bridge. It only passes messages along, so the app itself never starts here.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        bridge::stdio();
+        return;
+    }
     // Count in real screen pixels everywhere (the mouse, the control positions and the screenshots all
     // agree). Without this, Windows may report some numbers scaled by the display's zoom (125%,
     // 150%) and clicks land a little off. It fails harmlessly if it is already set.

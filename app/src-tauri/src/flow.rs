@@ -407,6 +407,16 @@ fn job_inner(
         }
     }
 
+    // "Play Burna Boy on YouTube" (the first video, playing), "open the Microsoft Store and search for
+    // WhatsApp": done here before the web-address routes, with no AI.
+    if let Some(r) = crate::direct::early(&text) {
+        set_route("direct", 0);
+        crate::metrics::write("fast", serde_json::json!({ "route": "direct_early", "said": text.chars().take(120).collect::<String>(), "ok": r.is_ok() }));
+        let msg = match &r { Ok(m) | Err(m) => m.clone() };
+        shared.talk_push(format!("Tandem: {msg}"));
+        return r.map(Some);
+    }
+
     // "Open three tabs: github.com, wikipedia.org and youtube.com": each one opened, no AI.
     if let Some(hits) = crate::web::tab_list(&text) {
         let opened = hits.iter().filter(|h| crate::web::open_in("chrome.exe", &h.url).is_ok()).count();

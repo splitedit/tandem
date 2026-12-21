@@ -168,6 +168,27 @@ pub fn approve(app: &AppHandle, shared: &Shared, run_id: u64, question: String) 
     shared.wait_answer(run_id, std::time::Duration::from_secs(45)).unwrap_or(false)
 }
 
+/// A request from an MCP client on this PC (see bridge.rs): always shown on the review card and done
+/// only after Approve, even in YOLO mode, because the request isn't the person's own.
+pub fn approve_client(app: &AppHandle, shared: &Shared, request: &str) -> bool {
+    ASK_SECS.store(60, Ordering::SeqCst);
+    let run_id = shared.run.load(Ordering::SeqCst);
+    crate::ui::pill(app, "ask", format!("An app on this PC (MCP client) asks Tandem to: {request}. Allow it?"), 0);
+    match shared.wait_answer(run_id, std::time::Duration::from_secs(60)) {
+        Some(yes) => yes,
+        None => {
+            close_review(app);
+            false
+        }
+    }
+}
+
+/// Everything stopped from outside the console (the bridge's stop).
+pub fn halt(app: &AppHandle) {
+    close_review(app);
+    both(app, "halt", json!({"end_voice": false}));
+}
+
 fn now() -> String {
     // RFC 3339 in UTC, without pulling in a date library.
     let secs = std::time::SystemTime::now()
@@ -1041,7 +1062,11 @@ pub async fn control(
             ok
         }
         "list_models" => Ok(json!({"models": []})),
-        "bridge" => Ok(json!({"active": false, "port": 0, "access": {"desktop": true, "research": false}})),
+        "bridge" => crate::bridge::set(&app, &shared, &data),
+        "client_command" => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            Ok(json!({"command": exe.to_string_lossy(), "args": ["mcp"]}))
+        }
         o if o.starts_with("voice_") || o.starts_with("direct_") || o.contains("fish") || o == "list_voices" || o == "preview_voice" => {
             Err("Live voice isn't part of Tandem. Tandem listens with its own microphone.".into())
         }
