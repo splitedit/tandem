@@ -697,6 +697,10 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
     }
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(2));
+        // No listening (and no microphone) until setup is finished.
+        while !crate::hover::ready() {
+            std::thread::sleep(Duration::from_secs(1));
+        }
         let wake = shared.cfg.wake_word.trim().to_string();
         if !wake.is_empty() {
             ui::pill(&app, "done", format!("Listening. Just say what you need, like \"open Chrome\", or start with \"{}\".", capital(&wake)), 0);
@@ -723,7 +727,7 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
             owner: None,
         };
         loop {
-            if paused() || crate::talk::active() {
+            if paused() || crate::talk::active() || !crate::hover::ready() {
                 std::thread::sleep(Duration::from_millis(400));
                 continue;
             }
