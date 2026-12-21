@@ -1249,7 +1249,7 @@ pub async fn control(
             ok
         }
         "telegram_link" => {
-            let token = arg(&data, "token")?.trim().to_string();
+            let token = arg(&data, "bot")?.trim().to_string();
             let (a, sh) = (app.clone(), shared.clone());
             tauri::async_runtime::spawn_blocking(move || crate::telegram::link(a, sh, &token)).await.map_err(|e| e.to_string())??;
             Ok(json!({"waiting": true}))
