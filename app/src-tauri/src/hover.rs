@@ -47,7 +47,7 @@ fn file() -> Option<std::path::PathBuf> {
 
 fn default_prefs() -> Value {
     json!({
-        "vessel": "tandem", "voice": "tandem", "reflex": false, "local_only": false, "screen": true,
+        "vessel": "tandem", "voice": "tandem", "reflex": true, "local_only": false, "screen": true,
         "incognito_shield": true, "pixels": false, "thumbnails": false, "codex_profile": "",
         "claude_profile": "", "claude_use_token": false, "codex_model": "", "codex_preset": "standard",
         "claude_model": "", "openai_model": "gpt-4.1-mini", "anthropic_model": "claude-sonnet-4-6",
@@ -138,6 +138,11 @@ pub fn model_for(name: &str) -> String {
 }
 
 /// Incognito shield: skip private browser windows (Connections > Desktop access; on by default).
+/// Google Decision 2 on (the Connections page switch). It also needs GOOGLE_API_KEY on the server.
+pub fn reflex() -> bool {
+    with(|s| s.prefs["reflex"].as_bool().unwrap_or(true))
+}
+
 pub fn incognito_shield() -> bool {
     with(|s| s.prefs["incognito_shield"].as_bool().unwrap_or(true))
 }
@@ -238,7 +243,7 @@ fn snapshot(shared: &Shared) -> Value {
     let id = format!("{:x}", fxhash(&prefs.to_string()));
     json!({
         "prefs": prefs, "executor": executor, "settings_id": id,
-        "keys": {"google": false, "fish": false, "firecrawl": false, "anthropic": false, "openai": false, "compatible": false},
+        "keys": {"google": crate::decide::available(), "fish": false, "firecrawl": false, "anthropic": false, "openai": false, "compatible": false},
         "sources": {}, "router_key": false, "mode": mode, "state": state_name(),
         "permissions": {"capture": true, "accessibility": true, "monitor": true, "monitor_allowed": true, "microphone": true},
         "cost": 0.0, "claude_token": false, "needs": needs, "shortcut": "Ctrl+Alt+Space",
@@ -375,6 +380,11 @@ pub fn job_end(outcome: &str, message: &str) {
     both(app, "settled", json!({"req_id": job.id}));
     both(app, "turn_saved", json!({}));
     set_state(app);
+}
+
+/// A short note in the command bar.
+pub fn notice(app: &AppHandle, message: &str) {
+    desk(app, "widget", "notice", json!({"message": message, "error": false}));
 }
 
 /// Everything Tandem used to show in the pill comes here too.
@@ -782,7 +792,7 @@ pub async fn control(
             let draft = data["draft"].as_object().ok_or("Missing settings")?.clone();
             with(|s| {
                 if let Some(p) = s.prefs.as_object_mut() {
-                    for k in ["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model"] {
+                    for k in ["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model", "reflex"] {
                         if let Some(v) = draft.get(k) {
                             p.insert(k.to_string(), v.clone());
                         }
@@ -872,7 +882,10 @@ pub async fn control(
             save();
             ok
         }
-        "workflows" => Ok(json!([])),
+        "workflows" => {
+            let cfg = shared.cfg.clone();
+            tauri::async_runtime::spawn_blocking(move || crate::workflows::list(&cfg)).await.map_err(|e| e.to_string())
+        }
         "datasets" => Ok(with(|s| json!(s.tables.clone()))),
         "forget_datasets" => {
             with(|s| s.tables.clear());

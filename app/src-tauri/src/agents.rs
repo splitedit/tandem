@@ -2621,6 +2621,8 @@ fn agent_inner(
     let mut pending_effect = false;
     // Set when the last move was meant to finish the job: checked against the next look.
     let mut finish_after: Option<String> = None;
+    // Decision 2's look at the screen before saying done: once per agent (see decide.rs).
+    let mut d2_checked = false;
     // Notices going round in circles and says so in the next step's history (see guard.rs), and the
     // coarse picture of the last screenshot, so a click that changed only the picture (a canvas, a
     // custom-drawn screen) is still seen to have done something.
@@ -2882,13 +2884,18 @@ fn agent_inner(
         // tell), it is done, with no extra call to the AI just to say so.
         if let Some(fin) = finish_after.take() {
             if guard_changed {
-                show_window(&win, "done");
-                show_cursor(win.x + win.w - 60, win.y + 50, "done");
-                crate::live::note(&format!("{name}: finished with its last move: {}", short(&fin, 120)));
-                crate::metrics::write("step", serde_json::json!({ "agent": name, "driver": "screen", "action": "finish_local" }));
-                return Ok(AgentOut { said: fin, doc: None });
+                if let Some(note) = crate::decide::not_finished(shared, &spec.goal, &fin, &mut d2_checked) {
+                    history.push(note);
+                } else {
+                    show_window(&win, "done");
+                    show_cursor(win.x + win.w - 60, win.y + 50, "done");
+                    crate::live::note(&format!("{name}: finished with its last move: {}", short(&fin, 120)));
+                    crate::metrics::write("step", serde_json::json!({ "agent": name, "driver": "screen", "action": "finish_local" }));
+                    return Ok(AgentOut { said: fin, doc: None });
+                }
+            } else {
+                history.push("The last move was meant to finish the job, but nothing changed on screen: check and carry on.".into());
             }
-            history.push("The last move was meant to finish the job, but nothing changed on screen: check and carry on.".into());
         }
         if let Some(w) = guard.take() {
             crate::live::note(&format!("{name}: watch out: {w}"));
@@ -3713,6 +3720,10 @@ fn agent_inner(
                 return finish_research(shared, name, topic.as_deref().unwrap_or(""), &mode, &sources);
             }
             "done" => {
+                if let Some(note) = crate::decide::not_finished(shared, &spec.goal, &action.text.clone().unwrap_or_default(), &mut d2_checked) {
+                    history.push(note);
+                    continue;
+                }
                 show_window(&win, "done");
                 show_cursor(win.x + win.w - 60, win.y + 50, "done");
                 crate::live::note(&format!(

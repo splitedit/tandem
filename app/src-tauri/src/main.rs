@@ -17,6 +17,8 @@ mod guard;
 mod hover;
 mod privacy;
 mod plans;
+mod decide;
+mod workflows;
 mod hotkey;
 mod input;
 mod learn;

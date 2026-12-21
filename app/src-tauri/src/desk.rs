@@ -422,6 +422,8 @@ fn run_inner(
     let mut last_view = String::new();
     // Set when the last move was meant to finish the job: checked against the next look.
     let mut finish_after: Option<String> = None;
+    // Decision 2's look at the screen before saying done: once per agent (see decide.rs).
+    let mut d2_checked = false;
 
     for step_no in 0..cap {
         if shared.cancelled(run_id) {
@@ -528,12 +530,17 @@ fn run_inner(
         // extra call to the AI (that call cost 1.5 to 3 seconds on every job).
         if let Some(fin) = finish_after.take() {
             if !nothing {
-                show_window("done");
-                crate::live::note(&format!("{name}: finished with its last move: {}", tools::short(&fin, 120)));
-                crate::metrics::write("step", serde_json::json!({ "agent": name, "driver": "desktop", "action": "finish_local", "snap_ms": crate::metrics::ms(t_step) }));
-                return Ok(AgentOut { said: fin, doc: None });
+                if let Some(note) = crate::decide::not_finished(shared, &spec.goal, &fin, &mut d2_checked) {
+                    history.push(format!("{}. {note}", step_no + 1));
+                } else {
+                    show_window("done");
+                    crate::live::note(&format!("{name}: finished with its last move: {}", tools::short(&fin, 120)));
+                    crate::metrics::write("step", serde_json::json!({ "agent": name, "driver": "desktop", "action": "finish_local", "snap_ms": crate::metrics::ms(t_step) }));
+                    return Ok(AgentOut { said: fin, doc: None });
+                }
+            } else {
+                history.push(format!("{}. the last move was meant to finish the job, but nothing changed: check and carry on", step_no + 1));
             }
-            history.push(format!("{}. the last move was meant to finish the job, but nothing changed: check and carry on", step_no + 1));
         }
 
         let steps_left = cap.saturating_sub(step_no);
@@ -642,6 +649,10 @@ fn run_inner(
         rec.act_start = Some(std::time::Instant::now());
         let res: Result<String, String> = match kind {
             "done" => {
+                if let Some(note) = crate::decide::not_finished(shared, &spec.goal, &action.text.clone().unwrap_or_default(), &mut d2_checked) {
+                    history.push(format!("{}. {note}", step_no + 1));
+                    continue;
+                }
                 show_window("done");
                 crate::live::note(&format!("{name}: finished (done): {}", tools::short(&action.text.clone().unwrap_or_default(), 120)));
                 return Ok(AgentOut { said: action.text.clone().unwrap_or_default(), doc: None });

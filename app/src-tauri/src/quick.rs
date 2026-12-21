@@ -31,6 +31,7 @@ const FRESH: Duration = Duration::from_millis(1500);
 /// Keeps the map of the window in front up to date while Tandem is idle.
 pub fn start_map(shared: Arc<Shared>) {
     std::thread::spawn(move || {
+        crate::decide::probe(&shared);
         let Ok(uia) = crate::uia::Uia::new() else { return };
         loop {
             std::thread::sleep(Duration::from_millis(400));
@@ -382,13 +383,40 @@ pub fn run(shared: &Shared, text: &str) -> Option<Result<String, String>> {
     let cmd = parse(text)?;
     let hwnd = target_window(shared)?;
     let t0 = Instant::now();
-    let out = act(hwnd, &cmd)?;
+    let out = match act(hwnd, &cmd) {
+        Some(o) => o,
+        None => match &cmd {
+            Cmd::Click(name) => d2_click(shared, hwnd, name)?,
+            _ => return None,
+        },
+    };
     let (_, changed) = crate::screen::wait_change(1500, &|| false);
     crate::metrics::write(
         "fast",
         serde_json::json!({ "route": "quick", "cmd": format!("{cmd:?}"), "ms": t0.elapsed().as_millis() as u64, "changed": changed }),
     );
     Some(out.map(|m| if changed || !matches!(cmd, Cmd::Click(_) | Cmd::Nth(_) | Cmd::Tab(_)) { m } else { format!("{m} Nothing changed on screen, though.") }))
+}
+
+/// "click X" with no control named X: Google Decision 2 picks the one meant (see decide.rs). Only a
+/// sure pick of something harmless is clicked; anything else goes to the planner as before.
+fn d2_click(shared: &Shared, hwnd: isize, name: &str) -> Option<Result<String, String>> {
+    let nodes: Vec<Node> = nodes_of(hwnd)?.into_iter().filter(|n| visible(n)).collect();
+    // An exact match that was held back because it is risky stays with the planner, which asks.
+    if let Some((n, _)) = find(&nodes, name) {
+        if risky(&n.name) {
+            return None;
+        }
+    }
+    let title = input::info(hwnd).map(|w| w.title).unwrap_or_default();
+    if crate::privacy::private_window(hwnd) || crate::privacy::private_title(&title) {
+        return None;
+    }
+    let p = crate::decide::pick(shared, name, &title, &nodes)?;
+    if p.sensitive || risky(&p.node.name) {
+        return None;
+    }
+    Some(click_node(hwnd, &p.node).map(|_| format!("Clicked \"{}\".", p.node.name.trim())))
 }
 
 fn act(hwnd: isize, cmd: &Cmd) -> Option<Result<String, String>> {

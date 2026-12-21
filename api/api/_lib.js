@@ -1,6 +1,7 @@
 // Shared helpers for Tandem's server. Everything is configured with Vercel environment variables:
 //   TANDEM_KEY          the shared key the desktop app sends (x-tandem-key)
 //   DEEPGRAM_API_KEY    speech to text
+//   GOOGLE_API_KEY      optional: Google Decision 2 picks clicks and checks a job's last step (api/decide.js)
 //   GROQ_API_KEY        optional: Whisper's careful final listen of each request (api/whisper.js)
 //   LLM_PROVIDER        deepseek (default) | anthropic | openai-compatible
 //   DEEPSEEK_API_KEY    when LLM_PROVIDER=deepseek

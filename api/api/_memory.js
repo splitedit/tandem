@@ -447,6 +447,7 @@ async function putAppKnowledge(k) {
 }
 
 module.exports = {
+  call, rows, insert,
   getAppKnowledge, putAppKnowledge,
   enabled, short, keywordsOf, appKey, topicKey,
   saveRun, recentRuns, runsOfJob, latestRun, patch,

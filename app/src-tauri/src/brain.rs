@@ -583,6 +583,23 @@ struct Notes {
     notes: Vec<Source>,
 }
 
+/// Saved workflows on the server (Supabase).
+pub fn workflows(cfg: &Config, body: &serde_json::Value, secs: u64) -> Result<serde_json::Value, String> {
+    let r = client()?
+        .post(url(cfg, "/api/workflows")?)
+        .header("x-tandem-key", &cfg.api_key)
+        .timeout(Duration::from_secs(secs))
+        .json(body)
+        .send()
+        .map_err(|e| why(&e))?;
+    let status = r.status();
+    let v: serde_json::Value = r.json().map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(v["error"].as_str().unwrap_or("workflows failed").to_string());
+    }
+    Ok(v)
+}
+
 /// The Research tab in the console: rows from the web for a query or a public page.
 pub fn collect(cfg: &Config, body: &serde_json::Value) -> Result<serde_json::Value, String> {
     let r = post_json(cfg, "/api/collect", body, 58)?;
@@ -590,6 +607,27 @@ pub fn collect(cfg: &Config, body: &serde_json::Value) -> Result<serde_json::Val
     let v: serde_json::Value = r.json().map_err(|e| e.to_string())?;
     if !status.is_success() {
         return Err(v["error"].as_str().unwrap_or("research failed").to_string());
+    }
+    Ok(v)
+}
+
+/// Google Decision 2 on the Tandem server (api/decide.js). Err("no_key") when the server has no
+/// Google key (or is older than this app).
+pub fn decide(cfg: &Config, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let r = client()?
+        .post(url(cfg, "/api/decide")?)
+        .header("x-tandem-key", &cfg.api_key)
+        .timeout(Duration::from_secs(10))
+        .json(body)
+        .send()
+        .map_err(|e| why(&e))?;
+    let status = r.status().as_u16();
+    let v: serde_json::Value = r.json().unwrap_or(serde_json::Value::Null);
+    if status == 501 || status == 404 {
+        return Err("no_key".into());
+    }
+    if !(200..300).contains(&status) {
+        return Err(v["error"].as_str().unwrap_or("Decision 2 failed").to_string());
     }
     Ok(v)
 }

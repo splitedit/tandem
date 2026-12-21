@@ -131,6 +131,9 @@ pub fn commit() {
         v.drain(..v.len() - 200);
     }
     save(&v);
+    if let Some(s) = v.last() {
+        crate::workflows::remember(&s.said, &s.app, &s.steps);
+    }
     crate::live::note(&format!("saved the moves of this job in {} to repeat it with no AI next time", r.app));
 }
 
@@ -151,7 +154,15 @@ fn forget(said: &str, app: &str) {
 /// them (or the app is not open), so the planner takes it.
 pub fn run(shared: &Shared, text: &str) -> Option<Result<String, String>> {
     let said = key_of(text);
-    let saved = load().into_iter().rev().find(|s| s.said == said)?;
+    let saved = match load().into_iter().rev().find(|s| s.said == said) {
+        Some(s) => s,
+        // A workflow saved on any PC (Supabase), named in the request: its moves, with no AI.
+        None => {
+            let (name, app, steps) = crate::workflows::find(&shared.cfg, text)?;
+            crate::live::note(&format!("running the saved workflow \"{name}\" ({} moves)", steps.len()));
+            Saved { said: String::new(), app, steps }
+        }
+    };
     // The app's window: the one in front if it is that app, else any open one.
     let fg = shared.foreground.load(std::sync::atomic::Ordering::SeqCst);
     let fg = if fg != 0 && !input::is_own(fg) { fg } else { input::foreground() };

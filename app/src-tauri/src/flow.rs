@@ -213,6 +213,9 @@ fn run_job_outcome(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> (&'stat
     };
     crate::hover::job_start(&goal);
     let (state, msg) = run_job_outcome_inner(app, shared, said);
+    if state == "done" {
+        crate::workflows::job_done(app, &shared.cfg, &goal);
+    }
     crate::hover::job_end(state, &msg);
     (state, msg)
 }
@@ -475,6 +478,11 @@ fn job_inner(
             shared.talk_push(format!("Tandem: {msg}"));
             return Ok(Some(msg));
         }
+    }
+    // "Save this workflow as Morning news", "delete workflow Morning news" (saved in Supabase).
+    if let Some(cmd) = crate::workflows::command(&text) {
+        set_route("workflow", 0);
+        return crate::workflows::run_command(&shared.cfg, cmd).map(Some);
     }
     // "Click Sign in", "press enter", "pick the sixth one", "scroll down", "go back": matched against
     // the controls in the window in front and done here, with no AI.

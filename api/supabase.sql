@@ -241,3 +241,28 @@ language sql security definer set search_path = public as $$
 $$;
 revoke all on function public.tandem_used_app_knowledge(bigint) from public, anon, authenticated;
 grant execute on function public.tandem_used_app_knowledge(bigint) to service_role;
+
+-- Saved workflows (from Hover), shared by every PC: named workflows and how often a job worked.
+create table if not exists tandem_workflows (
+  name text primary key,
+  title text not null,
+  request text not null default '',
+  app text not null default '',
+  steps jsonb not null default '[]'::jsonb,
+  runs integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create table if not exists tandem_workflow_repeats (
+  signature text primary key,
+  runs integer not null default 0,
+  last_request text not null default '',
+  app text not null default '',
+  steps jsonb not null default '[]'::jsonb,
+  offered boolean not null default false,
+  updated_at timestamptz not null default now()
+);
+alter table tandem_workflows enable row level security;
+alter table tandem_workflow_repeats enable row level security;
+grant select, insert, update, delete on tandem_workflows to service_role;
+grant select, insert, update, delete on tandem_workflow_repeats to service_role;

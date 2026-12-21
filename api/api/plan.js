@@ -4,6 +4,7 @@
 // Agents can run in stages: an agent with depends_on waits for those agents and gets their results
 // (for example Notepad waits for the Chrome research and writes its summary).
 'use strict';
+const workflows = require('./_workflows');
 const { visionOn, allowed, readJson, send, claudeJson, groqJson, imageBlock, pickModel, noDash } = require('./_lib');
 const { research } = require('./_research');
 const { recentRuns, enabled } = require('./_memory');
@@ -205,13 +206,15 @@ module.exports = async (req, res) => {
     const content = [];
     if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));
     const transcript = String(b.transcript || '').slice(0, 2000);
-    const [recent, examples] = await Promise.all([
+    const [recent, examples, workflow] = await Promise.all([
       recentQuick(),
       enabled() ? within(plannerExamples(transcript), 500, '') : '',
+      enabled() ? within(workflows.hintFor(transcript), 500, '') : '',
     ]);
     content.push({
       type: 'text',
       text:
+        workflow +
         examples +
         (b.about ? 'About the person (their own words; use these when they fit, never repeat them back unasked):\n' + String(b.about).slice(0, 1500) + '\n\n' : '') +
         (recent.length
