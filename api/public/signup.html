@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign up or log in · Tandem</title>
+<meta name="description" content="Tandem is a voice helper for Windows that sees your screen and does the work. Say it, Remy does it.">
+<meta property="og:title" content="Sign up or log in · Tandem">
+<meta property="og:description" content="Tandem is a voice helper for Windows that sees your screen and does the work. Say it, Remy does it.">
+<meta name="theme-color" content="#2C2B2C">
+<link rel="icon" type="image/png" href="/remy-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,800&family=Schibsted+Grotesk:wght@500;600;700;800&family=Pixelify+Sans:wght@500;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/signup.css">
+<style>dc-if{display:contents}dc-if[hidden]{display:none!important}</style>
+</head>
+<body>
+<div style="font-family:'Schibsted Grotesk',system-ui,sans-serif;color:#F2EFEA;background:#2C2B2C;font-size:17px;line-height:1.5;overflow:hidden;position:relative;min-height:100vh">
+<header class="hdr">
+<a href="/" class="hx logo">tandem</a>
+<nav aria-label="Main" class="nav"><a class="hx" href="/#how">How it works</a><a class="hx" href="/#pricing">Pricing</a><a class="hx" href="/#faq">FAQ</a></nav>
+<div class="dl"><a class="hx" href="/download">Download</a></div>
+</header>
+<div class="bgword" aria-hidden="true">hello</div>
+<main class="shell">
+<div class="left">
+<div style="height:120px;display:flex;align-items:flex-end"><svg id="sRemy" data-tpl-class="{{ m.cls }}" data-tpl-width="{{ m.w }}" data-tpl-height="{{ m.h }}" viewBox="0 0 420 300" style="overflow:visible;filter:drop-shadow(0 16px 22px rgba(0,0,0,.5));transition:width .5s,height .5s" aria-hidden="true">
+<defs><clipPath id="sEyeL"><ellipse cx="138" cy="150" rx="40" ry="58"/></clipPath><clipPath id="sEyeR"><ellipse cx="282" cy="146" rx="40" ry="58"/></clipPath></defs>
+<polygon points="0,6 420,0 414,300 6,294" fill="#2A292A"/><polygon points="0,6 420,0 386,30 34,36" fill="#4B494B"/><polygon points="0,6 34,36 40,262 6,294" fill="#3A383A"/><polygon points="420,0 414,300 380,264 386,30" fill="#262526"/><polygon points="6,294 40,262 380,264 414,300" fill="#1C1B1C"/><polygon points="34,36 386,30 380,264 40,262" fill="#353335"/>
+<g stroke="#4E4C4E" stroke-width="2" stroke-linecap="round" fill="none"><path d="M70 60 l22 -6 M330 52 l26 10 M60 230 l18 4 M352 236 l-20 8 M210 58 l14 2"/></g>
+<g data-tpl-transform="{{ m.browL }}"><polygon points="92,70 176,62 178,74 150,77 148,82 94,84" fill="#1E1D1E"/></g>
+<g data-tpl-transform="{{ m.browR }}"><polygon points="242,58 328,64 326,78 272,74 270,79 244,72" fill="#1E1D1E"/></g>
+<ellipse cx="138" cy="150" rx="46" ry="64" fill="#1E1D1E"/><ellipse cx="282" cy="146" rx="46" ry="64" fill="#1E1D1E"/>
+<g clip-path="url(#sEyeL)"><ellipse cx="138" cy="150" rx="40" ry="58" fill="#E2703F"/><path data-tpl-transform="translate({{ m.ex }} {{ m.ey }})" d="M126 128 L126 168 L136 158 L143 174 L150 171 L143 155 L156 155 Z" fill="#1E1D1E"/><rect x="90" y="88" width="100" data-tpl-height="{{ m.lid }}" fill="#2A292A"/><rect x="90" data-tpl-y="{{ m.lowY }}" width="100" height="60" fill="#2A292A"/></g>
+<g clip-path="url(#sEyeR)"><ellipse cx="282" cy="146" rx="40" ry="58" fill="#E2703F"/><path data-tpl-transform="translate({{ m.ex }} {{ m.ey }})" d="M270 124 L270 164 L280 154 L287 170 L294 167 L287 151 L300 151 Z" fill="#1E1D1E"/><rect x="234" y="84" width="100" data-tpl-height="{{ m.lid }}" fill="#2A292A"/><rect x="234" data-tpl-y="{{ m.lowY }}" width="100" height="60" fill="#2A292A"/></g>
+<path data-tpl-d="{{ m.mouth }}" fill="none" stroke="#1E1D1E" stroke-width="12" stroke-linejoin="miter" stroke-linecap="square"/>
+</svg></div>
+<h1 class="h px"><dc-if data-if="isLogin" hidden><span>W</span><span>e</span><span>l</span><span>c</span><span>o</span><span>m</span><span>e</span> <span>b</span><span>a</span><span>c</span><span>k</span><span class="o">.</span></dc-if><dc-if data-if="isSignup" hidden><span>M</span><span>e</span><span>e</span><span>t</span> <span class="o">R</span><span class="o f1">e</span><span class="o">m</span><span class="o">y</span><span class="o">.</span></dc-if></h1>
+<p class="sub"><span data-t="leftSub"></span></p>
+<ul class="perks"><li>Mortal is free: 2 hours of Remy a day</li><li>No card needed to start</li></ul>
+</div>
+<div class="card win">
+<div class="tb" aria-hidden="true"><i></i><i></i><i></i><span><span data-t="winTitle"></span></span></div>
+<div class="cardin">
+<dc-if data-if="st.form" hidden>
+<div class="tabs" role="tablist"><button type="button" role="tab" data-tpl-class="{{ tabSign }}" data-on-click="toSignup">Sign up</button><button type="button" role="tab" data-tpl-class="{{ tabLog }}" data-on-click="toLogin">Log in</button></div>
+<button type="button" class="gbtn" data-on-click="google"><svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>Continue with Google</button>
+<div class="or"><span>or with email</span></div>
+<form data-on-submit="submit" style="display:flex;flex-direction:column;gap:14px">
+<dc-if data-if="isSignup" hidden><div><label class="lbl" for="su-name">Your name</label><input id="su-name" class="inp" autocomplete="name" placeholder="What should Remy call you?" data-on-input="setName"></div></dc-if>
+<div><label class="lbl" for="su-email">Email</label><input id="su-email" class="inp" type="email" autocomplete="email" placeholder="you@example.com" data-on-input="setEmail"></div>
+<button type="submit" data-tpl-class="btn {{ sendCls }}" style="width:100%;margin-top:4px">Email me a code</button>
+</form>
+<p class="fine" aria-live="polite" style="color:#F08A5D;margin-top:12px"><span data-t="err"></span></p>
+<p class="fine">No passwords. We email you a code each time.<br>By continuing you agree to the <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.</p>
+</dc-if>
+<dc-if data-if="st.code" hidden>
+<div class="rise">
+<h2 style="margin:6px 0 0;font-size:28px;letter-spacing:-.03em">Check your email.</h2>
+<p class="sub" style="margin:10px auto 0;font-size:16px">We sent a 6-digit code to <b style="color:#F2EFEA"><span data-t="emailShown"></span></b>.</p>
+<label class="lbl" for="su-code" style="margin-top:22px;text-align:center">Code</label>
+<input id="su-code" class="inp code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="······" data-on-input="setCode">
+<p class="fine" aria-live="polite" style="color:#F08A5D"><span data-t="err"></span></p>
+<p class="fine"><button type="button" class="link" data-on-click="resend"><span data-t="resendLabel"></span></button> · <button type="button" class="link" data-on-click="restart">Change email</button></p>
+</div>
+</dc-if>
+<dc-if data-if="st.done" hidden>
+<div class="rise">
+<h2 style="margin:6px 0 0;font-size:28px;letter-spacing:-.03em">You're in, <span data-t="nameShown"></span>.</h2>
+<p class="sub" style="margin:10px auto 0;font-size:16px"><span data-t="doneSub"></span></p>
+<div class="prompt" role="img" aria-label="Your browser asks to open Tandem"><b>Open Tandem?</b><span>This site wants to open the Tandem app.</span><div class="pb"><i>Open Tandem</i><i>Cancel</i></div></div>
+<div class="open"><a class="btn" href="[APP OPEN LINK]" data-cfgtpl-href="[APP OPEN LINK]">Open Tandem</a><a class="btn2" href="/download">I don't have it yet: download</a></div>
+<p class="fine">Nothing happened? You can close this tab and open Tandem from the Start menu.</p>
+</div>
+</dc-if>
+</div>
+</div>
+</main>
+<footer style="position:relative;padding:30px 32px 40px;border-top:1px solid #3E3C3E;display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;font-size:14px;font-weight:600"><span style="color:#A8A4A0">© 2026 <span data-cfg="COMPANY_NAME">[COMPANY NAME]</span></span><span style="display:flex;gap:22px"><a class="hx" href="/" style="text-decoration:none">Home</a><a class="hx" href="/terms" style="text-decoration:none">Terms</a><a class="hx" href="/privacy" style="text-decoration:none">Privacy</a></span></footer>
+</div>
+<script src="/assets/tandem-dc.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="/assets/signup.js"></script>
+</body>
+</html>

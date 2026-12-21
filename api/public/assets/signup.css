@@ -1,0 +1,54 @@
+body{margin:0;background:#2C2B2C}
+*{box-sizing:border-box}
+a{color:#F2EFEA}a:hover{color:#E2703F}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.px span{display:inline}.px span:hover,.hx:hover{font-family:'Pixelify Sans',monospace}
+.px .f1{animation:flick 5s steps(1) infinite}@keyframes flick{0%{font-family:'Pixelify Sans',monospace}12%,100%{font-family:inherit}}
+.o{color:#E2703F}
+.mono{font-family:'Geist Mono',monospace;font-size:12px;color:#A8A4A0}
+
+.hdr{position:relative;z-index:5;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.logo{background:#111011;text-decoration:none;font-family:'Bricolage Grotesque',sans-serif;font-weight:800;font-size:36px;letter-spacing:-0.03em;padding:6px 24px 10px;line-height:1.2}
+.nav{margin-top:12px;background:#111011;box-shadow:0 0 0 3px #2C2B2C,0 0 0 5px #E8E4DE;display:flex;gap:4px;padding:4px 10px;font-weight:700;font-size:17px}
+.nav a{text-decoration:none;padding:9px 12px}
+.dl{margin:12px 12px 0 0;box-shadow:0 0 0 3px #2C2B2C,0 0 0 5px #E8E4DE}.dl a{display:block;background:#E2703F;color:#1A191A;text-decoration:none;font-weight:700;font-size:17px;padding:13px 20px}
+.bgword{position:absolute;left:0;right:0;bottom:-20px;text-align:center;font-family:'Bricolage Grotesque',sans-serif;font-weight:800;font-size:clamp(120px,26vw,400px);line-height:.8;letter-spacing:-.05em;color:#1E1D1E;white-space:nowrap;pointer-events:none}
+.h{margin:14px 0 0;font-weight:800;font-size:clamp(34px,6vw,64px);letter-spacing:-.05em;line-height:1;color:#FFFFFF}
+.sub{margin:14px 0 0;max-width:40ch;color:#A8A4A0;font-size:17px;line-height:1.55}
+.fine{margin:18px 0 0;font-size:13px;color:#A8A4A0}.fine a{color:#D8D4CE}
+.btn{background:#E2703F;color:#1A191A;border:0;font:700 17px 'Schibsted Grotesk',sans-serif;padding:13px 28px;min-height:52px;cursor:pointer;box-shadow:0 0 0 3px #1A191A,0 0 0 5px #E8E4DE;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+.btn:hover{background:#F08A5D;color:#1A191A;font-family:'Pixelify Sans',monospace}.btn.off{opacity:.35;pointer-events:none}
+.btn2{background:#111011;color:#F2EFEA;border:0;font:700 16px 'Schibsted Grotesk',sans-serif;padding:12px 20px;min-height:50px;cursor:pointer;box-shadow:0 0 0 3px #1A191A,0 0 0 5px #6B696B;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+.btn2:hover{color:#F2EFEA;font-family:'Pixelify Sans',monospace;box-shadow:0 0 0 3px #1A191A,0 0 0 5px #E8E4DE}
+.gbtn{display:flex;align-items:center;justify-content:center;gap:12px;min-height:52px;width:100%;background:#F2EFEA;color:#111011;border:0;font:700 16px 'Schibsted Grotesk',sans-serif;cursor:pointer;box-shadow:0 0 0 3px #1A191A,0 0 0 5px #E8E4DE}
+.gbtn:hover{font-family:'Pixelify Sans',monospace}
+.or{display:flex;align-items:center;gap:10px;color:#A8A4A0;font-size:13px;margin:18px 0}.or::before,.or::after{content:"";flex:1;height:1px;background:#3E3C3E}
+.inp{width:100%;min-height:52px;padding:0 16px;background:#111011;border:0;box-shadow:0 0 0 1px #5A585A;color:#F2EFEA;font:500 16px 'Schibsted Grotesk',sans-serif}
+.inp:focus{outline:none;box-shadow:0 0 0 2px #E2703F}
+.lbl{display:block;text-align:left;font-weight:700;font-size:14px;margin:0 0 6px}
+.win{background:#1A191A;background-image:radial-gradient(#2E2D2E 1px,transparent 1px);background-size:18px 18px;border:1px solid #5A585A;border-radius:10px;box-shadow:0 30px 70px rgba(0,0,0,.55)}
+.tb{display:flex;align-items:center;gap:6px;padding:9px 12px;border-bottom:1px solid #3E3C3E;background:#1E1D1E;border-radius:10px 10px 0 0}
+.tb i{width:10px;height:10px;border-radius:50%;background:#6B696B}.tb i:first-child{background:#E2703F}.tb span{margin-left:auto;font-family:'Geist Mono',monospace;font-size:12px;color:#A8A4A0}
+.rise{animation:rise .4s cubic-bezier(.2,.9,.2,1) both}@keyframes rise{from{transform:translateY(14px) scale(.96);opacity:0}}
+.bob{animation:bob 3s ease-in-out infinite}@keyframes bob{50%{transform:translateY(-6px) rotate(-1deg)}}
+.bub{display:inline-block;padding:9px 15px;font-weight:700;font-size:15px;line-height:1.4;text-align:left;background:#2C2B2C;color:#F2EFEA;box-shadow:0 0 0 2px #E2703F,4px 4px 0 #111011}
+@media (max-width:760px){.nav{display:none}.logo{font-size:28px;padding:6px 16px 8px}.dl a{padding:11px 16px;font-size:15px}}
+@media (prefers-reduced-motion: reduce){.px .f1,.rise,.bob{animation:none}}
+
+.shell{position:relative;display:flex;flex-wrap:wrap;gap:56px;align-items:center;justify-content:center;max-width:1200px;margin:0 auto;padding:80px 32px 200px}
+.left{flex:1 1 420px;min-width:0}
+.card{flex:0 1 460px;width:100%}
+.cardin{padding:28px 30px 30px;text-align:center}
+.tabs{display:flex;background:#111011;box-shadow:0 0 0 1px #5A585A;margin-bottom:22px}
+.tabs button{flex:1;min-height:46px;background:none;border:0;color:#A8A4A0;font:700 15px 'Schibsted Grotesk',sans-serif;cursor:pointer}
+.tabs button.on{background:#E2703F;color:#111011}.tabs button:hover{font-family:'Pixelify Sans',monospace}
+.perks{list-style:none;padding:0;margin:28px 0 0;display:flex;flex-direction:column;gap:12px}
+.perks li{display:flex;gap:12px;align-items:baseline;color:#D8D4CE;font-size:17px}.perks li::before{content:"";flex:none;width:10px;height:10px;background:#E2703F;transform:translateY(-2px)}
+.code{text-align:center;font:700 30px 'Geist Mono',monospace;letter-spacing:.4em}
+.link{background:none;border:0;padding:4px;color:#D8D4CE;text-decoration:underline;font:inherit;cursor:pointer}.link:hover{color:#E2703F}
+.open{display:flex;flex-direction:column;gap:14px;margin-top:22px}
+.prompt{margin-top:18px;text-align:left;background:#F2EFEA;color:#1A191A;border-radius:6px;padding:14px 16px;box-shadow:0 14px 30px rgba(0,0,0,.4)}
+.prompt b{display:block;font-size:15px}.prompt span{font-size:13px;color:#5A585A}
+.prompt .pb{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+.prompt .pb i{font-style:normal;font-size:13px;font-weight:700;padding:6px 12px;background:#E8E4DE}.prompt .pb i:first-child{background:#E2703F;color:#111011}
+@media (max-width:760px){.shell{padding:40px 16px 160px;gap:30px}.cardin{padding:22px 18px 24px}.left{text-align:left}.perks li{font-size:16px}}
