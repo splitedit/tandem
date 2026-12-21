@@ -1,4 +1,5 @@
 {
+  "cleanUrls": true,
   "rewrites": [
     {
       "source": "/api/decide",
@@ -11,6 +12,18 @@
     {
       "source": "/api/live-voice",
       "destination": "/api/tools?route=live"
+    },
+    {
+      "source": "/api/site-config",
+      "destination": "/api/tools?route=site"
+    },
+    {
+      "source": "/api/download",
+      "destination": "/api/tools?route=download"
+    },
+    {
+      "source": "/api/waitlist",
+      "destination": "/api/tools?route=waitlist"
     }
   ]
 }

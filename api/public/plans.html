@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plans · Tandem</title>
+<meta name="description" content="Tandem is a voice helper for Windows that sees your screen and does the work. Say it, Remy does it.">
+<meta property="og:title" content="Plans · Tandem">
+<meta property="og:description" content="Tandem is a voice helper for Windows that sees your screen and does the work. Say it, Remy does it.">
+<meta name="theme-color" content="#2C2B2C">
+<link rel="icon" type="image/png" href="/remy-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,800&family=Schibsted+Grotesk:wght@500;600;700;800&family=Pixelify+Sans:wght@500;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/plans.css">
+<style>dc-if{display:contents}dc-if[hidden]{display:none!important}</style>
+</head>
+<body>
+<div style="font-family:'Schibsted Grotesk',system-ui,sans-serif;color:#F2EFEA;background:#2C2B2C;font-size:17px;line-height:1.5;overflow:hidden;position:relative;min-height:100vh">
+<div class="desk">
+<div class="bgword" aria-hidden="true">upgrade</div>
+<div class="dim" aria-hidden="true"></div>
+<div class="modal win rise" role="dialog" aria-labelledby="pw-h">
+<div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>tandem · plans</span></div>
+<div class="mhead">
+<div style="flex:none"><svg id="sRemy" data-tpl-class="{{ m.cls }}" width="84" height="60" viewBox="0 0 420 300" style="overflow:visible;filter:drop-shadow(0 16px 22px rgba(0,0,0,.5));transition:width .5s,height .5s" aria-hidden="true">
+<defs><clipPath id="sEyeL"><ellipse cx="138" cy="150" rx="40" ry="58"/></clipPath><clipPath id="sEyeR"><ellipse cx="282" cy="146" rx="40" ry="58"/></clipPath></defs>
+<polygon points="0,6 420,0 414,300 6,294" fill="#2A292A"/><polygon points="0,6 420,0 386,30 34,36" fill="#4B494B"/><polygon points="0,6 34,36 40,262 6,294" fill="#3A383A"/><polygon points="420,0 414,300 380,264 386,30" fill="#262526"/><polygon points="6,294 40,262 380,264 414,300" fill="#1C1B1C"/><polygon points="34,36 386,30 380,264 40,262" fill="#353335"/>
+<g stroke="#4E4C4E" stroke-width="2" stroke-linecap="round" fill="none"><path d="M70 60 l22 -6 M330 52 l26 10 M60 230 l18 4 M352 236 l-20 8 M210 58 l14 2"/></g>
+<g data-tpl-transform="{{ m.browL }}"><polygon points="92,70 176,62 178,74 150,77 148,82 94,84" fill="#1E1D1E"/></g>
+<g data-tpl-transform="{{ m.browR }}"><polygon points="242,58 328,64 326,78 272,74 270,79 244,72" fill="#1E1D1E"/></g>
+<ellipse cx="138" cy="150" rx="46" ry="64" fill="#1E1D1E"/><ellipse cx="282" cy="146" rx="46" ry="64" fill="#1E1D1E"/>
+<g clip-path="url(#sEyeL)"><ellipse cx="138" cy="150" rx="40" ry="58" fill="#E2703F"/><path data-tpl-transform="translate({{ m.ex }} {{ m.ey }})" d="M126 128 L126 168 L136 158 L143 174 L150 171 L143 155 L156 155 Z" fill="#1E1D1E"/><rect x="90" y="88" width="100" data-tpl-height="{{ m.lid }}" fill="#2A292A"/><rect x="90" data-tpl-y="{{ m.lowY }}" width="100" height="60" fill="#2A292A"/></g>
+<g clip-path="url(#sEyeR)"><ellipse cx="282" cy="146" rx="40" ry="58" fill="#E2703F"/><path data-tpl-transform="translate({{ m.ex }} {{ m.ey }})" d="M270 124 L270 164 L280 154 L287 170 L294 167 L287 151 L300 151 Z" fill="#1E1D1E"/><rect x="234" y="84" width="100" data-tpl-height="{{ m.lid }}" fill="#2A292A"/><rect x="234" data-tpl-y="{{ m.lowY }}" width="100" height="60" fill="#2A292A"/></g>
+<path data-tpl-d="{{ m.mouth }}" fill="none" stroke="#1E1D1E" stroke-width="12" stroke-linejoin="miter" stroke-linecap="square"/>
+</svg></div>
+<div style="flex:1 1 260px"><h1 id="pw-h" class="px"><span data-t="title"></span></h1><p><span data-t="subtitle"></span></p></div>
+<div class="tog" role="group" aria-label="Billing"><button type="button" data-tpl-class="{{ tYear }}" data-on-click="yearly">Yearly <small>save <span data-t="save"></span>%</small></button><button type="button" data-tpl-class="{{ tMonth }}" data-on-click="monthly">Monthly</button></div>
+<a class="close" href="/" aria-label="Close" style="display:flex;align-items:center;justify-content:center;text-decoration:none">×</a>
+</div>
+<dc-if data-if="isLimit" hidden>
+<div class="limit"><b>Your 2 Mortal hours are used up for today.</b><div class="meter" aria-hidden="true"><div></div></div><span>Resets in <span data-t="reset"></span></span></div>
+</dc-if>
+<div class="cards">
+<div class="pc"><h2>Mortal</h2><p class="tl">See what Remy can do</p><p class="price">$0</p><p class="bill">Free for everyone</p><a class="btn2" href="/download"><span data-t="mortalCta"></span></a>
+<ul><li>2 hours of use a day</li><li>One agent at a time</li><li>Instant answers about your screen</li><li>Learns your apps as you go</li></ul></div>
+<div class="pc god"><span class="badge">most picked</span><h2>God</h2><p class="tl">Remy, all day, every app</p><p class="price">$<span data-t="godPrice"></span><small>/mo</small></p><p class="bill"><span data-t="godBill"></span></p><a class="btn" href="[GOD CHECKOUT LINK]" data-cfgtpl-href="[GOD CHECKOUT LINK]">Unlock God mode</a>
+<p class="inc">Everything in Mortal, plus:</p><ul><li>Unlimited hours</li><li>Several agents at once, in different apps</li><li>Web research and summaries</li><li>Fast Chrome for every site</li><li>Your own word list, synced</li></ul></div>
+<div class="pc"><h2>Celestials</h2><p class="tl">For teams who'd rather talk than click</p><p class="price" style="font-size:38px;margin-top:22px">Let's talk</p><p class="bill">Priced for your team</p><a class="btn2" href="mailto:[CONTACT EMAIL]?subject=Tandem%20Celestials" data-cfgtpl-href="mailto:[CONTACT EMAIL]?subject=Tandem%20Celestials">Talk to us</a>
+<p class="inc">Everything in God, plus:</p><ul><li>Shared know-how about your team’s apps</li><li>One bill for everyone</li><li>Priority support</li><li>Help setting it up</li></ul></div>
+</div>
+<div class="mfoot"><span><b>Cancel any time.</b> You keep God until the end of the period you paid for.</span><span>Payments by <span data-cfg="PAYMENT_PROVIDER">[PAYMENT PROVIDER]</span> · <a href="/terms">Terms</a></span></div>
+</div>
+</div>
+</div>
+<script src="/assets/tandem-dc.js"></script>
+<script src="/assets/plans.js"></script>
+</body>
+</html>
