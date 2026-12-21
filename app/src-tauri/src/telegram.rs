@@ -65,12 +65,88 @@ pub fn notify(text: &str) {
 }
 
 /// Starts listening to the bot, if a token is set.
+/// Where a bot linked from the app's Settings is kept (Windows Credential Manager): "token|chat".
+const VAULT_NAME: &str = "TandemApp/telegram";
+
+/// True once a bot is linked to a chat.
+pub fn linked() -> bool {
+    BOT.get().map(|b| b.1 != 0).unwrap_or(false)
+}
+
 pub fn start(app: AppHandle, shared: Arc<Shared>) {
-    let token = shared.cfg.telegram_token.trim().to_string();
+    let (mut token, mut chat) = (shared.cfg.telegram_token.trim().to_string(), shared.cfg.telegram_chat);
+    if token.is_empty() {
+        if let Some(saved) = crate::vault::read_named(VAULT_NAME) {
+            if let Some((t, c)) = saved.split_once('|') {
+                token = t.to_string();
+                chat = c.parse().unwrap_or(0);
+            }
+        }
+    }
     if token.is_empty() {
         return;
     }
-    let chat = shared.cfg.telegram_chat;
+    run_bot(app, shared, token, chat);
+}
+
+/// "Link" in the app's Settings: checks the bot token, then waits (up to 10 minutes) for /start
+/// from your phone. That chat becomes the only one that can give jobs.
+pub fn link(app: AppHandle, shared: Arc<Shared>, token: &str) -> Result<(), String> {
+    let token = token.trim().to_string();
+    let shape = token.split_once(':').map(|(a, b)| !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()) && b.len() >= 30
+        && b.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(false);
+    if !shape {
+        return Err("That doesn't look like a bot token. Copy the whole token BotFather sent.".into());
+    }
+    if BOT.get().is_some() {
+        return Err("A bot is already linked. Restart Tandem to link a different one.".into());
+    }
+    let c = client(20).ok_or("No network")?;
+    let me = c.get(url(&token, "getMe")).send().and_then(|r| r.error_for_status()).and_then(|r| r.json::<Value>());
+    if me.is_err() {
+        return Err("Telegram didn't accept that token. Check it and try again.".into());
+    }
+    std::thread::spawn(move || {
+        let Some(c) = client(60) else { return };
+        let started = std::time::Instant::now();
+        let mut offset: i64 = 0;
+        while started.elapsed() < Duration::from_secs(600) {
+            let r = c
+                .get(url(&token, "getUpdates"))
+                .query(&[("timeout", "30".to_string()), ("offset", offset.to_string())])
+                .send()
+                .and_then(|r| r.json::<Value>());
+            let Ok(v) = r else {
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            };
+            for u in v["result"].as_array().cloned().unwrap_or_default() {
+                offset = offset.max(u["update_id"].as_i64().unwrap_or(0) + 1);
+                let m = &u["message"];
+                if m["text"].as_str().map(|t| t.trim().starts_with("/start")).unwrap_or(false) {
+                    let chat = m["chat"]["id"].as_i64().unwrap_or(0);
+                    if chat == 0 {
+                        continue;
+                    }
+                    crate::vault::save(VAULT_NAME, &format!("{token}|{chat}"));
+                    // Skip the /start just read.
+                    let _ = c.get(url(&token, "getUpdates")).query(&[("offset", offset.to_string()), ("timeout", "0".to_string())]).send();
+                    send_to(&token, chat, "Linked. Send me a job in plain words and I'll do it on your PC and reply here.");
+                    crate::ui::pill(&app, "done", "Telegram is linked. Message your bot to give Remy a job.".to_string(), 0);
+                    run_bot(app.clone(), shared.clone(), token.clone(), chat);
+                    if let Some(a) = crate::hover::app() {
+                        crate::hover::account_changed(&a);
+                    }
+                    return;
+                }
+            }
+        }
+        crate::ui::pill(&app, "error", "Telegram wasn't linked: no /start came from your bot. Try Link again.".to_string(), 0);
+    });
+    Ok(())
+}
+
+fn run_bot(app: AppHandle, shared: Arc<Shared>, token: String, chat: i64) {
     let _ = BOT.set((token.clone(), chat));
     if chat == 0 {
         crate::live::note("Telegram: bot token found but no telegram_chat yet. Send your bot a message; your chat id will show here.");

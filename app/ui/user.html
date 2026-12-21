@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tandem</title>
+<link rel="stylesheet" href="./tdm.css">
+<link rel="stylesheet" href="./user.css">
+</head>
+<body>
+<div class="bgword" aria-hidden="true">tandem</div>
+
+<!-- ============ Remy's panel (full view) ============ -->
+<main class="panel" id="panel" hidden>
+  <header class="ph">
+    <div class="face" id="panFace"></div>
+    <div style="flex:1;min-width:0"><h1 id="hello">Hi.</h1>
+      <div class="meter" id="meter"><span id="mPlan">Mortal</span><div class="bar"><div id="mBar" style="width:0%"></div></div><span id="mLeft"></span></div></div>
+    <button type="button" class="ib" id="minimize" aria-label="Hide this window" title="Hide (Remy keeps listening)">×</button>
+  </header>
+  <nav class="tabs" role="tablist" aria-label="Remy">
+    <button type="button" role="tab" data-tab="chat" class="on" aria-selected="true">Chat</button>
+    <button type="button" role="tab" data-tab="agents" aria-selected="false">Agents</button>
+    <button type="button" role="tab" data-tab="saved" aria-selected="false">Remembered</button>
+    <button type="button" role="tab" data-tab="set" aria-selected="false">Settings</button>
+  </nav>
+
+  <section class="pb" id="t-chat" role="tabpanel" aria-label="Chat">
+    <div id="chat" aria-live="polite"></div>
+  </section>
+
+  <section class="pb" id="t-agents" role="tabpanel" aria-label="Agents" hidden>
+    <div class="sec"><h3>running now</h3><div id="running"></div></div>
+    <div class="sec"><h3>on a schedule</h3><div id="sched"></div>
+      <div style="margin-top:12px"><button type="button" class="btn2" id="newAgent">+ New scheduled agent</button></div>
+      <form class="newform rise" id="agentForm" hidden autocomplete="off">
+        <label>Name<input id="agName" maxlength="60" placeholder="Morning inbox" required></label>
+        <label>What should it do?<textarea id="agJob" maxlength="2000" rows="3" placeholder="Read my new email and list what needs a reply" required></textarea></label>
+        <label>When<select id="agWhen" class="sel">
+          <option value="weekdays 08:30">Weekdays at 8:30</option><option value="daily 09:00">Every day at 9:00</option>
+          <option value="friday 17:00">Fridays at 17:00</option><option value="monday 10:00">Mondays at 10:00</option>
+          <option value="every 2 hours">Every 2 hours</option><option value="every 30 minutes">Every 30 minutes</option>
+          <option value="manual">Only when I say</option></select></label>
+        <div style="display:flex;gap:8px;margin-top:4px"><button type="submit" class="btn">Save agent</button><button type="button" class="btn2" id="agCancel">Cancel</button></div>
+        <p class="err" id="agErr"></p>
+      </form>
+    </div>
+  </section>
+
+  <section class="pb" id="t-saved" role="tabpanel" aria-label="Remembered" hidden>
+    <div class="sec"><h3>things remy remembers</h3><div id="notes"></div></div>
+    <div class="sec"><h3>saved workflows</h3><div id="flows"></div></div>
+    <form class="inbar" id="remForm" style="padding:0;border:0" autocomplete="off"><label class="sr" for="rem">Something to remember</label><input id="rem" placeholder="What should Remy remember?" maxlength="300"><button type="submit" class="btn">Save</button></form>
+  </section>
+
+  <section class="pb" id="t-set" role="tabpanel" aria-label="Settings" hidden>
+    <div class="sec"><h3>talking</h3>
+      <div class="row"><div><b>Wake word "Remy"</b><small>Say it, then your request.</small></div><button type="button" class="tog" id="tgWake" aria-label="Wake word"></button></div>
+      <div class="row"><div><b>Hold the Windows key to talk</b><small>Works even when the wake word is off.</small></div><button type="button" class="tog" id="tgHold" aria-label="Hold the Windows key to talk"></button></div>
+      <div class="row"><div><b>Remy talks back</b><small>Off means short replies on screen only.</small></div><button type="button" class="tog" id="tgTalk" aria-label="Remy talks back"></button></div>
+    </div>
+    <div class="sec"><h3>safety</h3>
+      <div class="seg" role="group" aria-label="Safety mode"><button type="button" id="safeAsk">Ask before risky steps</button><button type="button" id="safeGo">Just do it</button></div>
+      <p class="note-s" id="safeNote"></p></div>
+    <div class="sec"><h3>privacy</h3>
+      <div class="row"><div><b>Send window pictures when needed</b><small>Only during a job. Close anything private first.</small></div><button type="button" class="tog" id="tgPics" aria-label="Window pictures"></button></div>
+      <div class="row"><div><b>Incognito shield</b><small>Remy won't look at private and incognito windows.</small></div><button type="button" class="tog" id="tgShield" aria-label="Incognito shield"></button></div>
+      <div class="row"><div><b>Keep a local activity log</b><small>Small previews on this PC only.</small></div><button type="button" class="tog" id="tgLog" aria-label="Activity log"></button></div>
+    </div>
+    <div class="sec"><h3>connected apps</h3>
+      <div class="row"><div><b>Telegram</b><small id="tgState">Message Remy from your phone and it does the job on this PC.</small></div><button type="button" class="btn2" id="tgOpen">Connect</button></div>
+      <div class="guide rise" id="tgGuide" hidden>
+        <p class="gt">Connect your own Telegram bot</p>
+        <ol><li>In Telegram, open <b>@BotFather</b> and send <span class="mono o">/newbot</span>.</li><li>Give it a name, then a username that ends in "bot".</li><li>BotFather replies with a token. Copy it and paste it below.</li><li>Open your new bot on your phone and send <span class="mono o">/start</span>. Remy links it to this PC.</li></ol>
+        <form class="inbar" id="tgForm" style="padding:12px 0 0;border:0" autocomplete="off"><label class="sr" for="tgBot">Bot token from BotFather</label><input id="tgBot" type="password" placeholder="Paste the bot token" autocomplete="off"><button type="submit" class="btn">Link</button></form>
+        <p class="err" id="tgErr"></p>
+        <p class="note-s">Then text your bot things like "open my downloads" from anywhere. Risky steps still wait for your yes in the chat, and only your Telegram account can control this PC.</p>
+      </div>
+      <div class="row"><div><b>Fast Chrome</b><small id="chromeState">Off</small></div><button type="button" class="btn2" id="chromeBtn">Set it up</button></div>
+    </div>
+    <div class="sec"><h3>plan</h3><div class="plan"><div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:16px" id="pName">Mortal</b><span class="pix" style="font-size:22px" id="pPrice">$0</span></div>
+      <div class="meter" style="margin:8px 0 12px"><div class="bar" style="width:100%;flex:1"><div id="pBar" style="width:0%"></div></div><span id="pLeft"></span></div>
+      <button type="button" class="btn" id="upgrade">Unlock God mode</button></div></div>
+    <div class="sec"><h3>account</h3><div class="row"><div><b id="aEmail">Not signed in</b><small id="aVer">Tandem</small></div><button type="button" class="btn2" id="signOut">Sign out</button></div></div>
+  </section>
+
+  <form class="inbar" id="msgForm" autocomplete="off">
+    <label class="sr" for="msg">Message Remy</label>
+    <input id="msg" placeholder='Type, or just say "Remy"' maxlength="2000">
+    <button type="button" class="ib on" id="micBtn" aria-label="Listening for Remy: on"></button>
+  </form>
+</main>
+
+<!-- ============ Setup (first run, and signing in) ============ -->
+<div class="stage" id="setup" hidden>
+  <div class="swin" role="dialog" aria-label="Tandem setup">
+    <div class="top">
+      <button type="button" id="sBack">‹ Back</button>
+      <div class="dots" id="dots" role="img"></div>
+      <button type="button" id="sSkip">Skip</button>
+    </div>
+    <div class="body">
+
+      <div class="scr" data-s="hello">
+        <div class="mwrap" id="helloFace"></div>
+        <h2 class="h px"><span>H</span><span>i</span><span>,</span> <span>I</span><span>'</span><span>m</span> <span class="o">R</span><span class="o f1">e</span><span class="o">m</span><span class="o">y</span><span class="o">.</span></h2>
+        <p class="sub">I live on your PC. You say what you want, I do the clicking. Setup takes about two minutes.</p>
+      </div>
+
+      <div class="scr" data-s="signin">
+        <div class="mwrap" id="signFace"></div>
+        <h2 class="h">Make your Tandem account.</h2>
+        <p class="sub">So your plan, your word list and what I've learned about your apps follow you to any PC.</p>
+        <div class="form">
+          <button type="button" class="gbtn" id="google"></button>
+          <div class="or"><span>or use your email</span></div>
+          <label class="sr" for="email">Email</label>
+          <input id="email" class="inp" type="email" placeholder="you@example.com" autocomplete="email" maxlength="254">
+        </div>
+        <p class="err" id="signErr" role="alert"></p>
+        <p class="fine" id="waitWeb" hidden>Finish signing in with Google in your browser. This screen moves on by itself. <button type="button" class="link" id="reopen">Open the page again</button></p>
+        <p class="fine">By continuing you agree to the <button type="button" class="link" data-site="terms">terms</button> and <button type="button" class="link" data-site="privacy">privacy policy</button>.</p>
+      </div>
+
+      <div class="scr" data-s="code">
+        <h2 class="h">Check your email.</h2>
+        <p class="sub">I sent a 6-digit code to <b style="color:#F2EFEA" id="emailShown"></b>. It works for 10 minutes.</p>
+        <label class="sr" for="code">Code</label>
+        <input id="code" class="inp code" inputmode="numeric" maxlength="6" placeholder="······" autocomplete="one-time-code">
+        <p class="err" id="codeErr" role="alert"></p>
+        <p class="fine"><button type="button" class="link" id="resend">Send a new code</button> · <button type="button" class="link" id="otherEmail">Use a different email</button></p>
+      </div>
+
+      <div class="scr" data-s="mic">
+        <h2 class="h">First, can I hear you?</h2>
+        <p class="sub">Say anything out loud. If the bars move, your mic works. Built-in and wired mics work best. Bluetooth ones can cut out.</p>
+        <div class="bars" id="bars" aria-hidden="true"></div>
+        <p class="vstat" id="micStat" aria-live="polite">Opening your microphone…</p>
+      </div>
+
+      <div class="scr" data-s="talk">
+        <h2 class="h">This is how you talk to me.</h2>
+        <p class="sub">Start with my name, then say what you want. No buttons. First, what should I call you?</p>
+        <div class="say"><span class="keycap">"Remy,"</span><span style="color:#A8A4A0;font-weight:600">then</span><div class="bub you on">"open YouTube and play something calm"</div></div>
+        <div class="form" style="width:min(320px,100%)"><label class="sr" for="name">Your name</label><input id="name" class="inp" placeholder="Your first name" maxlength="40" autocomplete="given-name"></div>
+        <div class="bub remy rise" id="nice" hidden></div>
+        <p class="vstat">You can also hold the Windows key and talk, or press Ctrl+Alt+Space to type.</p>
+      </div>
+
+      <div class="scr" data-s="curious">
+        <h2 class="h">I'm curious about you.</h2>
+        <p class="sub">So I know which apps to learn first.</p>
+        <div class="stack"><div class="bub remy rise" id="dealName"></div><div class="bub remy rise" style="animation-delay:.25s">You do the thinking. I do the clicking, typing and tab-switching.</div><div class="bub remy rise" style="animation-delay:.5s">Quick one: what eats most of your day?</div></div>
+        <div class="chips" id="eats"></div>
+        <label class="sr" for="eatsOther">Or type here</label><input id="eatsOther" class="ghost" placeholder="Or type here" maxlength="80">
+      </div>
+
+      <div class="scr" data-s="source">
+        <h2 class="h">How did you find Tandem?</h2>
+        <p class="sub">It's just me and a laptop. Knowing what worked helps a lot.</p>
+        <div class="chips" id="src"></div>
+      </div>
+
+      <div class="scr" data-s="lang">
+        <h2 class="h">Which language do you speak?</h2>
+        <p class="sub">The one you use every day. You can mix them.</p>
+        <label class="sr" for="langQ">Search languages</label><input id="langQ" class="inp search" placeholder="Search languages">
+        <div class="lrows" id="langs"></div>
+      </div>
+
+      <div class="scr" data-s="chrome">
+        <h2 class="h">Make Chrome fast.</h2>
+        <p class="sub">I can drive Chrome directly instead of by looking at it, which is about five times quicker on websites. Chrome shows one switch to turn on, and I point at it.</p>
+        <div class="row2" id="chromeAsk"><button type="button" class="btn" id="chromeGo">Set it up</button><button type="button" class="btn2" id="chromeSkip">Skip, use normal Chrome</button></div>
+        <p class="vstat" id="chromeStat" aria-live="polite"></p>
+      </div>
+
+      <div class="scr" data-s="charge">
+        <h2 class="h">You're always in charge.</h2>
+        <div class="rules">
+          <div class="rule"><b>Move your mouse.</b><span>I stop and hand it straight back.</span></div>
+          <div class="rule"><b>Say "cancel this".</b><span>Every agent stops, mid-job.</span></div>
+          <div class="rule"><b>Anything you can't undo, I ask first.</b><span>Deleting, installing, paying, sending.</span></div>
+          <div class="rule"><b>I don't type passwords or card numbers.</b><span>Those stay with you.</span></div>
+        </div>
+      </div>
+
+      <div class="scr" data-s="plans">
+        <h2 class="h">Pick your power.</h2>
+        <p class="sub">Start free. Upgrade when Remy is doing more of your day than you are.</p>
+        <div class="plans">
+          <button type="button" class="plan on" data-plan="mortal"><span class="pn">Mortal</span><span class="pp">$0</span><span class="pd">2 hours of use a day</span></button>
+          <button type="button" class="plan" data-plan="god"><span class="badge">popular</span><span class="pn">God</span><span class="pp">$16<small>/mo</small></span><span class="pd">Unlimited hours, several agents at once</span></button>
+          <button type="button" class="plan" data-plan="cel"><span class="pn">Celestials</span><span class="pp" style="font-size:28px">Let's talk</span><span class="pd">For teams. Shared know-how.</span></button>
+        </div>
+        <p class="fine"><button type="button" class="link" data-site="plans">Compare everything</button> · Cancel any time.</p>
+      </div>
+
+      <div class="scr" data-s="done">
+        <div class="mwrap" id="doneFace"></div>
+        <h2 class="h px" id="doneH"></h2>
+        <p class="sub">I'll sit in the corner of your screen. Say "Remy" whenever you need me.</p>
+        <p class="vstat">try saying <b style="color:#F2EFEA">"Remy, open YouTube and play something calm."</b></p>
+      </div>
+
+    </div>
+    <div class="foot"><button type="button" class="btn" id="sNext">Continue</button></div>
+  </div>
+</div>
+
+<script src="./tdm.js"></script>
+<script src="./user.js"></script>
+</body>
+</html>

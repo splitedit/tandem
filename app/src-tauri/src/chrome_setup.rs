@@ -82,6 +82,19 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
 }
 
 /// A Chrome job just fell back to screenshots: ask again, at most once a day.
+/// "Set it up" / "Redo setup" in the app: run the Chrome setup now, whatever was decided before.
+pub fn setup_now(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if !connected() {
+            run(&app);
+        } else {
+            set_state(true, now_secs());
+            ui::pill(&app, "done", "Chrome is already connected. Clicks in Chrome are fast.", 0);
+        }
+    });
+}
+
 pub fn nudge(app: &AppHandle) {
     // The debugging Chrome needs no switch: Tandem starts it itself.
     if crate::chrome_debug::on() {

@@ -1,5 +1,5 @@
 // Keeps the desktop app signed in (route=session, served at /api/session): POST { refresh_token }
-// returns a fresh { access_token, refresh_token, expires_in, email, plan, used, limit }. The app
+// returns a fresh { access_token, refresh_token, expires_in, email, name, plan, used, limit }. The app
 // sends its sign-in here instead of to Supabase, so it only ever knows Tandem's own server.
 'use strict';
 
@@ -36,14 +36,16 @@ module.exports = async (req, res) => {
     });
     if (!r.ok) return send(res, 401, { error: 'Your sign-in has expired. Sign in again.', reason: 'signed_out' });
     const t = await r.json();
+    const meta = (t.user && t.user.user_metadata) || {};
     const user = { id: t.user && t.user.id, email: (t.user && t.user.email) || '' };
+    const name = String(meta.name || meta.full_name || '').trim().split(/\s+/)[0] || '';
     let s = { plan: 'mortal', used: 0, limit: auth.limitSeconds() };
     if (user.id) {
       try { s = await auth.standing(user, true); } catch (e) {}
     }
     return send(res, 200, {
       access_token: t.access_token, refresh_token: t.refresh_token, expires_in: t.expires_in,
-      email: user.email, plan: s.plan, used: s.used, limit: s.limit,
+      email: user.email, name, plan: s.plan, used: s.used, limit: s.limit,
     });
   } catch (e) {
     return send(res, 502, { error: 'That didn\u2019t work. Try again.' });

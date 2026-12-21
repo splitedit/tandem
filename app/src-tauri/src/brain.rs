@@ -87,7 +87,7 @@ pub fn local_now() -> String {
 pub const NO_KEY: &str = "This copy of Tandem can't reach its server. Download Tandem again from the website and reinstall it.";
 
 /// Shown while the public app is not signed in yet (auth.rs opens the sign-in page).
-pub const SIGNED_OUT: &str = "Sign in to start: finish signing in on the page that opened in your browser.";
+pub const SIGNED_OUT: &str = "Sign in to start: Tandem's window is open on the sign-in step.";
 
 /// The full address for a server path. The address comes from server.rs, so a domain move the
 /// server announced is followed right away.
@@ -96,6 +96,7 @@ fn url(_cfg: &Config, path: &str) -> Result<String, String> {
         return Err(NO_KEY.into());
     }
     if !crate::auth::signed_in() {
+        crate::auth::need_sign_in();
         return Err(SIGNED_OUT.into());
     }
     if !matches!(path, "/api/memory" | "/api/voice-token") {

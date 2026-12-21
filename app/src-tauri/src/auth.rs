@@ -2,9 +2,9 @@
 // account (from the website), and every server call carries that sign-in. The admin app (built
 // with the "admin" feature, only published privately) sends the admin key instead.
 //
-// Signing in: the app makes a long random code, opens the website's sign-up page with it, and
-// asks the server every two seconds whether that page has handed over a sign-in (server route
-// /api/handoff). The sign-in is kept in Windows Credential Manager (not in Tandem's files) and
+// Signing in happens on the app's own setup screen: an email code (server route /api/otp), or
+// Google, which opens the website's sign-up page with a long random code; the app then asks the
+// server every two seconds whether that page has handed over a sign-in (server route /api/handoff). The sign-in is kept in Windows Credential Manager (not in Tandem's files) and
 // refreshed through Tandem's own server (/api/session), so the app never talks to Supabase.
 //
 // Usage: while Remy is working, the app reports the time to /api/usage. When the free plan's
@@ -69,6 +69,19 @@ mod mode {
     pub fn start() {}
     pub fn signed_out() {}
     pub fn limit_reached() {}
+    pub fn account() -> serde_json::Value {
+        serde_json::json!({ "signed_in": true, "admin": true, "plan": "admin" })
+    }
+    pub fn sign_in_web(_google: bool) {}
+    pub fn email_send(_email: &str) -> Result<(), String> {
+        Err("Not in the admin app.".into())
+    }
+    pub fn email_verify(_email: &str, _code: &str) -> Result<(), String> {
+        Err("Not in the admin app.".into())
+    }
+    pub fn sign_out() {}
+    pub fn need_sign_in() {}
+    pub fn note_usage(_used: u64, _limit: u64) {}
 }
 
 #[cfg(not(feature = "admin"))]
@@ -97,7 +110,20 @@ mod mode {
         refresh_token: String,
         #[serde(default)]
         expires_in: u64,
+        #[serde(default)]
+        email: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        plan: String,
+        #[serde(default)]
+        used: u64,
+        #[serde(default)]
+        limit: u64,
     }
+
+    /// Who is signed in, for the app's screens: email, first name, plan and today's use.
+    static ACCOUNT: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
     fn client() -> Option<reqwest::blocking::Client> {
         reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().ok()
@@ -122,13 +148,103 @@ mod mode {
             return Err("no session".into());
         }
         crate::vault::save(VAULT_NAME, &f.refresh_token);
+        let was = SESSION.lock().map(|g| g.as_ref().map(|s| !s.access.is_empty()).unwrap_or(false)).unwrap_or(false);
+        *ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::json!({
+            "email": f.email, "name": f.name, "plan": if f.plan.is_empty() { "mortal".to_string() } else { f.plan.clone() },
+            "used": f.used, "limit": f.limit,
+        }));
         *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Session {
             access: f.access_token,
             refresh: f.refresh_token,
             until: Instant::now() + Duration::from_secs(f.expires_in.clamp(60, 24 * 3600)),
         });
+        if !was {
+            changed();
+        }
         Ok(())
     }
+
+    fn changed() {
+        if let Some(app) = APP.get() {
+            crate::hover::account_changed(app);
+        }
+    }
+
+    /// What the app's screens show about the account.
+    pub fn account() -> serde_json::Value {
+        let mut v = ACCOUNT.lock().ok().and_then(|a| a.clone()).unwrap_or_else(|| serde_json::json!({}));
+        v["signed_in"] = serde_json::json!(signed_in());
+        v["signing_in"] = serde_json::json!(SIGNING_IN.load(Ordering::SeqCst));
+        v
+    }
+
+    /// The server's latest count of today's use.
+    pub fn note_usage(used: u64, limit: u64) {
+        if let Ok(mut a) = ACCOUNT.lock() {
+            if let Some(v) = a.as_mut() {
+                v["used"] = serde_json::json!(used);
+                v["limit"] = serde_json::json!(limit);
+            }
+        }
+        changed();
+    }
+
+    /// Sends a 6-digit sign-in code to this email (route /api/otp).
+    pub fn email_send(email: &str) -> Result<(), String> {
+        let c = client().ok_or("No network")?;
+        let r = c
+            .post(format!("{}/api/otp", crate::server::base()))
+            .json(&serde_json::json!({ "email": email.trim() }))
+            .send()
+            .map_err(|_| "Can't reach Tandem. Check your internet connection.".to_string())?;
+        let ok = r.status().is_success();
+        let v: serde_json::Value = r.json().unwrap_or_default();
+        if ok {
+            Ok(())
+        } else {
+            Err(v["error"].as_str().unwrap_or("Couldn't send the code. Try again.").to_string())
+        }
+    }
+
+    /// Checks the emailed code and signs in with it.
+    pub fn email_verify(email: &str, code: &str) -> Result<(), String> {
+        let c = client().ok_or("No network")?;
+        let r = c
+            .post(format!("{}/api/otp", crate::server::base()))
+            .json(&serde_json::json!({ "email": email.trim(), "code": code.trim() }))
+            .send()
+            .map_err(|_| "Can't reach Tandem. Check your internet connection.".to_string())?;
+        let ok = r.status().is_success();
+        let v: serde_json::Value = r.json().unwrap_or_default();
+        if !ok {
+            return Err(v["error"].as_str().unwrap_or("That code didn't work.").to_string());
+        }
+        let t = v["refresh_token"].as_str().ok_or("That code didn't work. Send a new code.")?;
+        refresh_with(t).map_err(|_| "Signed in, but Tandem couldn't start your session. Try again.".to_string())
+    }
+
+    /// Signs out on this PC: forgets the saved sign-in.
+    pub fn sign_out() {
+        *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        crate::vault::forget(VAULT_NAME);
+        changed();
+    }
+
+    /// A job was asked for while signed out: show the sign-in screen (at most every 20 s).
+    pub fn need_sign_in() {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let now = ms();
+        let last = LAST.load(Ordering::SeqCst);
+        if last != 0 && now.saturating_sub(last) < 20_000 {
+            return;
+        }
+        LAST.store(now.max(1), Ordering::SeqCst);
+        if let Some(app) = APP.get() {
+            crate::hover::show_setup(app);
+        }
+    }
+
 
     /// The current access token, refreshed first when it is about to run out.
     fn access() -> Option<String> {
@@ -184,18 +300,31 @@ mod mode {
         out
     }
 
-    /// Opens the website to sign in, and waits (up to 10 minutes) for the page to hand it over.
-    fn begin_sign_in() {
+    static DEVICE: Mutex<Option<String>> = Mutex::new(None);
+
+    fn page(device: &str, google: bool) -> String {
+        format!("{}/signup?device={device}{}", crate::server::base(), if google { "&go=google" } else { "" })
+    }
+
+    /// Google sign-in: opens the website's sign-up page (straight into Google), and waits up to
+    /// 10 minutes for the page to hand the sign-in over.
+    pub fn sign_in_web(google: bool) {
         if SIGNING_IN.swap(true, Ordering::SeqCst) {
+            // Already waiting: open the page again (the person may have closed it).
+            if let Some(d) = DEVICE.lock().ok().and_then(|d| d.clone()) {
+                open_in_browser(&page(&d, google));
+            }
             return;
         }
-        std::thread::spawn(|| {
-            let device = device_code();
-            pill("Sign in to start: your browser is opening Tandem's sign-in page.");
-            open_in_browser(&format!("{}/signup?device={device}", crate::server::base()));
+        let device = device_code();
+        if let Ok(mut d) = DEVICE.lock() {
+            *d = Some(device.clone());
+        }
+        open_in_browser(&page(&device, google));
+        changed();
+        std::thread::spawn(move || {
             let started = Instant::now();
-            let mut done = false;
-            while started.elapsed() < Duration::from_secs(600) {
+            while started.elapsed() < Duration::from_secs(600) && SIGNING_IN.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_secs(2));
                 let Some(c) = client() else { continue };
                 let Ok(r) = c
@@ -207,24 +336,25 @@ mod mode {
                 };
                 let Ok(v) = r.json::<serde_json::Value>() else { continue };
                 if let Some(t) = v.get("refresh_token").and_then(|t| t.as_str()) {
-                    done = refresh_with(t).is_ok();
+                    let _ = refresh_with(t);
                     break;
                 }
             }
             SIGNING_IN.store(false, Ordering::SeqCst);
-            if done {
-                if let Some(app) = APP.get() {
-                    crate::ui::pill(app, "done", "You're signed in. Say \"Remy\" and what you want done.".to_string(), 0);
-                }
-            } else {
-                pill("Sign-in didn't finish. Say \"Remy\" or open Tandem from the tray to try again.");
+            if let Ok(mut d) = DEVICE.lock() {
+                *d = None;
             }
+            changed();
         });
     }
 
     pub fn start() {
         match crate::vault::read_named(VAULT_NAME) {
             Some(refresh) => {
+                // Counts as signed in straight away (the screens don't flash the sign-in step); the
+                // session is fetched now, and a lapsed one sends you back to sign in.
+                *SESSION.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Session { access: String::new(), refresh: refresh.clone(), until: Instant::now() });
                 std::thread::spawn(move || match refresh_with(&refresh) {
                     Ok(()) => {}
                     Err(e) if e == "expired" => signed_out(),
@@ -235,15 +365,25 @@ mod mode {
                     }
                 });
             }
-            None => begin_sign_in(),
+            // Not signed in yet: Tandem's window opens on the setup screens, where signing in is first.
+            None => {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    if let Some(app) = APP.get() {
+                        crate::hover::show_setup(app);
+                    }
+                });
+            }
         }
     }
 
     /// The server said this sign-in is no good any more: forget it and sign in again.
     pub fn signed_out() {
         *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::vault::forget(VAULT_NAME);
-        begin_sign_in();
+        changed();
+        need_sign_in();
     }
 
     /// The free plan's time for today is used up: say so, and show the plans once a day.
@@ -256,7 +396,7 @@ mod mode {
     }
 }
 
-pub use mode::{headers, limit_reached, signed_in, signed_out};
+pub use mode::{account, email_send, email_verify, headers, limit_reached, need_sign_in, note_usage, sign_in_web, sign_out, signed_in, signed_out};
 
 /// Starts sign-in (public app) and the usage reports. Call once at start.
 pub fn start(app: tauri::AppHandle) {
@@ -282,6 +422,7 @@ pub fn start(app: tauri::AppHandle) {
                         if let Ok(v) = r.json::<serde_json::Value>() {
                             let used = v.get("used").and_then(|x| x.as_u64()).unwrap_or(0);
                             let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(0);
+                            note_usage(used, limit);
                             if limit > 0 && used >= limit {
                                 limit_reached();
                             }

@@ -77,6 +77,8 @@ class Component extends DCLogic {
     const sb = this.sb(); if (!sb) return;
     const { data } = await sb.auth.getSession();
     if (data && data.session && /[?&#](code|access_token)=/.test(location.href)) this.signedIn(data.session);
+    // The app's "Continue with Google" opens this page with ?go=google: go straight to Google.
+    else if (this.device() && new URLSearchParams(location.search).get('go') === 'google') this.withGoogle();
   }
   renderVals() {
     const st = this.state, login = st.mode === 'login';

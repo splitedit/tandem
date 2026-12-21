@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remy</title>
+<link rel="stylesheet" href="./tdm.css">
+<link rel="stylesheet" href="./remy.css">
+</head>
+<body data-view="mini" data-act="idle">
+<!-- Small: Remy floats on the desktop. Drag him anywhere, click him to open. -->
+<div class="hint rise" id="hint" role="status" aria-live="polite" hidden></div>
+
+<section class="med win" id="med" aria-label="Remy" hidden>
+  <div class="mh">
+    <div class="mface" id="medFace"></div>
+    <div style="flex:1;min-width:0"><h2 id="medTitle">Hi.</h2><div class="m" id="medPlan"></div></div>
+    <button type="button" class="icon" id="shrink" aria-label="Make Remy small again" title="Make Remy small">–</button>
+  </div>
+  <div class="now">
+    <div class="t"><span id="nowWave" style="color:#E2703F"></span><span id="nowT">Nothing running</span></div>
+    <div class="s" id="nowS">Say "Remy" or tap Talk.</div>
+    <div id="working" hidden><div class="prog"><div id="progBar" style="width:20%"></div></div>
+      <div style="display:flex;gap:6px;margin-top:10px;align-items:center"><span class="chip" id="workChip">working</span><button type="button" class="btn2" id="stop" style="margin-left:auto;min-height:30px;padding:4px 12px">Stop</button></div></div>
+  </div>
+  <div class="quick">
+    <button type="button" id="qTalk"></button>
+    <button type="button" id="qType"></button>
+    <button type="button" id="qAgents"></button>
+    <button type="button" id="qSaved"></button>
+  </div>
+  <div class="recent" id="recent"></div>
+  <form class="ask" id="askForm" autocomplete="off">
+    <label class="sr" for="ask">Ask Remy</label>
+    <input id="ask" placeholder='Ask Remy, or just say "Remy"' maxlength="2000">
+    <button type="submit" class="btn" style="min-height:40px;padding:0 14px">Go</button>
+  </form>
+  <div class="mf"><a href="#" id="full">Open full view ↗</a><span class="mono" style="font-size:11px;color:#A8A4A0">Ctrl+Alt+Space</span></div>
+</section>
+
+<!-- The command bar (Ctrl+Alt+Space) -->
+<div class="cmd rise" id="cmd" role="dialog" aria-label="Type a request" hidden>
+  <form class="row" id="cmdForm" autocomplete="off">
+    <div style="width:42px;height:30px;flex:none" id="cmdFace"></div>
+    <label class="sr" for="cmdIn">Ask Remy</label>
+    <input id="cmdIn" placeholder="Ask Remy to do something…" maxlength="2000">
+    <span class="kbd">Enter</span>
+  </form>
+  <div class="sugg" id="sugg"></div>
+</div>
+
+<button type="button" class="buddy" id="buddy" aria-label="Open Remy">
+  <span class="ring" id="ring" aria-hidden="true"></span>
+  <span id="buddyFace"></span>
+  <span class="badge" id="badge" aria-hidden="true" hidden>✓</span>
+</button>
+
+<script src="./tdm.js"></script>
+<script src="./remy.js"></script>
+</body>
+</html>

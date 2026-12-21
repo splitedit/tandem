@@ -117,7 +117,8 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
             "type" => show_typebox(app),
-            "agents" => show_agents(app),
+            "agents" if cfg!(feature = "admin") => show_agents(app),
+            "agents" => crate::hover::show_console(app, Some("agents")),
             "console" => crate::hover::show_console(app, None),
             "pause_listen" => crate::ears::set_paused(app, true),
             "resume_listen" => crate::ears::set_paused(app, false),
