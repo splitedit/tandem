@@ -138,5 +138,14 @@
     "resources": [
       "THIRD_PARTY_NOTICES.md"
     ]
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "tandem"
+        ]
+      }
+    }
   }
 }

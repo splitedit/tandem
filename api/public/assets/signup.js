@@ -58,6 +58,15 @@ class Component extends DCLogic {
     this.setState({ step: 'done', mood: 'happy', name: String(name).split(' ')[0] });
     // Opened from the app (?device=...): hand this sign-in to the app, which is waiting for it.
     if (session && this.device()) this.handOff(session);
+    setTimeout(() => this.fixOpen(), 0);
+  }
+  appLink() { return this.device() ? 'tandem://signed-in?device=' + encodeURIComponent(this.device()) : 'tandem://open'; }
+  fixOpen() {
+    document.querySelectorAll('.open a.btn').forEach((a) => { a.removeAttribute('data-cfgtpl-href'); a.href = this.appLink(); });
+  }
+  openApp() {
+    this.fixOpen();
+    try { window.location.href = this.appLink(); } catch (e) {}
   }
   device() {
     let d = '';
@@ -70,6 +79,8 @@ class Component extends DCLogic {
       const r = await fetch('/api/handoff', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + session.access_token },
         body: JSON.stringify({ device: this.device(), refresh_token: session.refresh_token }) });
       this.setState({ handing: false, handed: r.ok, err: r.ok ? '' : 'Tandem didn’t get your sign-in. Close this page and sign in from the app again.' });
+      // Back to the app: the browser asks "Open Tandem?", and Tandem collects the sign-in at once.
+      if (r.ok) this.openApp();
     } catch (e) { this.setState({ handing: false, err: 'Tandem didn’t get your sign-in. Check your connection and try again.' }); }
   }
 
