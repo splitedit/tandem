@@ -116,7 +116,7 @@ async function check(b) {
 }
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   if (!process.env.GOOGLE_API_KEY) return send(res, 501, { error: 'no_key' });
   try {
     const b = await readJson(req);

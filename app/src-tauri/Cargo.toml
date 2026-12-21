@@ -6,6 +6,11 @@ description = "Tandem (working name): a voice AI that lives by your cursor and r
 license = "UNLICENSED"
 publish = false
 
+[features]
+# The admin app: model and plan choices, API keys, Claude Code and Codex, and the admin server key.
+# Only built for the private admin installer; the public app is built without it.
+admin = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

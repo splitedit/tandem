@@ -5,7 +5,7 @@
 const { allowed, readJson, send, noDash } = require('./_lib');
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     if (!process.env.DEEPGRAM_API_KEY) return send(res, 502, { error: 'DEEPGRAM_API_KEY is not set on the server' });
     const b = await readJson(req);

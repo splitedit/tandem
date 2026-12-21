@@ -94,7 +94,7 @@ async function gemini(res, b) {
 }
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const b = await readJson(req);
     const provider = String(process.env.LIVE_VOICE_PROVIDER || '').trim().toLowerCase();

@@ -49,16 +49,30 @@ class Component extends DCLogic {
   }
   async withGoogle() {
     const sb = this.sb(); if (!sb) return this.notReady();
-    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + '/signup?mode=' + this.state.mode } });
+    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + '/signup?mode=' + this.state.mode + (this.device() ? '&device=' + encodeURIComponent(this.device()) : '') } });
     if (error) this.setState({ err: error.message, mood: 'surprised' });
   }
   signedIn(session) {
     const u = session && session.user;
     const name = (u && u.user_metadata && (u.user_metadata.name || u.user_metadata.full_name)) || this.state.name || (u && u.email ? u.email.split('@')[0] : '');
     this.setState({ step: 'done', mood: 'happy', name: String(name).split(' ')[0] });
-    const link = TandemDC.cfg.APP_OPEN_LINK;
-    if (link && session) { try { window.location.href = link + (link.indexOf('?') < 0 ? '?' : '&') + 'token=' + encodeURIComponent(session.refresh_token); } catch (e) {} }
+    // Opened from the app (?device=...): hand this sign-in to the app, which is waiting for it.
+    if (session && this.device()) this.handOff(session);
   }
+  device() {
+    let d = '';
+    try { d = new URLSearchParams(location.search).get('device') || ''; } catch (e) {}
+    return /^[A-Za-z0-9_-]{32,128}$/.test(d) ? d : '';
+  }
+  async handOff(session) {
+    this.setState({ handing: true });
+    try {
+      const r = await fetch('/api/handoff', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + session.access_token },
+        body: JSON.stringify({ device: this.device(), refresh_token: session.refresh_token }) });
+      this.setState({ handing: false, handed: r.ok, err: r.ok ? '' : 'Tandem didn’t get your sign-in. Close this page and sign in from the app again.' });
+    } catch (e) { this.setState({ handing: false, err: 'Tandem didn’t get your sign-in. Check your connection and try again.' }); }
+  }
+
   async boot() {
     const sb = this.sb(); if (!sb) return;
     const { data } = await sb.auth.getSession();
@@ -82,7 +96,7 @@ class Component extends DCLogic {
       setCode: (e) => { const v = e.target.value.replace(/\D/g, ''); this.setState({ code: v, err: '' }); if (v.length === 6) this.verify(v); },
       resend: () => this.sendCode(true), err: st.err || '', resendLabel: st.resent ? 'Sent again \u2713' : "Didn't get it? Send again",
       restart: () => this.setState({ step: 'form' }),
-      doneSub: login ? 'Tandem should open by itself now. If your browser asks, say yes.' : 'Tandem should open now. If your browser asks, say yes, and Remy will walk you through the rest.'
+      doneSub: this.device() ? (st.handed ? 'You\u2019re signed in. Go back to Tandem: Remy is ready. You can close this page.' : (st.handing ? 'Sending your sign-in to Tandem\u2026' : 'Almost there\u2026')) : 'You\u2019re signed in. Open Tandem on your PC and sign in there to start.'
     };
   }
 }

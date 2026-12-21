@@ -6,7 +6,7 @@
 const { allowed, readRaw, send } = require('./_lib');
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   const key = process.env.GROQ_API_KEY || '';
   if (!key) return send(res, 503, { error: 'GROQ_API_KEY is not set on the server' });
   try {

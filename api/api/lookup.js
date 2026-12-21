@@ -20,7 +20,7 @@ steps that sign in, pay, install software or delete files unless the question is
 If the pages do not say how, set "found": false and leave "steps" empty. Never use em dashes or en dashes.`;
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const b = await readJson(req);
     const app = mem.appKey(b.app || b.window || '');

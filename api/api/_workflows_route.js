@@ -4,7 +4,7 @@ const { allowed, readJson, send } = require('./_lib');
 const wf = require('./_workflows');
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const b = await readJson(req);
     switch (b.op) {

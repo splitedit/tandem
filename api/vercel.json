@@ -28,6 +28,18 @@
     {
       "source": "/api/where",
       "destination": "/api/tools?route=where"
+    },
+    {
+      "source": "/api/handoff",
+      "destination": "/api/tools?route=handoff"
+    },
+    {
+      "source": "/api/session",
+      "destination": "/api/tools?route=session"
+    },
+    {
+      "source": "/api/usage",
+      "destination": "/api/tools?route=usage"
     }
   ]
 }

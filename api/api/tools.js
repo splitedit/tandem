@@ -4,6 +4,7 @@
 // addresses stay the same. Add new small routes here, not as new files without the _ prefix.
 // The website's routes live here too: /api/site-config, /api/download and /api/waitlist.
 // /api/where tells installed apps the server's current address, so a domain change reaches them.
+// /api/handoff, /api/session and /api/usage are the public app's accounts (see _auth.js).
 'use strict';
 
 const routes = {
@@ -14,6 +15,9 @@ const routes = {
   download: () => require('./_download'),
   waitlist: () => require('./_waitlist'),
   where: () => require('./_where'),
+  handoff: () => require('./_handoff'),
+  session: () => require('./_session'),
+  usage: () => require('./_usage'),
 };
 
 module.exports = async (req, res) => {
@@ -25,7 +29,7 @@ module.exports = async (req, res) => {
       route = null;
     }
   }
-  if (!route) route = /decide/.test(req.url || '') ? 'decide' : /workflows/.test(req.url || '') ? 'workflows' : /live-voice/.test(req.url || '') ? 'live' : /site-config/.test(req.url || '') ? 'site' : /download/.test(req.url || '') ? 'download' : /waitlist/.test(req.url || '') ? 'waitlist' : /\/api\/where/.test(req.url || '') ? 'where' : '';
+  if (!route) route = /decide/.test(req.url || '') ? 'decide' : /workflows/.test(req.url || '') ? 'workflows' : /live-voice/.test(req.url || '') ? 'live' : /site-config/.test(req.url || '') ? 'site' : /download/.test(req.url || '') ? 'download' : /waitlist/.test(req.url || '') ? 'waitlist' : /\/api\/where/.test(req.url || '') ? 'where' : /\/api\/handoff/.test(req.url || '') ? 'handoff' : /\/api\/session/.test(req.url || '') ? 'session' : /\/api\/usage/.test(req.url || '') ? 'usage' : '';
   const load = routes[route];
   if (!load) {
     res.statusCode = 404;

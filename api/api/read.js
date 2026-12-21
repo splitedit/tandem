@@ -105,7 +105,7 @@ async function onRead(b) {
 }
 
 module.exports = async (req, res) => {
-  if (!allowed(req, res)) return;
+  if (!(await allowed(req, res))) return;
   try {
     const b = await readJson(req);
     if (b.op === 'resume') {
