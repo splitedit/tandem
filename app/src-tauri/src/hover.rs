@@ -167,6 +167,11 @@ pub fn yolo() -> bool {
 
 /// Before a sensitive step (send, buy, delete, replace a file). Safety mode: the review card asks
 /// and waits 45 seconds; no answer means no. YOLO mode: the step goes ahead without asking.
+/// True while Remy is doing a job (spoken, typed, from Telegram or a schedule).
+pub fn working() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
+
 /// "Hold the Windows key to talk" (Settings in the user app). On unless switched off.
 pub fn hold_to_talk() -> bool {
     with(|s| s.prefs["hold_to_talk"].as_bool().unwrap_or(true))

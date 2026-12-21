@@ -29,7 +29,8 @@ fn ms() -> u64 {
     T0.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// Marks that Remy is working right now (called for every job request to the server).
+/// Marks that Remy is working right now. Usage now counts only jobs and talking back (see start).
+#[allow(dead_code)]
 pub fn touch() {
     LAST_WORK.store(ms().max(1), Ordering::SeqCst);
 }
@@ -447,33 +448,43 @@ pub fn start(app: tauri::AppHandle) {
     mode::start();
     #[cfg(not(feature = "admin"))]
     std::thread::spawn(|| {
-        // Every 30 s: if Remy worked during that time, report 30 s of use.
-        let mut last_tick = ms();
+        // Only time Remy is working counts: doing a job, or talking back. Listening for "Remy",
+        // sitting idle and the setup screens never count. Checked every second, reported every 30 s.
+        let mut counted = 0u64;
+        let mut ticks = 0u32;
         loop {
-            std::thread::sleep(Duration::from_secs(30));
-            let now = ms();
-            let worked = LAST_WORK.load(Ordering::SeqCst);
-            if worked > last_tick.saturating_sub(5_000) && signed_in() {
-                let secs = ((now - last_tick) / 1000).min(60);
-                if let Ok(c) = reqwest::blocking::Client::builder().timeout(Duration::from_secs(10)).build() {
-                    if let Ok(r) = c
-                        .post(format!("{}/api/usage", crate::server::base()))
-                        .headers(headers())
-                        .json(&serde_json::json!({ "seconds": secs }))
-                        .send()
-                    {
-                        if let Ok(v) = r.json::<serde_json::Value>() {
-                            let used = v.get("used").and_then(|x| x.as_u64()).unwrap_or(0);
-                            let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(0);
-                            note_usage(used, limit);
-                            if limit > 0 && used >= limit {
-                                limit_reached();
-                            }
+            std::thread::sleep(Duration::from_secs(1));
+            if crate::hover::working() || crate::speak::busy() {
+                counted += 1;
+            }
+            ticks += 1;
+            if ticks < 30 {
+                continue;
+            }
+            ticks = 0;
+            if counted == 0 || !signed_in() {
+                counted = 0;
+                continue;
+            }
+            let secs = counted.min(60);
+            counted = 0;
+            if let Ok(c) = reqwest::blocking::Client::builder().timeout(Duration::from_secs(10)).build() {
+                if let Ok(r) = c
+                    .post(format!("{}/api/usage", crate::server::base()))
+                    .headers(headers())
+                    .json(&serde_json::json!({ "seconds": secs }))
+                    .send()
+                {
+                    if let Ok(v) = r.json::<serde_json::Value>() {
+                        let used = v.get("used").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(0);
+                        note_usage(used, limit);
+                        if limit > 0 && used >= limit {
+                            limit_reached();
                         }
                     }
                 }
             }
-            last_tick = now;
         }
     });
 }
