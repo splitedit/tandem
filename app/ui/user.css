@@ -72,6 +72,8 @@ body{background:#1A191A;overflow:hidden}
 .fine{margin:18px 0 0;font-size:13px;color:#A8A4A0}
 .link{background:none;border:0;padding:4px;color:#D8D4CE;text-decoration:underline;font:inherit;cursor:pointer}.link:hover{color:#E2703F}
 .mwrap{height:130px;display:flex;align-items:flex-end;justify-content:center}
+.mwrap.sm{height:88px}
+.mwrap.sm+.h{margin-top:10px}
 .foot{display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 22px 26px}
 #setup .btn{font-size:17px;padding:13px 30px;min-height:50px;min-width:180px;box-shadow:0 0 0 3px #1A191A,0 0 0 5px #E8E4DE;transition:opacity .25s}
 #setup .btn2{font-size:15px;padding:12px 20px;min-height:48px;box-shadow:0 0 0 3px #1A191A,0 0 0 5px #6B696B}
@@ -95,7 +97,7 @@ body{background:#1A191A;overflow:hidden}
 .chips button.on{background:#E2703F;color:#111011;box-shadow:0 0 0 2px #111011,0 0 0 3px #E2703F}
 .ghost{margin-top:16px;min-height:48px;width:min(300px,100%);padding:0 16px;background:transparent;border:1px dashed #5A585A;color:#F2EFEA;font:500 15px 'Schibsted Grotesk',sans-serif}
 .ghost:focus{outline:none;border:1px solid #E2703F}
-.lrows{display:flex;flex-direction:column;gap:8px;width:min(420px,100%);margin-top:12px;max-height:300px;overflow:auto;padding:3px}
+.lrows{display:flex;flex-direction:column;gap:8px;width:min(420px,100%);margin-top:12px;max-height:240px;overflow:auto;padding:3px}
 .lrow{display:flex;justify-content:space-between;align-items:center;min-height:48px;padding:0 16px;background:#2C2B2C;border:0;color:#F2EFEA;font:700 16px 'Schibsted Grotesk',sans-serif;cursor:pointer;text-align:left}
 .lrow:hover{box-shadow:0 0 0 1px #E8E4DE}.lrow .tick{opacity:0}
 .lrow.on{background:#F2EFEA;color:#111011}.lrow.on .tick{opacity:1}.lrow small{color:#A8A4A0;font-weight:500;font-size:14px;margin-left:10px}.lrow.on small{color:#5A585A}

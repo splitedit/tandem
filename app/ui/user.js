@@ -268,6 +268,8 @@
       face($('helloFace'), { width: 170, mood: 'happy' });
       U.signFace = face($('signFace'), { width: 150 });
       face($('doneFace'), { width: 170, mood: 'happy' });
+      // Remy at the top of every setup screen (the design's mascot).
+      qa('#setup [data-face]').forEach((el) => face(el, { width: 112, mood: el.closest('[data-s="charge"],[data-s="plans"]') ? 'happy' : 'look' }));
     }
     go(ORDER.indexOf(at) >= 0 ? at : (signedIn() ? 'mic' : 'hello'));
   }
