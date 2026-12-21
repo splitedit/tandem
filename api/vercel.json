@@ -7,6 +7,10 @@
     {
       "source": "/api/workflows",
       "destination": "/api/tools?route=workflows"
+    },
+    {
+      "source": "/api/live-voice",
+      "destination": "/api/tools?route=live"
     }
   ]
 }

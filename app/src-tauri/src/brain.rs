@@ -215,6 +215,27 @@ fn why(e: &reqwest::Error) -> String {
     out
 }
 
+/// A live two-way voice session from the Tandem server (api/_live.js): the service, its address
+/// with a one-use pass, and the setup to send. Err with the server's reason when it is off.
+pub fn live_voice(cfg: &Config) -> Result<serde_json::Value, String> {
+    let r = client()?
+        .post(url(cfg, "/api/live-voice")?)
+        .header("x-tandem-key", &cfg.api_key)
+        .timeout(Duration::from_secs(15))
+        .body("{}")
+        .send()
+        .map_err(|e| why(&e))?;
+    let status = r.status().as_u16();
+    let v: serde_json::Value = r.json().unwrap_or(serde_json::Value::Null);
+    if status == 404 {
+        return Err("the Tandem server doesn't have live voice yet (it updates when main is pushed)".into());
+    }
+    if !(200..300).contains(&status) {
+        return Err(v["error"].as_str().unwrap_or("the server said no").to_string());
+    }
+    Ok(v)
+}
+
 pub fn voice_token(cfg: &Config) -> Result<String, String> {
     let r = client()?
         .post(url(cfg, "/api/voice-token")?)

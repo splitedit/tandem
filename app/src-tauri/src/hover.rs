@@ -623,7 +623,12 @@ pub fn uncover(x: i32, y: i32) {
 /// Opens the windows and wires their events.
 pub fn start(app: &AppHandle) {
     let _ = APP.set(app.clone());
-    with(|_| ());
+    // A live conversation never restarts by itself when Tandem starts (it streams the microphone).
+    with(|s| {
+        if s.prefs["voice"].as_str() == Some("live") {
+            s.prefs["voice"] = json!("tandem");
+        }
+    });
     if let Some(w) = app.get_webview_window("widget") {
         let app2 = app.clone();
         w.on_window_event(move |ev| {
@@ -701,6 +706,28 @@ fn table_text(t: &Value, format: &str) -> Result<String, String> {
 
 fn arg<'a>(data: &'a Value, key: &str) -> Result<&'a str, String> {
     data[key].as_str().ok_or_else(|| format!("Missing {key}"))
+}
+
+/// The voice choice: "tandem" (always-on command listening), "live" (a live two-way conversation,
+/// talk.rs) or "text" (no listening).
+pub fn set_voice(app: &AppHandle, shared: &Arc<Shared>, choice: &str) {
+    with(|s| s.prefs["voice"] = json!(choice));
+    match choice {
+        "live" => crate::talk::start(app.clone(), shared.clone()),
+        "text" => {
+            crate::talk::stop();
+            if !crate::ears::paused() {
+                crate::ears::set_paused(app, true);
+            }
+        }
+        _ => {
+            crate::talk::stop();
+            if crate::ears::paused() {
+                crate::ears::set_paused(app, false);
+            }
+        }
+    }
+    prefs_changed(app, shared);
 }
 
 fn prefs_changed(app: &AppHandle, shared: &Shared) {
@@ -800,9 +827,9 @@ pub async fn control(
                     }
                     with(|s| s.prefs[field] = json!(m));
                 }
-                ("voice", "tandem") | ("voice", "text") => {
-                    with(|s| s.prefs["voice"] = json!(choice));
-                    crate::ears::set_paused(&app, choice == "text");
+                ("voice", "tandem" | "text" | "live") => {
+                    set_voice(&app, &shared, choice);
+                    return ok;
                 }
                 _ => return Err("That choice isn't in Tandem yet".into()),
             }
@@ -827,6 +854,10 @@ pub async fn control(
             ok
         }
         "ears_toggle" => {
+            if crate::talk::active() {
+                set_voice(&app, &shared, "tandem");
+                return Ok(json!({"listening": true}));
+            }
             let pause = !crate::ears::paused();
             crate::ears::set_paused(&app, pause);
             with(|s| s.prefs["voice"] = json!(if pause { "text" } else { "tandem" }));

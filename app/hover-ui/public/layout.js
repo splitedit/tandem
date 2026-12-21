@@ -47,6 +47,7 @@ export const executionPrefs = (value) =>
     : { vessel: value }
 export const voices = {
   tandem: 'Tandem listening',
+  live: 'Live conversation (talks back)',
   text: 'Text only',
 }
 export const googleVoice = (service) => ['gemini', 'duplex', 'gemini4'].includes(service)

@@ -723,7 +723,7 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
             owner: None,
         };
         loop {
-            if paused() {
+            if paused() || crate::talk::active() {
                 std::thread::sleep(Duration::from_millis(400));
                 continue;
             }
@@ -873,7 +873,7 @@ impl Ears {
         let mut pre: VecDeque<u8> = VecDeque::with_capacity(PRE_ROLL_BYTES + 4096);
         let mut errors = 0u32;
         loop {
-            if paused() {
+            if paused() || crate::talk::active() {
                 self.close_stream();
                 self.pending = None;
                 return;
@@ -990,7 +990,7 @@ impl Ears {
                     let so_far = format!("{} {}", finals.join(" "), interim);
                     short_command_done(&so_far)
                 };
-                if noise || short_done || vad.ended() || started.elapsed() > MAX_SEGMENT || paused() || self.hold_off() {
+                if noise || short_done || vad.ended() || started.elapsed() > MAX_SEGMENT || paused() || crate::talk::active() || self.hold_off() {
                     let end = if flux { r#"{"type":"CloseStream"}"# } else { r#"{"type":"Finalize"}"# };
                     if ws.send(Message::Text(end.into())).is_err() {
                         alive = false;

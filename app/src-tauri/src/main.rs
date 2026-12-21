@@ -19,6 +19,7 @@ mod privacy;
 mod plans;
 mod decide;
 mod bridge;
+mod talk;
 mod workflows;
 mod hotkey;
 mod input;

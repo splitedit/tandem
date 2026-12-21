@@ -407,6 +407,16 @@ fn job_inner(
         }
     }
 
+    // "Let's talk": a live two-way conversation (talk.rs), when the Tandem server has live voice on.
+    if crate::talk::is_start_command(&text) {
+        set_route("live_voice", 0);
+        if crate::talk::active() {
+            return Ok(Some("We're already talking.".into()));
+        }
+        crate::hover::set_voice(app, shared, "live");
+        return Ok(Some("Starting a live conversation.".into()));
+    }
+
     // "Play Burna Boy on YouTube" (the first video, playing), "open the Microsoft Store and search for
     // WhatsApp": done here before the web-address routes, with no AI.
     if let Some(r) = crate::direct::early(&text) {

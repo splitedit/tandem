@@ -7,6 +7,7 @@
 const routes = {
   decide: () => require('./_decide'),
   workflows: () => require('./_workflows_route'),
+  live: () => require('./_live'),
 };
 
 module.exports = async (req, res) => {
@@ -18,7 +19,7 @@ module.exports = async (req, res) => {
       route = null;
     }
   }
-  if (!route) route = /decide/.test(req.url || '') ? 'decide' : /workflows/.test(req.url || '') ? 'workflows' : '';
+  if (!route) route = /decide/.test(req.url || '') ? 'decide' : /workflows/.test(req.url || '') ? 'workflows' : /live-voice/.test(req.url || '') ? 'live' : '';
   const load = routes[route];
   if (!load) {
     res.statusCode = 404;

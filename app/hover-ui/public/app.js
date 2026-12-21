@@ -856,7 +856,7 @@ async function toggleVoice() {
   if (preferenceChange) await preferenceChange
   const p = state.prefs
   // Tandem listens with its own microphone: the mic button turns it on and off.
-  if (p.voice === 'tandem' || p.voice === 'text') {
+  if (p.voice === 'tandem' || p.voice === 'text' || p.voice === 'live') {
     const { listening } = await send('ears_toggle')
     notify(listening ? 'Listening' : 'Listening paused', false)
     await refresh()
