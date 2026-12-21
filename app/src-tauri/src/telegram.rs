@@ -204,6 +204,10 @@ fn run_bot(app: AppHandle, shared: Arc<Shared>, token: String, chat: i64) {
 }
 
 fn handle(app: &AppHandle, shared: &Arc<Shared>, token: &str, chat: i64, text: &str) {
+    if !crate::hover::ready() {
+        send_to(token, chat, "Finish setting up Tandem on your PC first, then message me again.");
+        return;
+    }
     let low = text.to_lowercase();
     let low = low.trim_end_matches(['.', '!']);
     crate::live::note(&format!("Telegram: {}", crate::tools::short(text, 120)));

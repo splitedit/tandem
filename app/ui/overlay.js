@@ -5,23 +5,20 @@
   const layer = document.getElementById('layer');
   const buddy = document.getElementById('buddy');
   const cursors = {};
+  // The pixel hand (design file: User app, agent cursors), filled with the agent's colour.
+  const HAND = '<svg class="hand" viewBox="0 0 15 18" shape-rendering="crispEdges"><path d="M4 1h2v1h-2zM4 2h2v1h-2zM4 3h2v1h-2zM4 4h2v1h-2zM4 5h2v1h-2zM7 5h2v1h-2zM4 6h2v1h-2zM7 6h2v1h-2zM10 6h2v1h-2zM4 7h2v1h-2zM7 7h2v1h-2zM10 7h2v1h-2zM13 7h1v1h-1zM1 8h2v1h-2zM4 8h10v1h-10zM1 9h13v1h-13zM2 10h12v1h-12zM3 11h11v1h-11zM3 12h10v1h-10zM4 13h9v1h-9zM4 14h8v1h-8zM5 15h7v1h-7zM5 16h7v1h-7z" fill="var(--a)"/><path d="M4 0h2v1h-2zM3 1h1v1h-1zM6 1h1v1h-1zM3 2h1v1h-1zM6 2h1v1h-1zM3 3h1v1h-1zM6 3h1v1h-1zM3 4h1v1h-1zM6 4h3v1h-3zM3 5h1v1h-1zM6 5h1v1h-1zM9 5h3v1h-3zM3 6h1v1h-1zM6 6h1v1h-1zM9 6h1v1h-1zM12 6h2v1h-2zM1 7h3v1h-3zM6 7h1v1h-1zM9 7h1v1h-1zM12 7h1v1h-1zM14 7h1v1h-1zM0 8h1v1h-1zM3 8h1v1h-1zM14 8h1v1h-1zM0 9h1v1h-1zM14 9h1v1h-1zM1 10h1v1h-1zM14 10h1v1h-1zM2 11h1v1h-1zM14 11h1v1h-1zM2 12h1v1h-1zM13 12h1v1h-1zM3 13h1v1h-1zM13 13h1v1h-1zM3 14h1v1h-1zM12 14h1v1h-1zM4 15h1v1h-1zM12 15h1v1h-1zM4 16h1v1h-1zM12 16h1v1h-1zM4 17h9v1h-9z" fill="#111011"/></svg>';
 
-  // Each agent colour sent by the app maps to a three-stop gradient.
-  const THEMES = {
-    '#3b82f6': ['#22d3ee', '#6d6bff', '#e879f9'],
-    '#a855f7': ['#a855f7', '#ec4899', '#818cf8'],
-    '#f97316': ['#fb923c', '#f43f5e', '#fbbf24'],
-    '#22c55e': ['#34d399', '#06b6d4', '#a3e635'],
-    '#ec4899': ['#f472b6', '#a855f7', '#fb7185'],
-    '#eab308': ['#fbbf24', '#f97316', '#fde68a'],
+  // Each agent colour sent by the app maps to one of the app's flat colours (Remy's palette).
+  const PALETTE = {
+    '#3b82f6': '#E2703F',
+    '#a855f7': '#8FCB8F',
+    '#f97316': '#E8D36A',
+    '#22c55e': '#7FB3E6',
+    '#ec4899': '#F08A5D',
+    '#eab308': '#D8D4CE',
   };
   const theme = (el, color) => {
-    const [a, b, c] = THEMES[color] || [color, color, color];
-    el.style.setProperty('--a', a);
-    el.style.setProperty('--b', b);
-    el.style.setProperty('--c', c);
-    el.style.setProperty('--glow', a + '55');
-    el.style.setProperty('--shade', b + '55');
+    el.style.setProperty('--a', PALETTE[color] || '#E2703F');
   };
 
   // Cursors move on springs, so they glide and settle instead of sliding in straight steps.
@@ -124,7 +121,7 @@
     buddy.dataset.state = st === 'listening' ? 'idle' : st;
     // While the AI plans, the label says what Tandem is about to do ("Opening Chrome").
     if (st === 'thinking') {
-      const lab = document.querySelector('#think .shim');
+      const lab = document.querySelector('#think .lab');
       if (lab) lab.textContent = String(e.payload.text || '').trim() || 'Thinking';
     }
   });
@@ -144,7 +141,7 @@
       const el = document.createElement('div');
       el.className = 'cur agent';
       theme(el, c.color);
-      el.innerHTML = '<svg viewBox="0 0 24 24"><defs><linearGradient id="g' + c.id + '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--a)"/><stop offset="1" style="stop-color:var(--b)"/></linearGradient></defs><path d="M4.6 3.2 19.3 10.4q1.3.8-.1 1.4l-5.9 1.9-2.7 5.8q-.8 1.3-1.4-.1L3.3 4.5q-.3-1.7 1.3-1.3z" fill="url(#g' + c.id + ')" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="tag"></span>';
+      el.innerHTML = HAND + '<span class="tag"></span>';
       layer.appendChild(el);
       cur = cursors[c.id] = { m: mover(el, c.x, c.y, 380, 33), label: '', t: null };
     }

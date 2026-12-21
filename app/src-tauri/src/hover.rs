@@ -177,6 +177,46 @@ pub fn talk_back() -> bool {
     with(|s| s.prefs["talk_back"].as_bool().unwrap_or(true))
 }
 
+/// True once Tandem may work: always in the admin app; in the public app only after signing in and
+/// finishing the setup screens. Until then floating Remy, the cursors, listening, the hotkeys, Telegram
+/// and scheduled agents all stay off.
+pub fn ready() -> bool {
+    if cfg!(feature = "admin") {
+        return true;
+    }
+    crate::auth::signed_in() && with(|s| s.prefs["setup_done"].as_bool().unwrap_or(false))
+}
+
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Shows or hides what only works after setup: floating Remy and the cursor overlay.
+pub fn apply_ready(app: &AppHandle) {
+    let ok = ready();
+    if ok == SHOWN.load(Ordering::SeqCst) {
+        return;
+    }
+    SHOWN.store(ok, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("widget") {
+        if ok {
+            let _ = resize_widget(app, "rest", None, None, true);
+            let _ = w.show();
+            desk(app, "widget", "focus", json!({"view": "rest"}));
+        } else {
+            let _ = w.hide();
+        }
+    }
+    if let Some(o) = app.get_webview_window("overlay") {
+        if ok {
+            let _ = o.show();
+        } else {
+            let _ = o.hide();
+        }
+    }
+    if !ok {
+        close_review(app);
+    }
+}
+
 /// The app, once started.
 pub fn app() -> Option<AppHandle> {
     APP.get().cloned()
@@ -184,6 +224,7 @@ pub fn app() -> Option<AppHandle> {
 
 /// The sign-in changed: the app's screens update.
 pub fn account_changed(app: &AppHandle) {
+    apply_ready(app);
     both(app, "account", crate::auth::account());
     if let Some(sh) = app.try_state::<Arc<Shared>>() {
         both(app, "settings", snapshot(&sh));
@@ -698,6 +739,10 @@ fn remy_resize(app: &AppHandle, view: &str) -> Result<(), String> {
 
 /// Opens the command bar ready to type (Ctrl+Alt+Space, the tray, or "Command bar" in the console).
 pub fn reveal(app: &AppHandle) {
+    if !ready() {
+        show_setup(app);
+        return;
+    }
     let view = if RUNNING.load(Ordering::SeqCst) {
         "compact"
     } else if !with(|s| s.prefs["onboarded"].as_bool().unwrap_or(false)) {
@@ -776,10 +821,11 @@ pub fn start(app: &AppHandle) {
                 desk(&app2, "widget", "widget_blur", json!({}));
             }
         });
-        let _ = resize_widget(app, "rest", None, None, true);
-        let _ = w.show();
-        desk(app, "widget", "focus", json!({"view": "rest"}));
+        let _ = w.hide();
     }
+    // Floating Remy and the cursors appear once setup is finished (and straight away for someone
+    // already set up).
+    apply_ready(app);
     for label in ["console", "confirm"] {
         if let Some(w) = app.get_webview_window(label) {
             let w2: WebviewWindow = w.clone();
@@ -872,6 +918,7 @@ pub fn set_voice(app: &AppHandle, shared: &Arc<Shared>, choice: &str) {
 
 fn prefs_changed(app: &AppHandle, shared: &Shared) {
     save();
+    apply_ready(app);
     both(app, "settings", snapshot(shared));
 }
 

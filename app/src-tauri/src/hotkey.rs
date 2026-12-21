@@ -24,6 +24,10 @@ pub fn start(app: AppHandle, shared: Arc<Shared>) {
     imp::install(tx);
     std::thread::spawn(move || {
         while let Ok(k) = rx.recv() {
+            // The Windows key does nothing for Tandem until setup is finished.
+            if !crate::hover::ready() {
+                continue;
+            }
             crate::flow::on_key(&app, &shared, k);
         }
     });
@@ -115,6 +119,7 @@ mod imp {
                 && !ACTIVE.load(Ordering::SeqCst)
                 && now_ms().saturating_sub(DOWN_AT.load(Ordering::SeqCst)) >= HOLD_MS
                 && crate::hover::hold_to_talk()
+                && crate::hover::ready()
             {
                 ACTIVE.store(true, Ordering::SeqCst);
                 send(Key::Press);

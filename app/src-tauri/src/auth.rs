@@ -359,6 +359,7 @@ mod mode {
                 // session is fetched now, and a lapsed one sends you back to sign in.
                 *SESSION.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(Session { access: String::new(), refresh: refresh.clone(), until: Instant::now() });
+                changed();
                 std::thread::spawn(move || match refresh_with(&refresh) {
                     Ok(()) => {}
                     Err(e) if e == "expired" => signed_out(),

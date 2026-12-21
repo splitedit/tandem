@@ -232,7 +232,7 @@ fn due(a: &Agent, now: (u16, u16, u16, u16, u16, u16), secs: u64) -> Option<Stri
 pub fn start(app: AppHandle, shared: Arc<Shared>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(20));
-        if shared.busy.load(Ordering::SeqCst) {
+        if shared.busy.load(Ordering::SeqCst) || !crate::hover::ready() {
             continue;
         }
         let now = local_now();
