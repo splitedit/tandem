@@ -42,7 +42,7 @@ module.exports = async (req, res) => {
       if (!r.ok) return send(res, 502, { error: 'Couldn\u2019t send the code. Check the address and try again.' });
       return send(res, 200, { sent: true });
     }
-    if (code.length !== 6) return send(res, 400, { error: 'The code has 6 numbers.' });
+    if (code.length < 6 || code.length > 10) return send(res, 400, { error: 'Enter the whole code from the email.' });
     const r = await fetch(`${c.base}/auth/v1/verify`, {
       method: 'POST', headers,
       body: JSON.stringify({ type: 'email', email, token: code }),

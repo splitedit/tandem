@@ -235,8 +235,9 @@
   const ORDER = ['hello', 'signin', 'code', 'mic', 'talk', 'curious', 'source', 'lang', 'chrome', 'charge', 'plans', 'done'];
   const EATS = [['mail', 'Emails'], ['res', 'Research'], ['sheet', 'Spreadsheets'], ['vid', 'Video editing'], ['des', 'Design'], ['code', 'Coding'], ['adm', 'Admin and forms'], ['soc', 'Social media']];
   const SRC = [['yt', 'YouTube'], ['tt', 'TikTok'], ['x', 'X'], ['ig', 'Instagram'], ['li', 'LinkedIn'], ['rd', 'Reddit'], ['gpt', 'ChatGPT'], ['cl', 'Claude'], ['gg', 'Google'], ['fr', 'A friend'], ['ot', 'Somewhere else']];
-  const LANGS = [['auto', 'Auto-detect', 'Any language you speak'], ['en', 'English'], ['pcm', 'Nigerian Pidgin'], ['yo', 'Yorùbá'], ['ig', 'Igbo'], ['ha', 'Hausa'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['zh', '中文'], ['hi', 'हिन्दी'], ['ar', 'العربية'], ['ja', '日本語'], ['ru', 'Русский'], ['it', 'Italiano'], ['ko', '한국어'], ['pt', 'Português']];
-  const U = { i: 0, email: '', eats: [], src: '', lang: 'auto', faces: false, mic: null };
+  const LANGS = [['auto', 'Auto-detect', 'Any language you speak'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['pt', 'Português'], ['it', 'Italiano'], ['nl', 'Nederlands'], ['pl', 'Polski'], ['tr', 'Türkçe'], ['ru', 'Русский'], ['uk', 'Українська'], ['ar', 'العربية'], ['hi', 'हिन्दी'], ['bn', 'বাংলা'], ['zh', '中文'], ['ja', '日本語'], ['ko', '한국어'], ['id', 'Bahasa Indonesia'], ['vi', 'Tiếng Việt'], ['th', 'ไทย'], ['sw', 'Kiswahili']];
+  // Every setup screen needs its task done before Continue works (nothing is picked for you).
+  const U = { i: 0, email: '', eats: [], src: '', lang: '', plan: '', chrome: '', micOk: false, micFail: false, faces: false, mic: null };
 
   $('dots').innerHTML = ORDER.map(() => '<span></span>').join('');
   $('google').innerHTML = ICON.google + 'Continue with Google';
@@ -248,12 +249,14 @@
       .map(([k, l, d]) => '<button type="button" class="lrow' + (U.lang === k ? ' on' : '') + '" data-k="' + k + '"><span>' + l + (d ? '<small>' + d + '</small>' : '') + '</span><span class="tick">✓</span></button>').join('');
   }
   $('langQ').addEventListener('input', paintLangs);
-  $('langs').addEventListener('click', (e) => { const b = e.target.closest('.lrow'); if (b) { U.lang = b.dataset.k; paintLangs(); } });
+  $('langs').addEventListener('click', (e) => { const b = e.target.closest('.lrow'); if (b) { U.lang = b.dataset.k; paintLangs(); paintStep(); } });
   $('eats').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; const k = b.dataset.k; U.eats = U.eats.includes(k) ? U.eats.filter((x) => x !== k) : U.eats.concat([k]); b.classList.toggle('on'); paintStep(); });
   $('src').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; U.src = b.dataset.k; qa('#src button').forEach((x) => x.classList.toggle('on', x === b)); paintStep(); });
   qa('#setup .plan').forEach((b) => b.addEventListener('click', () => {
     qa('#setup .plan').forEach((x) => x.classList.toggle('on', x === b));
+    U.plan = b.dataset.plan;
     if (b.dataset.plan !== 'mortal') call('open_site', { page: 'plans' }).catch(() => {});
+    paintStep();
   }));
 
   function signedIn() { return !!(S.account && S.account.signed_in); }
@@ -297,21 +300,29 @@
     $('dots').setAttribute('aria-label', 'Step ' + (U.i + 1) + ' of ' + ORDER.length);
     const back = U.i > 0 && name !== 'done' && !(signedIn() && ORDER[U.i - 1] === 'code') && !(signedIn() && name === 'mic');
     $('sBack').classList.toggle('hide', !back);
-    const skippable = ['mic', 'curious', 'source', 'lang', 'chrome'].includes(name);
-    $('sSkip').classList.toggle('hide', !skippable);
-    const labels = { hello: 'Let\u2019s go', signin: 'Continue with email', code: 'Verify', mic: 'It works', talk: 'Continue', chrome: 'Continue', plans: 'Start free', done: 'Start using Tandem' };
+    $('sSkip').classList.add('hide');
+    const labels = { hello: 'Let\u2019s go', signin: U.sending ? 'Sending your code\u2026' : 'Continue with email', code: 'Verify', mic: 'It works', talk: 'Continue', chrome: 'Continue', plans: 'Start free', done: 'Start using Tandem' };
     $('sNext').textContent = labels[name] || 'Continue';
     let off = false;
-    if (name === 'signin') off = !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test($('email').value.trim()) || U.sending;
-    if (name === 'code') off = $('code').value.replace(/\D/g, '').length !== 6 || U.verifying;
+    if (name === 'signin') off = !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test($('email').value.trim()) || U.sending;
+    if (name === 'code') off = $('code').value.replace(/\D/g, '').length < 6 || U.verifying;
+    if (name === 'code' && U.verifying) $('sNext').textContent = 'Checking\u2026';
     if (name === 'talk') off = !$('name').value.trim();
+    if (name === 'mic') off = !(U.micOk || U.micFail);
+    if (name === 'curious') off = !U.eats.length && !$('eatsOther').value.trim();
+    if (name === 'source') off = !U.src;
+    if (name === 'lang') off = !U.lang;
+    if (name === 'chrome') off = !(U.chrome === 'skip' || (S.snap && S.snap.chrome_fast));
+    if (name === 'plans') off = !U.plan;
+    if (name === 'plans' && U.plan && U.plan !== 'mortal') $('sNext').textContent = 'Continue';
     $('sNext').classList.toggle('off', off);
     $('sNext').disabled = off;
     $('waitWeb').hidden = !(S.account && S.account.signing_in) || name !== 'signin';
   }
   $('email').addEventListener('input', paintStep);
   $('email').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('sNext').click(); });
-  $('code').addEventListener('input', () => { $('code').value = $('code').value.replace(/\D/g, '').slice(0, 6); paintStep(); if ($('code').value.length === 6) $('sNext').click(); });
+  // The accounts service sends 6 or 8 digits (its setting); a full 8 is checked straight away.
+  $('code').addEventListener('input', () => { $('code').value = $('code').value.replace(/\D/g, '').slice(0, 10); paintStep(); if ($('code').value.length === 8) $('sNext').click(); });
   $('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('sNext').click(); });
 
   async function sendCode() {
@@ -351,9 +362,24 @@
     go(ORDER[U.i + 1]);
   });
   $('sBack').addEventListener('click', () => { let i = U.i - 1; if (ORDER[i] === 'code') i--; go(ORDER[Math.max(0, i)]); });
-  $('sSkip').addEventListener('click', () => go(ORDER[U.i + 1]));
-  $('chromeGo').addEventListener('click', () => { call('chrome_setup').catch(() => {}); $('chromeStat').textContent = 'Chrome is opening its settings page. Turn on the switch Remy points at.'; $('chromeAsk').hidden = true; });
-  $('chromeSkip').addEventListener('click', () => go('charge'));
+  $('chromeGo').addEventListener('click', () => {
+    U.chrome = 'setup';
+    call('chrome_setup').catch(() => {});
+    $('chromeStat').textContent = 'Chrome is opening its settings page. Turn on the switch Remy points at. This screen moves on when Chrome is connected.';
+    watchChrome();
+    paintStep();
+  });
+  $('chromeSkip').addEventListener('click', () => { U.chrome = 'skip'; go('charge'); });
+  // While Chrome is being set up, check every 2 s whether it is connected.
+  function watchChrome() {
+    clearInterval(U.chromeT);
+    U.chromeT = setInterval(async () => {
+      if (ORDER[U.i] !== 'chrome') { clearInterval(U.chromeT); return; }
+      try { apply(await call('snapshot')); } catch (e) {}
+      if (S.snap && S.snap.chrome_fast) { clearInterval(U.chromeT); $('chromeStat').textContent = 'Chrome is connected. Clicks in Chrome are fast now.'; paintStep(); }
+    }, 2000);
+  }
+  $('eatsOther').addEventListener('input', paintStep);
 
   async function savePrefs(draft) {
     Object.assign(S.prefs, draft);
@@ -382,13 +408,17 @@
         const rms = Math.sqrt(sum / buf.length);
         bars.forEach((b, i) => { const k = 0.55 + 0.45 * Math.sin((Date.now() / 140) + i * 0.9); b.style.height = Math.max(14, Math.min(76, 14 + rms * 900 * k)) + 'px'; });
         if (rms > 0.04) heard++;
-        if (heard > 12 && !$('bars').classList.contains('done')) { $('bars').className = 'bars done'; $('micStat').textContent = 'Got you. Your mic works.'; }
+        if (heard > 12 && !$('bars').classList.contains('done')) { $('bars').className = 'bars done'; $('micStat').textContent = 'Got you. Your mic works.'; U.micOk = true; paintStep(); }
         else if (heard > 0 && !$('bars').classList.contains('done')) $('bars').className = 'bars live';
         U.mic.raf = requestAnimationFrame(loop);
       };
       loop();
     } catch (e) {
-      $('micStat').textContent = 'This window couldn\u2019t open the mic. Remy listens on his own, so you can carry on.';
+      // The window can't open the mic (Windows privacy settings): say how to fix it. Remy's own
+      // listening doesn't depend on this window, so carrying on is allowed.
+      U.micFail = true;
+      $('micStat').textContent = 'This window couldn\u2019t open your microphone. Check Settings > Privacy > Microphone, or carry on: Remy listens on his own.';
+      paintStep();
     }
   }
   function stopMic() {

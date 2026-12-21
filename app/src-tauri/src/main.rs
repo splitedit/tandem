@@ -121,6 +121,17 @@ fn close_typebox(app: tauri::AppHandle) {
     ui::hide_typebox(&app);
 }
 
+/// Tandem was opened again: from the Start menu, or by a tandem:// link (the sign-in page's
+/// "Open Tandem"). Shows Tandem's window; a sign-in link is collected straight away.
+fn opened(app: &tauri::AppHandle, args: &[String]) {
+    for a in args {
+        if a.starts_with("tandem://") {
+            auth::link_opened(a);
+        }
+    }
+    hover::show_console(app, None);
+}
+
 fn main() {
     // "Tandem.exe mcp": started by an MCP client (Claude Code, Codex...) to reach the running Tandem's
     // local bridge. It only passes messages along, so the app itself never starts here.
@@ -143,6 +154,10 @@ fn main() {
     server::follow_moves();
     chrome_debug::init(&shared.cfg);
     let result = tauri::Builder::default()
+        // One Tandem at a time: opening it again (or a tandem:// link from the sign-in page) goes to
+        // the running one.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| opened(app, &argv)))
+        .plugin(tauri_plugin_deep_link::init())
         .manage(shared.clone())
         // The public app marks its screens so the model, key and app-connection settings stay hidden.
         .on_page_load(|webview, payload| {
@@ -152,6 +167,17 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit, agents_get, agents_save, agent_run_now, hover::control])
         .setup(move |app| {
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                // tandem:// links open this app (the installer registers it too).
+                #[cfg(windows)]
+                let _ = app.deep_link().register_all();
+                let h = app.handle().clone();
+                app.deep_link().on_open_url(move |e| {
+                    let urls: Vec<String> = e.urls().iter().map(|u| u.to_string()).collect();
+                    opened(&h, &urls);
+                });
+            }
             ui::place_windows(app.handle());
             ui::tray(app.handle())?;
             hover::start(app.handle());
@@ -169,6 +195,11 @@ fn main() {
             chrome_debug::first_run(app.handle().clone(), shared.clone());
             // Public app: sign in (or pick up the saved sign-in) and report usage.
             auth::start(app.handle().clone());
+            // Started by a tandem:// link (Tandem wasn't running yet).
+            let args: Vec<String> = std::env::args().skip(1).filter(|a| a.starts_with("tandem://")).collect();
+            if !args.is_empty() {
+                opened(app.handle(), &args);
+            }
             // A build made without its server settings can't work: say so once, where it can be seen.
             if !server::ready() {
                 live::note(brain::NO_KEY);

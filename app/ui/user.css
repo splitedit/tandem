@@ -82,7 +82,7 @@ body{background:#1A191A;overflow:hidden}
 .or{display:flex;align-items:center;gap:10px;color:#A8A4A0;font-size:13px}.or::before,.or::after{content:"";flex:1;height:1px;background:#3E3C3E}
 .inp{width:100%;min-height:50px;padding:0 16px;background:#111011;border:0;box-shadow:0 0 0 1px #5A585A;color:#F2EFEA;font:500 16px 'Schibsted Grotesk',sans-serif}
 .inp:focus{outline:none;box-shadow:0 0 0 2px #E2703F}
-.inp.code{width:min(300px,100%);margin-top:24px;text-align:center;font:700 30px 'Geist Mono',monospace;letter-spacing:.4em}
+.inp.code{width:min(300px,100%);margin-top:24px;text-align:center;font:700 30px 'Geist Mono',monospace;letter-spacing:.3em}
 .inp.search{width:min(420px,100%);margin-top:18px;min-height:44px}
 .bub{display:inline-block;max-width:min(420px,100%);padding:9px 15px;font-weight:700;font-size:15px;line-height:1.4;text-align:left;background:#F2EFEA;color:#1A191A;box-shadow:0 0 0 2px #111011,4px 4px 0 #111011;position:relative}
 .bub.remy{background:#2C2B2C;color:#F2EFEA;box-shadow:0 0 0 2px #E2703F,4px 4px 0 #111011;margin-top:16px}
