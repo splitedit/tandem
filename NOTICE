@@ -11,5 +11,9 @@ agent-browser 0.45.1, https://github.com/vercel-labs/agent-browser
 Copyright 2025 Vercel Inc.
 Licensed under the Apache License, Version 2.0.
 
+Hover interface 0.8.10, https://github.com/promptadvisers/hover
+Copyright (c) 2026 Prompt Advisers
+Licensed under the MIT License.
+
 See app/src-tauri/THIRD_PARTY_NOTICES.md (installed next to Tandem as THIRD_PARTY_NOTICES.md)
 for the full license text and the pinned checksums.

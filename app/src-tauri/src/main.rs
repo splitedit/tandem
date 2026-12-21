@@ -14,6 +14,7 @@ mod cleanup;
 mod config;
 mod flow;
 mod guard;
+mod hover;
 mod hotkey;
 mod input;
 mod learn;
@@ -127,10 +128,11 @@ fn main() {
     chrome_debug::init(&shared.cfg);
     let result = tauri::Builder::default()
         .manage(shared.clone())
-        .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit, agents_get, agents_save, agent_run_now])
+        .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit, agents_get, agents_save, agent_run_now, hover::control])
         .setup(move |app| {
             ui::place_windows(app.handle());
             ui::tray(app.handle())?;
+            hover::start(app.handle());
             ui::follow_mouse(app.handle().clone());
             apps::refresh_in_background();
             brain::keep_warm(shared.cfg.clone());

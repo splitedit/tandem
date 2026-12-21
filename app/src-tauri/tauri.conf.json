@@ -64,10 +64,58 @@
         "width": 760,
         "height": 680,
         "center": true
+      },
+      {
+        "label": "console",
+        "url": "index.html",
+        "title": "Tandem",
+        "width": 1220,
+        "height": 806,
+        "minWidth": 940,
+        "minHeight": 660,
+        "center": true,
+        "visible": false,
+        "decorations": true,
+        "resizable": true,
+        "theme": "Light"
+      },
+      {
+        "label": "widget",
+        "url": "index.html",
+        "title": "Tandem command bar",
+        "width": 424,
+        "height": 52,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "visibleOnAllWorkspaces": true,
+        "focus": false,
+        "visible": false,
+        "contentProtected": true
+      },
+      {
+        "label": "confirm",
+        "url": "index.html",
+        "title": "Tandem review",
+        "width": 424,
+        "height": 226,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "visibleOnAllWorkspaces": true,
+        "focus": false,
+        "visible": false,
+        "contentProtected": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' blob: data:; media-src 'self' blob: data:; script-src 'self'; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'"
     }
   },
   "bundle": {

@@ -46,6 +46,11 @@ pub fn place_windows(app: &AppHandle) {
 /// Opens the type box (a bar near the top of the screen) so a request can be typed instead of
 /// said. The one window that takes focus, because it has to receive the keys you type.
 pub fn show_typebox(app: &AppHandle) {
+    // Typing now happens in the command bar (Hover's interface).
+    crate::hover::reveal(app);
+    if true {
+        return;
+    }
     let Some(w) = app.get_webview_window("typebox") else {
         return;
     };
@@ -102,9 +107,10 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let typing = MenuItem::with_id(app, "type", "Type a request   Ctrl+Alt+Space", true, None::<&str>)?;
     let agents = MenuItem::with_id(app, "agents", "Agents and about you", true, None::<&str>)?;
+    let console = MenuItem::with_id(app, "console", "Open Tandem", true, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause_listen", "Pause listening", true, None::<&str>)?;
     let resume = MenuItem::with_id(app, "resume_listen", "Resume listening", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&hint, &typing, &pause, &resume, &agents, &quit])?;
+    let menu = Menu::with_items(app, &[&hint, &console, &typing, &pause, &resume, &agents, &quit])?;
     let mut tray = TrayIconBuilder::with_id("tandem")
         .tooltip("Tandem: say \"Remy\" and your request, hold the Windows key and talk, or press Ctrl+Alt+Space to type")
         .menu(&menu)
@@ -112,6 +118,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
             "quit" => app.exit(0),
             "type" => show_typebox(app),
             "agents" => show_agents(app),
+            "console" => crate::hover::show_console(app, None),
             "pause_listen" => crate::ears::set_paused(app, true),
             "resume_listen" => crate::ears::set_paused(app, false),
             _ => {}
@@ -223,6 +230,7 @@ fn place_pill(w: &tauri::WebviewWindow, width: f64, height: f64) {
 /// moves to the other end of the screen first, so the click reaches the app instead of the pill
 /// (agents kept clicking the pill where it covered Chrome's tabs).
 pub fn make_way(x: i32, y: i32) {
+    crate::hover::uncover(x, y);
     let Some(app) = PILL_APP.get() else {
         return;
     };
@@ -274,6 +282,8 @@ pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count
         text: text.into(),
         count,
     };
+    // The command bar, console and review card (Hover's interface) show this now.
+    crate::hover::pill(app, state, &p.text);
     // Only Tandem's replies are written next to your cursor, never your own spoken words, so
     // you never have to look up at the pill. Done lives only there; the pill keeps listening
     // (with its bars), agents (with Stop), questions and errors.
@@ -288,32 +298,12 @@ pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count
         crate::telegram::notify(&format!("Tandem asks: {} (reply yes or no)", p.text));
     }
     let bubble_only = matches!(state, "thinking" | "done");
+    // The old pill stays hidden: Hover's command bar (crate::hover) took its place.
     if let Some(w) = app.get_webview_window("pill") {
-        // The pill sits over other apps. Only a
-        // question (Yes/No) needs clicks; the rest of the time clicks must pass straight through
-        // to the app underneath, or the agent clicks the pill instead of the control. Esc stops.
-        let _ = w.set_ignore_cursor_events(state != "ask");
-        // A question shows in full: a wider pill, about as tall as its text (the page then measures
-        // it and asks for the exact height). Everything else is the usual one-line pill.
-        let want = if state == "ask" {
-            let lines = (p.text.chars().count() as f64 / 52.0).ceil().max(1.0);
-            (ASK_W, (PILL_H + 17.0 * (lines - 1.0)).min(ASK_MAX_H))
-        } else {
-            (PILL_W, PILL_H)
-        };
-        let now = PILL_SIZE.lock().map(|s| *s).unwrap_or((PILL_W, PILL_H));
-        if want != now {
-            place_pill(&w, want.0, want.1);
-        }
-        if state == "idle" || bubble_only {
-            let _ = w.hide();
-        } else {
-            let _ = w.show();
-        }
+        let _ = w.hide();
     }
-    if !bubble_only {
-        let _ = app.emit_to("pill", "pill", p.clone());
-    }
+    let _ = bubble_only;
+
     // The overlay listens too, so the cursor can pulse while you talk.
     let _ = app.emit_to("overlay", "pill", p);
 }

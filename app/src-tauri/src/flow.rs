@@ -207,6 +207,17 @@ pub fn job_text_outcome(app: &AppHandle, shared: &Arc<Shared>, text: String) -> 
 }
 
 fn run_job_outcome(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> (&'static str, String) {
+    let goal = match &said {
+        Said::Audio(_) => "(spoken request)".to_string(),
+        Said::Words(t) => t.clone(),
+    };
+    crate::hover::job_start(&goal);
+    let (state, msg) = run_job_outcome_inner(app, shared, said);
+    crate::hover::job_end(state, &msg);
+    (state, msg)
+}
+
+fn run_job_outcome_inner(app: &AppHandle, shared: &Arc<Shared>, said: Said) -> (&'static str, String) {
     let t0 = std::time::Instant::now();
     let (source, said_text) = match &said {
         Said::Audio(_) => ("voice_after_pause", String::new()),

@@ -19,6 +19,73 @@ Tandem is built (scripts/fetch-helpers.ps1):
 - agent-desktop-v1.4.1-x86_64-pc-windows-msvc.tar.gz: 6eedf935ad62b73bd8fe2ce029d870694455f9a0b26bc5a548d4e0eebf8a0f7d
 - agent-browser-win32-x64.exe (0.45.1): a90d64f8b010b0fcba570b4835ccbf8e5b6ca3b0ac9bc325ecb03fa96b19fa29
 
+## Hover interface (MIT)
+
+Tandem's console, command bar and review card are built from Hover's interface code,
+https://github.com/promptadvisers/hover (version 0.8.10), changed for Tandem as described in
+app/hover-ui/README-TANDEM.md.
+
+MIT License
+
+Copyright (c) 2026 Prompt Advisers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The built interface also contains these packages (name, version, licence):
+
+- @bufbuild/protobuf 1.10.1: (Apache-2.0 AND BSD-3-Clause)
+- @fishaudio/agent-client 1.2.1: MIT
+- @fishaudio/agent-protocol 1.2.1: MIT
+- @fontsource-variable/geist 5.3.1: OFL-1.1
+- @fontsource-variable/geist-mono 5.3.1: OFL-1.1
+- @fontsource-variable/newsreader 5.3.1: OFL-1.1
+- @livekit/mutex 1.1.1: Apache-2.0
+- @livekit/protocol 1.56.0: Apache-2.0
+- @phosphor-icons/core 2.1.1: MIT
+- @tauri-apps/api 2.13.0: Apache-2.0 OR MIT
+- @types/dom-mediacapture-record 1.0.22: MIT
+- @types/sdp-transform 2.15.0: MIT
+- @types/trusted-types 2.0.7: MIT
+- argparse 3.0.4: PSF-2.0
+- diff 9.0.0: BSD-3-Clause
+- dompurify 3.5.1: (MPL-2.0 OR Apache-2.0)
+- entities 8.1.0: BSD-2-Clause
+- events 3.3.0: MIT
+- jose 6.3.1: MIT
+- linkify-it 6.1.2: MIT
+- livekit-client 2.26.3: Apache-2.0
+- loglevel 1.9.2: MIT
+- machina 7.0.1: MIT
+- markdown-it 15.1.0: MIT
+- mdurl 2.1.0: MIT
+- punycode.js 2.3.1: MIT
+- rxjs 7.8.2: Apache-2.0
+- sdp 3.2.3: MIT
+- sdp-transform 2.15.0: MIT
+- tslib 2.8.1: 0BSD
+- typed-emitter 2.1.0: MIT
+- uc.micro 3.0.0: MIT
+- webrtc-adapter 9.0.6: BSD-3-Clause
+
+The Geist, Geist Mono and Newsreader fonts are under the SIL Open Font License 1.1. Phosphor icons are
+MIT licensed. Each package's own licence text is in its published package on npm.
+
 ## Apache License, Version 2.0
 
                                  Apache License
