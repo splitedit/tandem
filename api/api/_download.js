@@ -57,7 +57,7 @@ module.exports = async (req, res) => {
     res.statusCode = 302; res.setHeader('location', fixed); res.setHeader('cache-control', 'no-store'); return res.end();
   }
   const token = process.env.GITHUB_RELEASES_TOKEN || process.env.GITHUB_TOKEN;
-  if (!token) return send(res, 503, { ok: false, error: 'Downloads are not switched on yet. (Set GITHUB_RELEASES_TOKEN on Vercel.)' });
+  if (!token) return send(res, 503, { ok: false, error: 'The download isn\u2019t ready yet. Check back soon.', detail: 'Set GITHUB_RELEASES_TOKEN on Vercel.' });
   try {
     const rel = await newest(token);
     const meta = { ok: true, name: rel.asset.name, size: rel.asset.size, version: rel.version, tag: rel.tag, published: rel.published };
