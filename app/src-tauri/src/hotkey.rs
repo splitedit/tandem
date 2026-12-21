@@ -114,6 +114,7 @@ mod imp {
                 && !OTHER.load(Ordering::SeqCst)
                 && !ACTIVE.load(Ordering::SeqCst)
                 && now_ms().saturating_sub(DOWN_AT.load(Ordering::SeqCst)) >= HOLD_MS
+                && crate::hover::hold_to_talk()
             {
                 ACTIVE.store(true, Ordering::SeqCst);
                 send(Key::Press);
