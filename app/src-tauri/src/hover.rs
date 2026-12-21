@@ -250,11 +250,11 @@ fn set_state(app: &AppHandle) {
     both(app, "state", json!({ "state": state_name() }));
 }
 
-fn snapshot(shared: &Shared) -> Value {
+fn snapshot(_shared: &Shared) -> Value {
     let (prefs, mode, width) = with(|s| (s.prefs.clone(), s.mode.clone(), s.width));
     let vessel = prefs["vessel"].as_str().unwrap_or("tandem").to_string();
-    let needs = if shared.cfg.api_key.is_empty() {
-        "Add your Tandem key to config.json"
+    let needs = if !crate::server::ready() {
+        "Download Tandem again from the website and reinstall it"
     } else if vessel == "claude" && crate::plans::find("claude").is_none() {
         "Install Claude Code, or choose another model in Connections"
     } else if vessel == "codex" && crate::plans::find("codex").is_none() {
