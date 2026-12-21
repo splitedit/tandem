@@ -29,7 +29,8 @@ pub fn place_windows(app: &AppHandle) {
         }
         let _ = ov.set_focusable(false);
         let _ = ov.set_ignore_cursor_events(true);
-        let _ = ov.show();
+        // Shown once setup is finished (hover::apply_ready).
+        let _ = ov.hide();
     }
     let _ = PILL_APP.set(app.clone());
     if let Some(pill) = app.get_webview_window("pill") {
@@ -274,6 +275,10 @@ pub fn pill_fit(app: &AppHandle, h: f64) {
 }
 
 pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count: usize) {
+    // Nothing from Tandem shows before setup is finished.
+    if !crate::hover::ready() {
+        return;
+    }
     // The moment you start talking, Tandem stops talking.
     if state == "listening" {
         crate::speak::stop();

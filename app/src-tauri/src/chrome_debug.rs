@@ -468,6 +468,10 @@ pub fn first_run(app: tauri::AppHandle, shared: std::sync::Arc<crate::state::Sha
     }
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(6));
+        // Not before setup is finished.
+        while !crate::hover::ready() {
+            std::thread::sleep(Duration::from_secs(5));
+        }
         for _ in 0..120 {
             if !shared.busy.load(Ordering::SeqCst) {
                 break;
