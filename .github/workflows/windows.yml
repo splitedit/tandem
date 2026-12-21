@@ -21,8 +21,21 @@ jobs:
       - name: Fetch agent-desktop and agent-browser (pinned, checksum-checked)
         shell: pwsh
         run: ./scripts/fetch-helpers.ps1
+      - name: Check the server settings are there
+        shell: pwsh
+        env:
+          TANDEM_APP_KEY: ${{ secrets.TANDEM_KEY }}
+        run: |
+          if (-not $env:TANDEM_APP_KEY) {
+            Write-Error "Add the TANDEM_KEY secret (same value as on Vercel) under Settings > Secrets and variables > Actions. Without it the app can't reach its server."
+            exit 1
+          }
       - name: Build the installer
         working-directory: app
+        env:
+          # Built into the app, scrambled (see app/src-tauri/build.rs). Never in config.json.
+          TANDEM_API_BASE: ${{ vars.TANDEM_API_BASE || 'https://trytandem.vercel.app' }}
+          TANDEM_APP_KEY: ${{ secrets.TANDEM_KEY }}
         run: npx --yes @tauri-apps/cli@^2 build
       - name: Publish installers to a GitHub Release
         uses: softprops/action-gh-release@v2

@@ -1,18 +1,16 @@
-// Where the app finds its server. The AI keys live on the server, never in the app.
-// %APPDATA%\Tandem\config.json: {"api_base": "https://your-app.vercel.app", "api_key": "..."}
-// TANDEM_API and TANDEM_KEY override the file (handy while developing).
-// The server address has a built-in default. The server key does not: it must come from
-// config.json or TANDEM_KEY, so no key ships inside the installer. Without one, every server call
-// fails with a message that says where to put it.
+// Tandem's settings in %APPDATA%\Tandem\config.json. Nobody has to create or edit this file:
+// every setting has a default. The server address and key are not settings at all: they are
+// built into the app (see server.rs) and never read from or written to this file. Old copies of
+// config.json that still hold "api_base" or "api_key" have those two lines removed at start.
 use serde::Deserialize;
-
-const DEFAULT_API: &str = "https://tandem-one-gamma.vercel.app";
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
-    #[serde(default)]
+    /// From server.rs, never from the file.
+    #[serde(skip_deserializing)]
     pub api_base: String,
-    #[serde(default)]
+    /// From server.rs, never from the file.
+    #[serde(skip_deserializing)]
     pub api_key: String,
     /// Set "mouse_off": true in config.json to stop agents using the real mouse. The mouse is on by
     /// default, since many apps (browsers, Paint, video editors) can't be driven any other way.
@@ -173,24 +171,34 @@ pub fn path() -> Option<std::path::PathBuf> {
 }
 
 pub fn load() -> Config {
+    crate::server::init();
+    scrub_server_lines();
     let mut cfg = path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str::<Config>(&s).ok())
         .unwrap_or_default();
-    if let Ok(v) = std::env::var("TANDEM_API") {
-        cfg.api_base = v;
-    }
-    if let Ok(v) = std::env::var("TANDEM_KEY") {
-        cfg.api_key = v;
-    }
-    if cfg.api_base.trim().is_empty() {
-        cfg.api_base = DEFAULT_API.to_string();
-    }
-    cfg.api_key = cfg.api_key.trim().to_string();
-    cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
+    cfg.api_base = crate::server::base();
+    cfg.api_key = crate::server::key();
     cfg.allow_mouse = !cfg.mouse_off;
     cfg.install_id = install_id();
     cfg
+}
+
+/// Removes "api_base" and "api_key" from an old config.json (earlier versions needed them there),
+/// keeping every other setting as it was.
+fn scrub_server_lines() {
+    let Some(p) = path() else { return };
+    let Ok(text) = std::fs::read_to_string(&p) else { return };
+    let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    let had = map.remove("api_base").is_some() | map.remove("api_key").is_some();
+    if had {
+        if let Ok(out) = serde_json::to_string_pretty(&serde_json::Value::Object(map)) {
+            let tmp = p.with_extension("tmp");
+            if std::fs::write(&tmp, out).is_ok() {
+                let _ = std::fs::rename(&tmp, &p);
+            }
+        }
+    }
 }
 
 /// Reads this install's id, or makes and saves one the first time.

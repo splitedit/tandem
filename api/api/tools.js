@@ -3,6 +3,7 @@
 // deployment fail). vercel.json sends /api/decide and /api/workflows here with ?route=...; the app's
 // addresses stay the same. Add new small routes here, not as new files without the _ prefix.
 // The website's routes live here too: /api/site-config, /api/download and /api/waitlist.
+// /api/where tells installed apps the server's current address, so a domain change reaches them.
 'use strict';
 
 const routes = {
@@ -12,6 +13,7 @@ const routes = {
   site: () => require('./_site'),
   download: () => require('./_download'),
   waitlist: () => require('./_waitlist'),
+  where: () => require('./_where'),
 };
 
 module.exports = async (req, res) => {
@@ -23,7 +25,7 @@ module.exports = async (req, res) => {
       route = null;
     }
   }
-  if (!route) route = /decide/.test(req.url || '') ? 'decide' : /workflows/.test(req.url || '') ? 'workflows' : /live-voice/.test(req.url || '') ? 'live' : /site-config/.test(req.url || '') ? 'site' : /download/.test(req.url || '') ? 'download' : /waitlist/.test(req.url || '') ? 'waitlist' : '';
+  if (!route) route = /decide/.test(req.url || '') ? 'decide' : /workflows/.test(req.url || '') ? 'workflows' : /live-voice/.test(req.url || '') ? 'live' : /site-config/.test(req.url || '') ? 'site' : /download/.test(req.url || '') ? 'download' : /waitlist/.test(req.url || '') ? 'waitlist' : /\/api\/where/.test(req.url || '') ? 'where' : '';
   const load = routes[route];
   if (!load) {
     res.statusCode = 404;

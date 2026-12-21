@@ -24,6 +24,10 @@
     {
       "source": "/api/waitlist",
       "destination": "/api/tools?route=waitlist"
+    },
+    {
+      "source": "/api/where",
+      "destination": "/api/tools?route=where"
     }
   ]
 }

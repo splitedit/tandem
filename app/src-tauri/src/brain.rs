@@ -51,7 +51,7 @@ pub fn warm(cfg: &Config) {
     }
     for path in ["/api/plan", "/api/step", "/api/transcribe", "/api/voice-token", "/api/memory", "/api/whisper"] {
         let Ok(u) = url(cfg, path) else { return };
-        let key = cfg.api_key.clone();
+        let key = crate::server::key();
         std::thread::spawn(move || {
             if let Ok(c) = client() {
                 let _ = c
@@ -85,19 +85,16 @@ pub fn local_now() -> String {
     }
 }
 
-/// Shown when there is no server key: the installer carries none, so it has to be added once.
-pub const NO_KEY: &str = "Tandem has no server key. Add \"api_key\": \"your key\" to %APPDATA%\\Tandem\\config.json, then restart Tandem.";
+/// Shown when this copy of the app was built without its server settings (see server.rs).
+pub const NO_KEY: &str = "This copy of Tandem can't reach its server. Download Tandem again from the website and reinstall it.";
 
-fn url(cfg: &Config, path: &str) -> Result<String, String> {
-    if cfg.api_base.is_empty() {
-        return Err(
-            "Tandem has no server set. Add api_base to %APPDATA%\\Tandem\\config.json".into(),
-        );
-    }
-    if cfg.api_key.is_empty() {
+/// The full address for a server path. The address comes from server.rs, so a domain move the
+/// server announced is followed right away.
+fn url(_cfg: &Config, path: &str) -> Result<String, String> {
+    if !crate::server::ready() {
         return Err(NO_KEY.into());
     }
-    Ok(format!("{}{}", cfg.api_base, path))
+    Ok(format!("{}{}", crate::server::base(), path))
 }
 
 fn check(r: reqwest::blocking::Response) -> Result<reqwest::blocking::Response, String> {
@@ -168,7 +165,7 @@ struct Heard {
 pub fn transcribe(cfg: &Config, wav: Vec<u8>) -> Result<String, String> {
     let r = client()?
         .post(url(cfg, "/api/transcribe")?)
-        .header("x-tandem-key", &cfg.api_key)
+        .header("x-tandem-key", crate::server::key())
         .header("content-type", "audio/wav")
         .body(wav)
         .send()
@@ -187,7 +184,7 @@ pub fn whisper(cfg: &Config, wav: Vec<u8>, prompt: &str) -> Result<String, Strin
         .collect();
     let r = client()?
         .post(url(cfg, "/api/whisper")?)
-        .header("x-tandem-key", &cfg.api_key)
+        .header("x-tandem-key", crate::server::key())
         .header("content-type", "audio/wav")
         .header("x-tandem-prompt", prompt)
         .timeout(Duration::from_secs(6))
@@ -228,7 +225,7 @@ fn why(e: &reqwest::Error) -> String {
 pub fn live_voice(cfg: &Config) -> Result<serde_json::Value, String> {
     let r = client()?
         .post(url(cfg, "/api/live-voice")?)
-        .header("x-tandem-key", &cfg.api_key)
+        .header("x-tandem-key", crate::server::key())
         .timeout(Duration::from_secs(15))
         .body("{}")
         .send()
@@ -247,7 +244,7 @@ pub fn live_voice(cfg: &Config) -> Result<serde_json::Value, String> {
 pub fn voice_token(cfg: &Config) -> Result<String, String> {
     let r = client()?
         .post(url(cfg, "/api/voice-token")?)
-        .header("x-tandem-key", &cfg.api_key)
+        .header("x-tandem-key", crate::server::key())
         .timeout(Duration::from_secs(8))
         .body("{}")
         .send()
@@ -496,7 +493,7 @@ pub fn step(cfg: &Config, req: &StepRequest) -> Result<Action, String> {
 pub fn speech_stream(cfg: &Config, text: &str) -> Result<reqwest::blocking::Response, String> {
     let r = client()?
         .post(url(cfg, "/api/speak")?)
-        .header("x-tandem-key", &cfg.api_key)
+        .header("x-tandem-key", crate::server::key())
         .timeout(Duration::from_secs(30))
         .json(&serde_json::json!({ "text": text }))
         .send()
@@ -529,7 +526,7 @@ pub fn log(cfg: &Config, op: &str, mut record: serde_json::Value, secs: u64) {
         o.insert("op".into(), serde_json::Value::from(op));
         o.insert("install_id".into(), serde_json::Value::from(cfg.install_id.clone()));
     }
-    let key = cfg.api_key.clone();
+    let key = crate::server::key();
     let op = op.to_string();
     std::thread::spawn(move || {
         let Ok(c) = client() else { return };
@@ -616,7 +613,7 @@ struct Notes {
 pub fn workflows(cfg: &Config, body: &serde_json::Value, secs: u64) -> Result<serde_json::Value, String> {
     let r = client()?
         .post(url(cfg, "/api/workflows")?)
-        .header("x-tandem-key", &cfg.api_key)
+        .header("x-tandem-key", crate::server::key())
         .timeout(Duration::from_secs(secs))
         .json(body)
         .send()
@@ -645,7 +642,7 @@ pub fn collect(cfg: &Config, body: &serde_json::Value) -> Result<serde_json::Val
 pub fn decide(cfg: &Config, body: &serde_json::Value) -> Result<serde_json::Value, String> {
     let r = client()?
         .post(url(cfg, "/api/decide")?)
-        .header("x-tandem-key", &cfg.api_key)
+        .header("x-tandem-key", crate::server::key())
         .timeout(Duration::from_secs(10))
         .json(body)
         .send()
@@ -665,7 +662,7 @@ fn post_json(cfg: &Config, path: &str, body: &serde_json::Value, secs: u64) -> R
     let Some(tool) = crate::plans::mode() else {
         let r = client()?
             .post(url(cfg, path)?)
-            .header("x-tandem-key", &cfg.api_key)
+            .header("x-tandem-key", crate::server::key())
             .timeout(Duration::from_secs(secs))
             .json(body)
             .send()
@@ -682,7 +679,7 @@ fn post_json(cfg: &Config, path: &str, body: &serde_json::Value, secs: u64) -> R
         }
         let r = client()?
             .post(url(cfg, path)?)
-            .header("x-tandem-key", &cfg.api_key)
+            .header("x-tandem-key", crate::server::key())
             .header("x-tandem-llm", "client")
             .timeout(Duration::from_secs(secs))
             .json(&b)
