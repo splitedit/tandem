@@ -85,6 +85,7 @@ mod mode {
     }
     pub fn sign_out() {}
     pub fn need_sign_in() {}
+    pub fn link_opened(_url: &str) {}
     pub fn note_usage(_used: u64, _limit: u64) {}
 }
 
@@ -306,6 +307,43 @@ mod mode {
 
     static DEVICE: Mutex<Option<String>> = Mutex::new(None);
 
+    /// The sign-up page sent the browser to tandem://signed-in?device=... (the "Open Tandem?"
+    /// prompt): collect that sign-in now instead of waiting for the next check.
+    pub fn link_opened(url: &str) {
+        let device = url
+            .split(['?', '&'])
+            .find_map(|p| p.strip_prefix("device="))
+            .map(|d| d.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect::<String>())
+            .filter(|d| d.len() >= 32 && d.len() <= 128);
+        let Some(device) = device else { return };
+        if signed_in() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for _ in 0..6 {
+                let Some(c) = client() else { return };
+                if let Ok(r) = c
+                    .post(format!("{}/api/handoff", crate::server::base()))
+                    .json(&serde_json::json!({ "device": device, "redeem": true }))
+                    .send()
+                {
+                    if let Ok(v) = r.json::<serde_json::Value>() {
+                        if let Some(t) = v.get("refresh_token").and_then(|t| t.as_str()) {
+                            let _ = refresh_with(t);
+                            SIGNING_IN.store(false, Ordering::SeqCst);
+                            changed();
+                            return;
+                        }
+                    }
+                }
+                if signed_in() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        });
+    }
+
     fn page(device: &str, google: bool) -> String {
         format!("{}/signup?device={device}{}", crate::server::base(), if google { "&go=google" } else { "" })
     }
@@ -401,7 +439,7 @@ mod mode {
     }
 }
 
-pub use mode::{account, email_send, email_verify, headers, limit_reached, need_sign_in, note_usage, sign_in_web, sign_out, signed_in, signed_out};
+pub use mode::{account, email_send, email_verify, headers, limit_reached, link_opened, need_sign_in, note_usage, sign_in_web, sign_out, signed_in, signed_out};
 
 /// Starts sign-in (public app) and the usage reports. Call once at start.
 pub fn start(app: tauri::AppHandle) {

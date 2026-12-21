@@ -299,11 +299,12 @@
     $('sBack').classList.toggle('hide', !back);
     const skippable = ['mic', 'curious', 'source', 'lang', 'chrome'].includes(name);
     $('sSkip').classList.toggle('hide', !skippable);
-    const labels = { hello: 'Let\u2019s go', signin: 'Continue with email', code: 'Verify', mic: 'It works', talk: 'Continue', chrome: 'Continue', plans: 'Start free', done: 'Start using Tandem' };
+    const labels = { hello: 'Let\u2019s go', signin: U.sending ? 'Sending your code\u2026' : 'Continue with email', code: 'Verify', mic: 'It works', talk: 'Continue', chrome: 'Continue', plans: 'Start free', done: 'Start using Tandem' };
     $('sNext').textContent = labels[name] || 'Continue';
     let off = false;
-    if (name === 'signin') off = !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test($('email').value.trim()) || U.sending;
-    if (name === 'code') off = $('code').value.replace(/\D/g, '').length !== 6 || U.verifying;
+    if (name === 'signin') off = !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test($('email').value.trim()) || U.sending;
+    if (name === 'code') off = $('code').value.replace(/\D/g, '').length < 6 || U.verifying;
+    if (name === 'code' && U.verifying) $('sNext').textContent = 'Checking\u2026';
     if (name === 'talk') off = !$('name').value.trim();
     $('sNext').classList.toggle('off', off);
     $('sNext').disabled = off;
@@ -311,7 +312,8 @@
   }
   $('email').addEventListener('input', paintStep);
   $('email').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('sNext').click(); });
-  $('code').addEventListener('input', () => { $('code').value = $('code').value.replace(/\D/g, '').slice(0, 6); paintStep(); if ($('code').value.length === 6) $('sNext').click(); });
+  // The accounts service sends 6 or 8 digits (its setting); a full 8 is checked straight away.
+  $('code').addEventListener('input', () => { $('code').value = $('code').value.replace(/\D/g, '').slice(0, 10); paintStep(); if ($('code').value.length === 8) $('sNext').click(); });
   $('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('sNext').click(); });
 
   async function sendCode() {
