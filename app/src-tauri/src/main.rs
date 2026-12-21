@@ -34,6 +34,7 @@ mod vocab;
 mod metrics;
 mod record;
 mod screen;
+mod server;
 mod speak;
 mod state;
 mod tools;
@@ -137,6 +138,8 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let shared = Arc::new(state::Shared::new(config::load()));
+    // Ask the server whether it moved to a new domain, and follow it.
+    server::follow_moves();
     chrome_debug::init(&shared.cfg);
     let result = tauri::Builder::default()
         .manage(shared.clone())
@@ -157,8 +160,8 @@ fn main() {
             quick::start_map(shared.clone());
             chrome_setup::start(app.handle().clone(), shared.clone());
             chrome_debug::first_run(app.handle().clone(), shared.clone());
-            // No key ships in the installer: say so once at start, where the person can see it.
-            if shared.cfg.api_key.is_empty() {
+            // A build made without its server settings can't work: say so once, where it can be seen.
+            if !server::ready() {
                 live::note(brain::NO_KEY);
                 let h = app.handle().clone();
                 std::thread::spawn(move || {

@@ -56,14 +56,19 @@ api/             Vercel functions: transcribe, plan, step (keys stay here)
 Server (Vercel): set `TANDEM_KEY`, `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` (optional
 `PLAN_MODEL`, `STEP_MODEL`) and deploy the repo.
 
-App: create `%APPDATA%\Tandem\config.json`:
+App: nothing to set up. The server address and key are built into the app by GitHub Actions,
+from two repo settings (Settings → Secrets and variables → Actions):
 
-```json
-{ "api_base": "https://your-deployment.vercel.app", "api_key": "same as TANDEM_KEY" }
-```
+- secret `TANDEM_KEY`: the same value as `TANDEM_KEY` on Vercel (the build stops if it's missing)
+- variable `TANDEM_API_BASE`: the website's address, e.g. `https://trytandem.vercel.app`
 
-Build on Windows: `cd app && npx @tauri-apps/cli@2 dev` (or `build` for the installer).
-Every push to `main` builds the installer on GitHub Actions (artifact "Tandem-Windows").
+Neither is stored in config.json or in readable form in the installed app. When the website moves
+to a new domain, installed apps find it by themselves: they ask the server for its current address
+(`/api/where`, which answers with Vercel's production domain) each time they start.
+
+Build on Windows: `cd app && npx @tauri-apps/cli@2 dev` (or `build`), with `TANDEM_API` and
+`TANDEM_KEY` set in the environment for local runs.
+Every push to `main` builds the installer on GitHub Actions and publishes it as a release.
 
 ## Next
 
