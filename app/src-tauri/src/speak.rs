@@ -103,7 +103,7 @@ fn short(text: &str) -> String {
 
 pub fn say(cfg: &Config, text: &str) {
     // In a live conversation, the conversation's own voice answers.
-    if !cfg.speak || crate::talk::active() {
+    if !cfg.speak || !crate::hover::talk_back() || crate::talk::active() {
         return;
     }
     let t = short(text);
