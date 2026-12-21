@@ -9,7 +9,15 @@ use std::time::Duration;
 /// assume it can. A text-only model never sees a picture, so taking and uploading one is wasted time.
 pub static VISION: AtomicBool = AtomicBool::new(true);
 
+/// Routine screenshots: only when the server's AI can see them AND "Include window images" is on
+/// (Connections page, Desktop access). With it off, the planner and Decision 2 get no screenshot,
+/// and an agent takes one only when the labels aren't enough to act (see agents.rs, want_shot).
 pub fn vision() -> bool {
+    VISION.load(Ordering::Relaxed) && crate::hover::pixels()
+}
+
+/// Whether the server's AI can see screenshots at all (for the screenshots an agent needs to act).
+pub fn server_vision() -> bool {
     VISION.load(Ordering::Relaxed)
 }
 

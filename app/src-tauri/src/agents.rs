@@ -2776,7 +2776,12 @@ fn agent_inner(
                 .any(|c| t.contains(c))
         };
         let rich = last_nodes >= 60 && !canvas && !last_point_click;
-        let want_shot = brain::vision() && (look_next || step_no == 0 || ((!browser && !rich) || last_nodes < 40));
+        // With "Include window images" on, a screenshot comes with every step that may need one. With
+        // it off, only when the labels aren't enough to act: the AI asked to look, the window gave
+        // almost no labels, or it is drawn by hand (a canvas such as Paint).
+        let needed = look_next || canvas || last_point_click || (step_no > 0 && last_nodes < 15);
+        let routine = crate::hover::pixels() && (step_no == 0 || ((!browser && !rich) || last_nodes < 40));
+        let want_shot = brain::server_vision() && (needed || routine);
         let (snap, shot_result) = std::thread::scope(|sc| {
             // The display the agent's window is on, so clicks are right on a second monitor too.
             let centre = (win.x + win.w / 2, win.y + win.h / 2);
@@ -3616,7 +3621,7 @@ fn agent_inner(
                 snap.focus(i).map(|_| format!("focused [{i}]"))
             }
             "look" => {
-                if brain::vision() {
+                if brain::server_vision() {
                     look_next = true;
                     Ok("took a screenshot to look closer".into())
                 } else {

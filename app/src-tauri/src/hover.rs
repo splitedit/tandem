@@ -48,7 +48,7 @@ fn file() -> Option<std::path::PathBuf> {
 fn default_prefs() -> Value {
     json!({
         "vessel": "tandem", "voice": "tandem", "reflex": true, "local_only": false, "screen": true,
-        "incognito_shield": true, "pixels": false, "thumbnails": false, "codex_profile": "",
+        "incognito_shield": true, "pixels": true, "thumbnails": false, "codex_profile": "",
         "claude_profile": "", "claude_use_token": false, "codex_model": "", "codex_preset": "standard",
         "claude_model": "", "openai_model": "gpt-4.1-mini", "anthropic_model": "claude-sonnet-4-6",
         "local_protocol": "chat", "compatible_protocol": "chat", "local_json": true, "compatible_json": true,
@@ -141,6 +141,12 @@ pub fn model_for(name: &str) -> String {
 /// Google Decision 2 on (the Connections page switch). It also needs GOOGLE_API_KEY on the server.
 pub fn reflex() -> bool {
     with(|s| s.prefs["reflex"].as_bool().unwrap_or(true))
+}
+
+/// "Include window images" (and Desktop access itself) on the Connections page: whether screenshots
+/// may be taken and sent. See brain::vision.
+pub fn pixels() -> bool {
+    with(|s| s.prefs["screen"].as_bool().unwrap_or(true) && s.prefs["pixels"].as_bool().unwrap_or(true))
 }
 
 pub fn incognito_shield() -> bool {
@@ -625,6 +631,13 @@ pub fn start(app: &AppHandle) {
     let _ = APP.set(app.clone());
     // A live conversation never restarts by itself when Tandem starts (it streams the microphone).
     with(|s| {
+        // Builds 103 to 108 saved "Include window images" as off without it doing anything; screenshots
+        // were sent anyway. Now the switch is real, so it starts on (as Tandem has always worked) until
+        // you choose for yourself.
+        if s.prefs.get("pixels_chosen").is_none() {
+            s.prefs["pixels"] = json!(true);
+            s.prefs["pixels_chosen"] = json!(false);
+        }
         if s.prefs["voice"].as_str() == Some("live") {
             s.prefs["voice"] = json!("tandem");
         }
@@ -844,6 +857,9 @@ pub async fn control(
                         if let Some(v) = draft.get(k) {
                             p.insert(k.to_string(), v.clone());
                         }
+                    }
+                    if draft.contains_key("pixels") {
+                        p.insert("pixels_chosen".into(), json!(true));
                     }
                     if let Some(v) = draft.get("vessel").and_then(|v| v.as_str()).filter(|v| matches!(*v, "tandem" | "claude" | "codex")) {
                         p.insert("vessel".into(), json!(v));

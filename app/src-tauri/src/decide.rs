@@ -131,6 +131,10 @@ pub fn not_finished(shared: &Shared, goal: &str, said: &str, checked: &mut bool)
         return None;
     }
     *checked = true;
+    // A look at the screen is a screenshot sent to Google: only when you allow screenshots.
+    if !crate::hover::pixels() {
+        return None;
+    }
     let fg = crate::input::foreground();
     if fg == 0 || crate::input::is_own(fg) || crate::privacy::private_window(fg) {
         return None;
