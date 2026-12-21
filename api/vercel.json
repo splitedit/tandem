@@ -40,6 +40,10 @@
     {
       "source": "/api/usage",
       "destination": "/api/tools?route=usage"
+    },
+    {
+      "source": "/api/otp",
+      "destination": "/api/tools?route=otp"
     }
   ]
 }
