@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/decide",
+      "destination": "/api/tools?route=decide"
+    },
+    {
+      "source": "/api/workflows",
+      "destination": "/api/tools?route=workflows"
+    }
+  ]
+}
