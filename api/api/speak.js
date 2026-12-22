@@ -1,4 +1,4 @@
-// POST {text} -> raw 16-bit mono audio at 24 kHz, spoken by Deepgram.
+// POST {text, voice?} -> raw 16-bit mono audio at 24 kHz, spoken by Deepgram.
 // Env: DEEPGRAM_TTS_MODEL (e.g. flux-sienna-en), DEEPGRAM_TTS_SPEED (0.5-1.5),
 // DEEPGRAM_TTS_EXPRESSIVITY (-2..2, Flux only). Defaults to aura-2-thalia-en on /v1/speak.
 'use strict';
@@ -13,7 +13,10 @@ module.exports = async (req, res) => {
     require('./_meter').flat('speak_per_1k_chars', text.length / 1000);
     if (!text) return send(res, 400, { error: 'no text' });
 
-    const model = process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
+    // Remy's voice from Settings (warm, bright, calm, deep). The app only sends the word; which
+    // speech voice that is stays here on the server.
+    const VOICES = { warm: 'aura-2-helena-en', bright: 'aura-2-thalia-en', calm: 'aura-2-orion-en', deep: 'aura-2-zeus-en' };
+    const model = VOICES[String(b.voice || '').toLowerCase()] || process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
     const isFlux = model.startsWith('flux-');
     const params = new URLSearchParams({
       model,
