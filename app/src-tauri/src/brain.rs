@@ -501,7 +501,7 @@ pub fn speech_stream(cfg: &Config, text: &str) -> Result<reqwest::blocking::Resp
         .post(url(cfg, "/api/speak")?)
         .headers(crate::auth::headers())
         .timeout(Duration::from_secs(30))
-        .json(&serde_json::json!({ "text": text }))
+        .json(&serde_json::json!({ "text": text, "voice": crate::hover::pref_str("remy_voice") }))
         .send()
         .map_err(|e| why(&e))?;
     check(r)

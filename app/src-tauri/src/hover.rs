@@ -177,6 +177,11 @@ pub fn hold_to_talk() -> bool {
     with(|s| s.prefs["hold_to_talk"].as_bool().unwrap_or(true))
 }
 
+/// A text setting ("" when not set), e.g. the chosen microphone or Remy's voice.
+pub fn pref_str(key: &str) -> String {
+    with(|s| s.prefs[key].as_str().unwrap_or("").to_string())
+}
+
 /// "Remy talks back" (Settings in the user app). On unless switched off.
 pub fn talk_back() -> bool {
     with(|s| s.prefs["talk_back"].as_bool().unwrap_or(true))
@@ -373,7 +378,7 @@ fn snapshot(_shared: &Shared) -> Value {
             "tab_batches": true, "displays": true, "window_actions": true, "system_commands": true,
             "grok_composer": false, "credential_store": true, "global_shortcut": true},
         "isolated_profile": false, "smoke": false, "voice_active": !crate::ears::paused(),
-        "account": crate::auth::account(), "chrome_fast": crate::chrome_debug::on(),
+        "account": crate::auth::account(), "chrome_fast": crate::chrome_debug::fast_ready(), "chrome_dir": crate::chrome_debug::folder(),
         "telegram": crate::telegram::linked(), "version": env!("CARGO_PKG_VERSION"),
     })
 }
@@ -1039,7 +1044,7 @@ pub async fn control(
                         &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model", "reflex"]
                     } else {
                         &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "reflex",
-                          "setup_done", "eats", "heard_from", "language", "talk_back", "hold_to_talk", "remy_voice", "log"]
+                          "setup_done", "eats", "heard_from", "language", "talk_back", "hold_to_talk", "remy_voice", "mic", "log"]
                     };
                     for k in keys.iter().copied() {
                         if let Some(v) = draft.get(k) {
@@ -1299,6 +1304,46 @@ pub async fn control(
         "chrome_setup" => {
             crate::chrome_setup::setup_now(&app);
             ok
+        }
+        // Setup's "Make Chrome fast": close Chrome, copy the profiles, reopen it, one step at a time.
+        "chrome_fast_setup" => {
+            let a = app.clone();
+            std::thread::spawn(move || {
+                let step = |n: u8| desk(&a, "console", "chrome_step", json!({ "step": n }));
+                match crate::chrome_debug::set_up_steps(step) {
+                    Ok(()) => desk(&a, "console", "chrome_step", json!({ "step": 4 })),
+                    Err(e) => desk(&a, "console", "chrome_step", json!({ "step": 0, "error": e })),
+                }
+            });
+            Ok(json!({ "started": true }))
+        }
+        "chrome_fast_skip" => {
+            crate::chrome_debug::decline();
+            ok
+        }
+        // Setup's volume check: the speaker level, and one click to set it to 50% (unmuted).
+        "volume" => {
+            let (pct, muted) = crate::audio::get()?;
+            Ok(json!({ "pct": if muted { 0 } else { pct }, "muted": muted }))
+        }
+        "volume_set" => {
+            let pct = data["pct"].as_u64().unwrap_or(50).min(100) as u8;
+            crate::audio::set(pct)?;
+            Ok(json!({ "pct": pct }))
+        }
+        // Setup's "tell me out loud": listens for a few seconds and returns what was said.
+        "hear" => {
+            let secs = data["seconds"].as_u64().unwrap_or(4).clamp(2, 8);
+            let cfg = shared.cfg.clone();
+            let text = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+                let rec = crate::voice::Recorder::start(|_| {})?;
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                let wav = rec.stop()?;
+                crate::brain::transcribe(&cfg, wav)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(json!({ "text": text }))
         }
         "telegram_link" => {
             let token = arg(&data, "bot")?.trim().to_string();

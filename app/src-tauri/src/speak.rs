@@ -161,6 +161,8 @@ fn cache_key(cfg: &Config, text: &str) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let _ = cfg;
     "tandem-voice".hash(&mut h);
+    // Each of Remy's voices keeps its own saved replies.
+    crate::hover::pref_str("remy_voice").hash(&mut h);
     text.trim().to_lowercase().hash(&mut h);
     format!("{:016x}", h.finish())
 }

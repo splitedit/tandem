@@ -6,6 +6,7 @@
 // screen shows listening / thinking / agents and holds Stop.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod agents;
 mod apps;
 mod auth;
