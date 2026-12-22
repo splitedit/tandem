@@ -10,6 +10,7 @@ module.exports = async (req, res) => {
     if (!process.env.DEEPGRAM_API_KEY) return send(res, 502, { error: 'DEEPGRAM_API_KEY is not set on the server' });
     const b = await readJson(req);
     const text = noDash(String(b.text || '')).replace(/\s+/g, ' ').trim().slice(0, 500);
+    require('./_meter').flat('speak_per_1k_chars', text.length / 1000);
     if (!text) return send(res, 400, { error: 'no text' });
 
     const model = process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
@@ -61,3 +62,6 @@ module.exports = async (req, res) => {
     send(res, 500, { error: String(e.message || e) });
   }
 };
+
+// Count what this route costs (see _meter.js).
+module.exports = require('./_meter').wrap(module.exports);

@@ -21,6 +21,7 @@ If the pages do not say how, set "found": false and leave "steps" empty. Never u
 
 module.exports = async (req, res) => {
   if (!(await allowed(req, res))) return;
+  require('./_meter').flat('research');
   try {
     const b = await readJson(req);
     const app = mem.appKey(b.app || b.window || '');
@@ -75,3 +76,6 @@ module.exports = async (req, res) => {
     send(res, 500, { error: String(e.message || e) });
   }
 };
+
+// Count what this route costs (see _meter.js).
+module.exports = require('./_meter').wrap(module.exports);

@@ -17,6 +17,7 @@ const isUrl = (s) => /^https?:\/\/\S+$/i.test(String(s || '').trim());
 
 module.exports = async (req, res) => {
   if (!(await allowed(req, res))) return;
+  require('./_meter').flat('research');
   try {
     const b = await readJson(req);
     const query = String(b.query || '').replace(/\s+/g, ' ').trim().slice(0, 4000);
@@ -62,3 +63,6 @@ module.exports = async (req, res) => {
     return send(res, 500, { error: String((e && e.message) || e).slice(0, 300) });
   }
 };
+
+// Count what this route costs (see _meter.js).
+module.exports = require('./_meter').wrap(module.exports);
