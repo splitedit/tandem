@@ -33,7 +33,7 @@
     const l = left(a);
     const unlimited = a.plan === 'god' || a.plan === 'admin' || !a.limit;
     $('mLeft').textContent = unlimited ? (a.plan === 'admin' ? '' : 'unlimited') : l;
-    // The bar shows what is left of today's budget.
+    // The bar starts full and empties as today's budget is used, like "19% left today" beside it.
     const pct = unlimited ? 100 : Math.max(0, Math.min(100, 100 * (1 - (a.used || 0) / a.limit)));
     $('mBar').style.width = pct + '%';
     $('pBar').style.width = pct + '%';
