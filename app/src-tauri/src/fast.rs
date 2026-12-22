@@ -46,8 +46,8 @@ pub fn is_negation(c: &str) -> bool {
             .any(|p| n.starts_with(p))
 }
 
-/// "close Calculator", "quit Paint": the app's own window gets Alt+F4, exactly as if you pressed it,
-/// so it can still ask to save. Browsers are left to the agents, so no tabs are thrown away.
+/// "close Calculator", "quit Paint", "close Chrome": the app's own window gets Alt+F4, exactly as if
+/// you pressed it, so it can still ask to save. Closing tabs is left to the agents.
 pub fn close_app(text: &str) -> Option<String> {
     let n = norm(text);
     let mut rest = n.as_str();
@@ -60,10 +60,15 @@ pub fn close_app(text: &str) -> Option<String> {
     if name.is_empty() || words > 4 || format!(" {name} ").contains(" and ") || format!(" {name} ").contains(" then ") {
         return None;
     }
-    let browsers = ["chrome", "edge", "firefox", "brave", "opera", "browser", "tab", "tabs"];
-    if browsers.iter().any(|b| name.contains(b)) {
+    // "close the tab", "close all tabs" are for the agents; "close Chrome" closes the window here.
+    if name.split_whitespace().any(|w| matches!(w, "tab" | "tabs")) {
         return None;
     }
+    let name = match name {
+        "browser" | "the browser" | "google chrome" => "chrome",
+        "note pad" => "notepad",
+        n => n,
+    };
     let wins = crate::input::windows();
     let t = |w: &crate::input::WinInfo| w.title.to_lowercase();
     let found = wins
