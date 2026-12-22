@@ -736,9 +736,9 @@ static VIEW: Mutex<String> = Mutex::new(String::new());
 fn remy_resize(app: &AppHandle, view: &str) -> Result<(), String> {
     let w = app.get_webview_window("widget").ok_or("Controls unavailable")?;
     let (width, height) = match view {
-        "mini" | "rest" | "pebble" | "compact" => (132., 104.),
+        "mini" | "rest" | "pebble" | "compact" => (104., 82.),
         "hint" => (360., 150.),
-        "med" => (400., 480.),
+        "med" => (400., 458.),
         "cmd" => (640., 300.),
         _ => return Err("Unknown size".into()),
     };
