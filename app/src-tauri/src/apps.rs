@@ -127,9 +127,117 @@ fn scan() -> Vec<App> {
         .collect()
 }
 
-#[cfg(not(windows))]
+/// Every app in the Applications folders (the id is the app's path).
+#[cfg(target_os = "macos")]
 fn scan() -> Vec<App> {
-    Vec::new()
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut out = Vec::new();
+    for dir in [
+        "/Applications".to_string(),
+        "/Applications/Utilities".to_string(),
+        "/System/Applications".to_string(),
+        "/System/Applications/Utilities".to_string(),
+        format!("{home}/Applications"),
+    ] {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().map(|x| x == "app").unwrap_or(false) {
+                if let Some(n) = p.file_stem() {
+                    out.push(App { name: n.to_string_lossy().to_string(), id: p.to_string_lossy().to_string() });
+                }
+            }
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    out
+}
+
+/// Every app the desktop shows in its menu: the .desktop files (the id is the file's path).
+#[cfg(target_os = "linux")]
+fn scan() -> Vec<App> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let data_home = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
+    let data_dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let mut dirs: Vec<String> = vec![data_home];
+    dirs.extend(data_dirs.split(':').filter(|d| !d.is_empty()).map(str::to_string));
+    dirs.push("/var/lib/flatpak/exports/share".into());
+    dirs.push(format!("{home}/.local/share/flatpak/exports/share"));
+    dirs.push("/var/lib/snapd/desktop".into());
+    let mut out = Vec::new();
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(std::path::Path::new(&d).join("applications")) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().map(|x| x != "desktop").unwrap_or(true) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            let mut in_entry = false;
+            let (mut name, mut hidden, mut app) = (String::new(), false, false);
+            for line in text.lines() {
+                let l = line.trim();
+                if l.starts_with('[') {
+                    in_entry = l == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_entry {
+                    continue;
+                }
+                if let Some(v) = l.strip_prefix("Name=") {
+                    if name.is_empty() {
+                        name = v.trim().to_string();
+                    }
+                } else if l == "NoDisplay=true" || l == "Hidden=true" {
+                    hidden = true;
+                } else if l == "Type=Application" {
+                    app = true;
+                }
+            }
+            if app && !hidden && !name.is_empty() {
+                out.push(App { name, id: p.to_string_lossy().to_string() });
+            }
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    out
+}
+
+#[cfg(not(windows))]
+fn unix_launch(app: &App) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "macos")]
+    let r = Command::new("open").arg("-a").arg(&app.id).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ());
+    #[cfg(not(target_os = "macos"))]
+    let r = {
+        let id = std::path::Path::new(&app.id);
+        let stem = id.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let quiet = |c: &mut Command| {
+            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        };
+        let mut gio = Command::new("gio");
+        gio.arg("launch").arg(&app.id);
+        quiet(&mut gio);
+        let mut gtk = Command::new("gtk-launch");
+        gtk.arg(&stem);
+        quiet(&mut gtk);
+        gio.spawn().or_else(|_| gtk.spawn()).map(|_| ()).or_else(|_| {
+            // Neither helper is installed: run the file's Exec line ourselves.
+            let text = std::fs::read_to_string(&app.id).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let exec = text
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("Exec="))
+                .ok_or_else(|| std::io::Error::other("no Exec line"))?;
+            let exec: String = exec.split_whitespace().filter(|w| !w.starts_with('%')).collect::<Vec<_>>().join(" ");
+            let mut sh = Command::new("sh");
+            sh.arg("-c").arg(exec);
+            quiet(&mut sh);
+            sh.spawn().map(|_| ())
+        })
+    };
+    r.map_err(|e| format!("couldn't open {}: {e}", app.name))
 }
 
 /// Every installed app: kept in memory for a day, loaded from the saved file at start, so a
@@ -347,9 +455,13 @@ pub fn launch(app: &App) -> Result<(), String> {
             }
         }
     }
-    std::process::Command::new("explorer.exe")
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer.exe")
         .arg(format!("shell:AppsFolder\\{}", app.id))
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("couldn't open {}: {e}", app.name))
+        .map_err(|e| format!("couldn't open {}: {e}", app.name));
+    #[cfg(not(windows))]
+    let r = unix_launch(app);
+    r
 }

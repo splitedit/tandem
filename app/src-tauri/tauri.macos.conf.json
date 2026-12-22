@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "shortDescription": "Hold the Command key and talk. A crew of agents works across your apps.",
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
+    }
+  }
+}

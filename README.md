@@ -74,12 +74,33 @@ Accounts need `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_KEY` on Ver
 (`TANDEM_FREE_SECONDS` to change it). When the website moves to a new domain, installed apps
 follow it by themselves (`/api/where`).
 
-Build on Windows: `cd app && npx @tauri-apps/cli@2 dev` (or `build`), with `TANDEM_API` set for a
+Build on Windows, macOS or Linux: `cd app && npx @tauri-apps/cli@2 dev` (or `build`), with `TANDEM_API` set for a
 local server; add `--features admin` and `TANDEM_KEY` for the admin app.
 Every push to `main` builds both on GitHub Actions; only the public installer is published.
+
+## Mac and Linux
+
+The same app runs on macOS and Linux, each through its own system:
+
+- **macOS** (`*_mac.rs`, `mac_sys.rs`): hold **Command** alone to talk (Input Monitoring), controls
+  are read and pressed through the Accessibility API (AXUIElement), windows come from Quartz Window
+  Services, input is Quartz events (CGEvent), screenshots need Screen Recording. Settings live in
+  `~/Library/Application Support/Tandem`, secrets in the login Keychain.
+- **Linux** (`*_linux.rs`, `linux_sys.rs`): hold **Super** alone to talk (read from `/dev/input` for
+  people in the `input` group, otherwise from X11), controls are read through AT-SPI (the
+  accessibility bus), windows through EWMH on X11, input through XTest, or `ydotool` on Wayland
+  when it's installed. Settings live in `~/.config/Tandem`, secrets in the Secret Service
+  (GNOME Keyring, KWallet). On Wayland, other apps' windows can't be listed or moved, so an X11
+  session works best.
+
+`.github/workflows/mac-linux.yml` builds a `.dmg` for Apple silicon and one for Intel Macs, an
+AppImage and a `.deb` on every push to `main` and publishes them as a GitHub Release
+(`mac-linux-build-N`); the download page offers each (`/api/download?os=mac-arm|mac-intel|linux|linux-deb`).
+The Mac app is signed ad hoc only: without an Apple Developer ID (secrets `APPLE_CERTIFICATE`,
+`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`)
+it can't be notarized, so the first open needs right-click > Open.
 
 ## Next
 
 - Show me mode: web research for tutorials + pointing (no clicking), the cheap mode.
 - Accounts and credits (reuse Split's), live transcript while you talk, "Hey Tandem" wake word.
-- macOS (Accessibility API instead of UI Automation).

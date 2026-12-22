@@ -53,7 +53,7 @@ fn open_in_browser(url: &str) {
     }
     #[cfg(not(windows))]
     {
-        let _ = url;
+        let _ = crate::shell::open(url, "");
     }
 }
 

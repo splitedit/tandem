@@ -79,7 +79,14 @@ pub fn local_now() -> String {
     }
     #[cfg(not(windows))]
     {
-        String::new()
+        let (year, month, day, wd, hour, minute) = crate::shell::local_tm();
+        const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        const MONTHS: [&str; 12] = [
+            "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+        ];
+        let d = DAYS.get(usize::from(wd)).copied().unwrap_or("");
+        let m = MONTHS.get(usize::from(month).saturating_sub(1)).copied().unwrap_or("");
+        format!("{d} {day} {m} {year}, {hour:02}:{minute:02}")
     }
 }
 

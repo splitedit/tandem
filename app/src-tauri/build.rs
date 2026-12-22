@@ -26,6 +26,8 @@ fn scrambled(name: &str, value: &str) -> String {
 fn main() {
     println!("cargo:rerun-if-env-changed=TANDEM_API_BASE");
     println!("cargo:rerun-if-env-changed=TANDEM_APP_KEY");
+    // The target (like aarch64-apple-darwin), so the app can find its bundled helpers by name.
+    println!("cargo:rustc-env=TANDEM_TARGET={}", std::env::var("TARGET").unwrap_or_default());
     let base = std::env::var("TANDEM_API_BASE").unwrap_or_default();
     let key = std::env::var("TANDEM_APP_KEY").unwrap_or_default();
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("embedded.rs");

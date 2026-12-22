@@ -15,7 +15,7 @@ admin = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 serde = { version = "1", features = ["derive"] }
@@ -27,10 +27,11 @@ cpal = "0.16"
 hound = "3.5"
 log = "0.4"
 tungstenite = { version = "0.26", features = ["native-tls"] }
+# Screenshots on every system (Windows, macOS, Linux X11 and Wayland).
+xcap = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 uiautomation = { version = "0.26", features = ["clipboard"] }
-xcap = "0.10"
 windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",
@@ -47,3 +48,21 @@ windows = { version = "0.101", features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
 ] }
+
+# macOS and Linux: the clipboard, the system password store (Keychain, Secret Service) and libc.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+arboard = "3"
+keyring = { version = "3", features = ["apple-native", "async-secret-service", "async-io", "crypto-rust"] }
+libc = "0.2"
+
+# macOS: Quartz events and windows, Core Foundation for the Accessibility API (see mac_sys.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.24", features = ["highsierra"] }
+core-foundation = "0.10"
+
+# Linux: X11 windows (x11rb), XTest input (enigo), the AT-SPI accessibility bus (zbus).
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+enigo = { version = "0.5", default-features = false, features = ["x11rb"] }
+zbus = "5"
+arboard = { version = "3", features = ["wayland-data-control"] }

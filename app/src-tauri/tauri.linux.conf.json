@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "shortDescription": "Hold the Super key and talk. A crew of agents works across your apps.",
+    "linux": {
+      "deb": {
+        "depends": ["at-spi2-core"]
+      }
+    }
+  }
+}

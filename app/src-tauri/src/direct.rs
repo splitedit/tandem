@@ -223,7 +223,13 @@ fn read_resolution() -> Option<(u32, u32, u32)> {
 
 #[cfg(not(windows))]
 fn read_resolution() -> Option<(u32, u32, u32)> {
-    None
+    let ms = xcap::Monitor::all().ok()?;
+    let m = ms.iter().find(|m| m.is_primary().unwrap_or(false)).or(ms.first())?;
+    let sf = m.scale_factor().unwrap_or(1.0);
+    let (w, h) = (m.width().ok()?, m.height().ok()?);
+    // A Mac reports points; the real resolution is that times the scale.
+    let (w, h) = if cfg!(target_os = "macos") { ((w as f32 * sf) as u32, (h as f32 * sf) as u32) } else { (w, h) };
+    Some((w, h, (sf * 100.0).round() as u32))
 }
 
 /// "how much free space is on my C drive": read from Windows at once.
@@ -257,9 +263,19 @@ fn read_disk(letter: char) -> Option<(u64, u64)> {
     (total > 0).then_some((free, total))
 }
 
+/// A Mac or Linux PC has no drive letters: the disk asked about is the one the home folder is on.
 #[cfg(not(windows))]
+#[allow(clippy::unnecessary_cast)]
 fn read_disk(_letter: char) -> Option<(u64, u64)> {
-    None
+    let home = std::ffi::CString::new(std::env::var("HOME").unwrap_or_else(|_| "/".into())).ok()?;
+    // SAFETY: statvfs only fills in the struct we own; the path is NUL-terminated.
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(home.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    let free = s.f_bavail as u64 * s.f_frsize as u64;
+    let total = s.f_blocks as u64 * s.f_frsize as u64;
+    (total > 0).then_some((free, total))
 }
 
 /// "how many items are in my Documents folder": counted on disk at once (and shown when asked).

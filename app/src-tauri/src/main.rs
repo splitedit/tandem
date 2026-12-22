@@ -55,6 +55,10 @@ mod ui;
 mod uia;
 mod voice;
 mod web;
+#[cfg(target_os = "macos")]
+mod mac_sys;
+#[cfg(target_os = "linux")]
+mod linux_sys;
 
 use std::sync::Arc;
 
@@ -134,7 +138,31 @@ fn opened(app: &tauri::AppHandle, args: &[String]) {
     hover::show_console(app, None);
 }
 
+/// Tandem keeps its files where Windows says (%APPDATA%\\Tandem and so on). On a Mac and on Linux
+/// those names are pointed at the usual places first: ~/Library/Application Support on a Mac,
+/// ~/.config and ~/.local/share on Linux, and the home folder.
+#[cfg(not(windows))]
+fn unix_folders() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let set = |k: &str, v: String| {
+        if std::env::var_os(k).is_none() {
+            std::env::set_var(k, v);
+        }
+    };
+    if cfg!(target_os = "macos") {
+        set("APPDATA", format!("{home}/Library/Application Support"));
+        set("LOCALAPPDATA", format!("{home}/Library/Application Support"));
+    } else {
+        set("APPDATA", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config")));
+        set("LOCALAPPDATA", std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share")));
+    }
+    set("USERPROFILE", home);
+    set("USERNAME", std::env::var("USER").unwrap_or_default());
+}
+
 fn main() {
+    #[cfg(not(windows))]
+    unix_folders();
     // "Tandem.exe mcp": started by an MCP client (Claude Code, Codex...) to reach the running Tandem's
     // local bridge. It only passes messages along, so the app itself never starts here.
     if std::env::args().nth(1).as_deref() == Some("mcp") {
@@ -172,7 +200,7 @@ fn main() {
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 // tandem:// links open this app (the installer registers it too).
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 let _ = app.deep_link().register_all();
                 let h = app.handle().clone();
                 app.deep_link().on_open_url(move |e| {
@@ -187,6 +215,13 @@ fn main() {
             apps::refresh_in_background();
             brain::keep_warm(shared.cfg.clone());
             hotkey::start(app.handle().clone(), shared.clone());
+            // macOS asks once for what Tandem needs: Accessibility (reading and pressing controls)
+            // and Screen Recording (screenshots, window titles). Input Monitoring is asked by the hotkey.
+            #[cfg(target_os = "macos")]
+            {
+                let _ = mac_sys::ax_trusted(true);
+                let _ = mac_sys::screen_trusted(true);
+            }
             record::start(app.handle().clone());
             tools::health_check_in_background();
             sched::start(app.handle().clone(), shared.clone());

@@ -1637,7 +1637,7 @@ fn folders() -> &'static Folders {
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
                 .map(|(_, v)| v.clone())
-                .unwrap_or_else(|| format!("{home}\\{fallback}"))
+                .unwrap_or_else(|| format!("{home}{}{fallback}", std::path::MAIN_SEPARATOR))
         };
         Folders {
             desktop: pick("Desktop", "Desktop"),
@@ -1656,9 +1656,9 @@ pub(crate) fn user_folders() -> Vec<(&'static str, String)> {
         ("downloads", f.downloads.clone()),
         ("desktop", f.desktop.clone()),
         ("documents", f.documents.clone()),
-        ("videos", format!("{}\\Videos", f.home)),
-        ("music", format!("{}\\Music", f.home)),
-        ("pictures", format!("{}\\Pictures", f.home)),
+        ("videos", format!("{}{}Videos", f.home, std::path::MAIN_SEPARATOR)),
+        ("music", format!("{}{}Music", f.home, std::path::MAIN_SEPARATOR)),
+        ("pictures", format!("{}{}Pictures", f.home, std::path::MAIN_SEPARATOR)),
     ]
 }
 
@@ -1721,6 +1721,7 @@ fn pc_facts(win: &input::WinInfo, dialog: Option<&input::WinInfo>) -> String {
 
 /// A file path the agent gave, made full: "recorders.txt" or "Desktop\recorders.txt" go to the real
 /// Desktop, "Documents\..." and "Downloads\..." to those folders.
+#[cfg(windows)]
 pub(crate) fn full_path(raw: &str) -> String {
     let f = folders();
     let t = raw.trim().trim_matches('"').replace('/', "\\");
@@ -1739,6 +1740,28 @@ pub(crate) fn full_path(raw: &str) -> String {
         }
     }
     format!("{}\\{}", f.desktop, t)
+}
+
+/// A path the AI wrote, made full: absolute paths stay, "~/x", "Desktop/x", "Documents/x" and
+/// "Downloads/x" go to those folders, anything else lands on the Desktop. (macOS and Linux.)
+#[cfg(not(windows))]
+pub(crate) fn full_path(raw: &str) -> String {
+    let f = folders();
+    let t = raw.trim().trim_matches('"').replace('\\', "/");
+    if t.starts_with('/') {
+        return t;
+    }
+    let t = t.trim_start_matches("~/").to_string();
+    let lower = t.to_lowercase();
+    for (name, dir) in [("desktop/", &f.desktop), ("documents/", &f.documents), ("downloads/", &f.downloads)] {
+        if lower == name.trim_end_matches('/') {
+            return dir.to_string();
+        }
+        if lower.starts_with(name) {
+            return format!("{}/{}", dir, &t[name.len()..]);
+        }
+    }
+    format!("{}/{}", f.desktop, t)
 }
 
 /// Computer jobs done silently, with nothing shown: make, rename, move and copy files and folders
@@ -2027,14 +2050,26 @@ fn powershell(script: &str) -> Result<String, String> {
 
 /// Opens the folder that holds `path` in File Explorer with it selected, so the person sees it.
 fn show_in_folder(path: &str) {
+    #[cfg(windows)]
     let mut cmd = std::process::Command::new("explorer.exe");
+    // Finder with the file selected on a Mac; the folder in the file manager on Linux.
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R");
+        c
+    };
+    #[cfg(target_os = "linux")]
+    let mut cmd = std::process::Command::new("xdg-open");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.raw_arg(format!("/select,\"{path}\""));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     cmd.arg(path);
+    #[cfg(target_os = "linux")]
+    cmd.arg(std::path::Path::new(path).parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.into()));
     let _ = cmd.spawn();
 }
 

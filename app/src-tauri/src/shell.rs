@@ -50,7 +50,80 @@ pub fn open(target: &str, args: &str) -> Result<(), String> {
     }
 }
 
+/// Splits "a \"b c\" d" into a, b c, d.
 #[cfg(not(windows))]
-pub fn open(target: &str, _args: &str) -> Result<(), String> {
-    Err(format!("opening {target} is Windows only"))
+fn split_args(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in args.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Opens a file, folder, web address or app the way the system does when you double-click it:
+/// `open` on a Mac, the desktop's default handler (xdg-open) on Linux. With `args`, the target is
+/// a program and is started with them.
+#[cfg(not(windows))]
+pub fn open(target: &str, args: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("nothing to open".into());
+    }
+    let args = split_args(args.trim());
+    let web = target.starts_with("http://") || target.starts_with("https://");
+    let mut cmd;
+    #[cfg(target_os = "macos")]
+    {
+        cmd = Command::new("open");
+        if !args.is_empty() && !web {
+            cmd.arg("-a").arg(target).arg("--args").args(&args);
+        } else {
+            cmd.arg(target);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let program = !web && !args.is_empty() && (std::path::Path::new(target).is_file() || !target.contains('/'));
+        if program {
+            cmd = Command::new(target);
+            cmd.args(&args);
+        } else {
+            cmd = Command::new("xdg-open");
+            cmd.arg(target);
+        }
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("couldn't open {target}: {e}"))
+}
+
+/// The local date and time from the system clock and time zone: (year, month, day, weekday with
+/// Sunday 0, hour, minute).
+#[cfg(not(windows))]
+pub fn local_tm() -> (u16, u16, u16, u16, u16, u16) {
+    let mut t: libc::time_t = 0;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: time() fills t; localtime_r only writes into the tm we own.
+    unsafe {
+        libc::time(&mut t);
+        libc::localtime_r(&t, &mut tm);
+    }
+    ((tm.tm_year + 1900) as u16, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_wday as u16, tm.tm_hour as u16, tm.tm_min as u16)
 }

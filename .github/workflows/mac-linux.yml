@@ -1,0 +1,118 @@
+name: Mac and Linux apps
+
+on:
+  push:
+    branches: [main, mac-linux]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # The website's address, built into the app (see app/src-tauri/build.rs). Never in config.json.
+  TANDEM_API_BASE: ${{ vars.TANDEM_API_BASE || 'https://trytandem.vercel.app' }}
+
+jobs:
+  mac:
+    # Apple silicon runner; the Intel build is cross-compiled on it.
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Fetch agent-desktop and agent-browser (pinned, checksum-checked)
+        run: bash scripts/fetch-helpers.sh ${{ matrix.target }}
+      # The public app: people sign in with their own account. No key, no admin screens.
+      - name: Set the admin screens aside
+        run: bash scripts/admin-screens-aside.sh
+      - name: Build the public app (.dmg)
+        working-directory: app
+        run: npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }} --bundles dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    # The oldest supported Ubuntu, so the app runs on as many distributions as possible.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            libasound2-dev libxdo-dev libdbus-1-dev libxcb1-dev libxrandr-dev libpipewire-0.3-dev libwayland-dev \
+            libegl-dev libgbm-dev libclang-dev patchelf file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Fetch agent-desktop and agent-browser (pinned, checksum-checked)
+        run: bash scripts/fetch-helpers.sh x86_64-unknown-linux-gnu
+      - name: Set the admin screens aside
+        run: bash scripts/admin-screens-aside.sh
+      - name: Build the public app (AppImage and .deb)
+        working-directory: app
+        run: npx --yes @tauri-apps/cli@^2 build --bundles appimage,deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  # Only on the branch: the Windows app still compiles with the shared changes (the Windows
+  # workflow itself only runs on main, where it publishes).
+  windows-check:
+    if: github.ref != 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch agent-desktop and agent-browser
+        shell: pwsh
+        run: ./scripts/fetch-helpers.ps1
+      - name: Check the Windows app compiles
+        run: cargo check -p tandem --release
+
+  publish:
+    # Every push to main publishes the installers as a GitHub Release; the website's download
+    # page (/api/download?os=...) serves the newest of each.
+    if: github.ref == 'refs/heads/main'
+    needs: [mac, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - name: Publish the Mac and Linux installers as a GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mac-linux-build-${{ github.run_number }}
+          name: Tandem for Mac and Linux, build ${{ github.run_number }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.dmg
+            dist/*.AppImage
+            dist/*.deb

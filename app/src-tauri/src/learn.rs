@@ -292,9 +292,15 @@ fn ui_lang() -> String {
     String::from_utf16_lossy(&buf[..(n - 1) as usize])
 }
 
+/// The system language from the locale, like "en-US".
 #[cfg(not(windows))]
 fn ui_lang() -> String {
-    String::new()
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty() && v != "C" && v != "POSIX")
+        .map(|v| v.split('.').next().unwrap_or("").replace('_', "-"))
+        .unwrap_or_default()
 }
 
 /// Commands that are never made into spoken shortcuts: they change or lose work, or reach people.

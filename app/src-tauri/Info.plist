@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Tandem listens while you hold the Command key, so you can say what you want done.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Tandem brings the app it is working in to the front.</string>
+</dict>
+</plist>

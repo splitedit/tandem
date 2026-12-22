@@ -142,9 +142,10 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
-mod imp {
-    pub fn install(_tx: std::sync::mpsc::Sender<super::Key>) {
-        eprintln!("Tandem: the Windows-key hotkey only exists on Windows");
-    }
-}
+// macOS: hold Command alone. Linux: hold Super alone.
+#[cfg(target_os = "macos")]
+#[path = "hotkey_mac.rs"]
+mod imp;
+#[cfg(target_os = "linux")]
+#[path = "hotkey_linux.rs"]
+mod imp;

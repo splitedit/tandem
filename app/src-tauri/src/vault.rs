@@ -136,16 +136,56 @@ mod imp {
 #[cfg(not(windows))]
 #[cfg_attr(feature = "admin", allow(dead_code))]
 mod imp {
-    pub fn targets(_prefix: &str) -> Vec<String> {
-        Vec::new()
+    // The system's own password store: the login keychain on a Mac, the Secret Service
+    // (GNOME Keyring, KWallet) on Linux. Neither lists entries by name, so a small index entry
+    // keeps the names (never the values).
+    const SERVICE: &str = "Tandem";
+    const INDEX: &str = "Tandem index";
+
+    fn entry(target: &str) -> Option<keyring::Entry> {
+        keyring::Entry::new(SERVICE, target).ok()
     }
-    pub fn read(_target: &str) -> Option<String> {
-        None
+
+    fn index() -> Vec<String> {
+        entry(INDEX)
+            .and_then(|e| e.get_password().ok())
+            .map(|s| s.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
+            .unwrap_or_default()
     }
-    pub fn write(_target: &str, _value: &str) -> bool {
-        false
+
+    fn save_index(v: &[String]) {
+        if let Some(e) = entry(INDEX) {
+            let _ = e.set_password(&v.join("\n"));
+        }
     }
-    pub fn delete(_target: &str) {}
+
+    pub fn targets(prefix: &str) -> Vec<String> {
+        index().into_iter().filter(|t| t.starts_with(prefix)).collect()
+    }
+
+    pub fn read(target: &str) -> Option<String> {
+        entry(target)?.get_password().ok()
+    }
+
+    pub fn write(target: &str, value: &str) -> bool {
+        let ok = entry(target).map(|e| e.set_password(value).is_ok()).unwrap_or(false);
+        if ok {
+            let mut i = index();
+            if !i.iter().any(|t| t == target) {
+                i.push(target.to_string());
+                save_index(&i);
+            }
+        }
+        ok
+    }
+
+    pub fn delete(target: &str) {
+        if let Some(e) = entry(target) {
+            let _ = e.delete_credential();
+        }
+        let i: Vec<String> = index().into_iter().filter(|t| t != target).collect();
+        save_index(&i);
+    }
 }
 
 /// The names of the saved secrets (without "Tandem:"), for the AI.

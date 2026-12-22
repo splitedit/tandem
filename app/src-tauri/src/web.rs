@@ -431,8 +431,59 @@ pub fn open_in(exe: &str, url: &str) -> Result<(), String> {
     crate::shell::open(exe, &format!("\"{url}\"")).or_else(|_| open_url(url))
 }
 
+/// Opens an address in a named browser (Chrome, Firefox...) on a Mac or Linux, or the default one.
 #[cfg(not(windows))]
-pub fn open_in(_exe: &str, url: &str) -> Result<(), String> {
+pub fn open_in(exe: &str, url: &str) -> Result<(), String> {
+    check_url(url)?;
+    let e = exe.to_lowercase();
+    if e.contains("chrome") && crate::chrome_debug::on() && crate::chrome_debug::open_url(url).is_ok() {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let app = if e.contains("chrome") {
+            "Google Chrome"
+        } else if e.contains("firefox") {
+            "Firefox"
+        } else if e.contains("edge") {
+            "Microsoft Edge"
+        } else if e.contains("brave") {
+            "Brave Browser"
+        } else if e.contains("safari") {
+            "Safari"
+        } else {
+            ""
+        };
+        if !app.is_empty() && std::process::Command::new("open").args(["-a", app, url]).status().map(|s| s.success()).unwrap_or(false) {
+            return Ok(());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let progs: &[&str] = if e.contains("chrome") {
+            &["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]
+        } else if e.contains("firefox") {
+            &["firefox"]
+        } else if e.contains("edge") {
+            &["microsoft-edge"]
+        } else if e.contains("brave") {
+            &["brave-browser"]
+        } else {
+            &[]
+        };
+        for p in progs {
+            let started = std::process::Command::new(p)
+                .arg(url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok();
+            if started {
+                return Ok(());
+            }
+        }
+    }
     open_url(url)
 }
 
@@ -449,10 +500,15 @@ pub fn open_url(url: &str) -> Result<(), String> {
     crate::shell::open(url, "")
 }
 
+/// Opens an http(s) address in the default browser (`open` on a Mac, xdg-open on Linux), after
+/// the same check as on Windows.
 #[cfg(not(windows))]
 pub fn open_url(url: &str) -> Result<(), String> {
     check_url(url)?;
-    Err("Opening web pages is Windows only for now".into())
+    if crate::chrome_debug::on() && crate::chrome_debug::open_url(url).is_ok() {
+        return Ok(());
+    }
+    crate::shell::open(url, "")
 }
 
 pub fn is_web_address(t: &str) -> bool {

@@ -177,9 +177,7 @@ fn local_now() -> (u16, u16, u16, u16, u16, u16) {
 
 #[cfg(not(windows))]
 fn local_now() -> (u16, u16, u16, u16, u16, u16) {
-    let s = now_secs();
-    let days = s / 86400;
-    (1970, 1, 1, ((days + 4) % 7) as u16, ((s % 86400) / 3600) as u16, ((s % 3600) / 60) as u16)
+    crate::shell::local_tm()
 }
 
 fn parse_hm(s: &str) -> Option<(u16, u16)> {

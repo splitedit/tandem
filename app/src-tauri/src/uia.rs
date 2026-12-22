@@ -581,54 +581,12 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
-mod imp {
-    use super::Node;
-    pub struct Snapshot {
-        pub text: String,
-        pub nodes: Vec<Node>,
-    }
-    pub struct Uia;
-    impl Uia {
-        pub fn new() -> Result<Self, String> {
-            Err("UI Automation is Windows only".into())
-        }
-        pub fn snapshot(&self, _h: isize) -> Result<Snapshot, String> {
-            Err("Windows only".into())
-        }
-        pub fn describe_at(&self, _x: i32, _y: i32) -> Option<String> {
-            None
-        }
-        pub fn snapshot_with(&self, _h: isize, _d: Option<(isize, &str)>) -> Result<Snapshot, String> {
-            Err("Windows only".into())
-        }
-        pub fn focused_text(&self) -> Option<String> {
-            None
-        }
-        pub fn text_starting(&self, _h: isize, _p: &str) -> Option<String> {
-            None
-        }
-        pub fn explore_app(&self, _h: isize, _budget_ms: u128) -> Vec<String> {
-            Vec::new()
-        }
-        pub fn document_text(&self, _h: isize) -> Option<String> {
-            None
-        }
-    }
-    impl Snapshot {
-        pub fn invoke(&self, _id: usize) -> Result<bool, String> {
-            Err("Windows only".into())
-        }
-        pub fn set_text(&self, _id: usize, _t: &str) -> Result<bool, String> {
-            Err("Windows only".into())
-        }
-        pub fn focus(&self, _id: usize) -> Result<(), String> {
-            Err("Windows only".into())
-        }
-        pub fn value_of(&self, _id: usize) -> Option<String> {
-            None
-        }
-    }
-}
+// macOS: the Accessibility API (uia_mac.rs). Linux: AT-SPI (uia_linux.rs).
+#[cfg(target_os = "macos")]
+#[path = "uia_mac.rs"]
+mod imp;
+#[cfg(target_os = "linux")]
+#[path = "uia_linux.rs"]
+mod imp;
 
 pub use imp::*;

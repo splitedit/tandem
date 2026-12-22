@@ -588,70 +588,13 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
-mod imp {
-    use super::WinInfo;
-    pub fn cursor_pos() -> Option<(i32, i32)> {
-        None
-    }
-    pub fn dummy_key() {}
-    pub fn type_text(_t: &str) {}
-    pub fn press_keys(_c: &str) -> Result<(), String> {
-        Err("Windows only".into())
-    }
-    pub fn click_at(_x: i32, _y: i32) {}
-    pub fn click(_x: i32, _y: i32, _right: bool, _double: bool) {}
-    pub fn drag(_x1: i32, _y1: i32, _x2: i32, _y2: i32) {}
-    pub fn scroll_at(_x: i32, _y: i32, _down: i32, _right: i32) {}
-    pub fn foreground() -> isize {
-        0
-    }
-    pub fn bring_to_front(_h: isize) -> bool {
-        true
-    }
-    pub fn info(_h: isize) -> Option<WinInfo> {
-        None
-    }
-    pub fn windows() -> Vec<WinInfo> {
-        Vec::new()
-    }
-    pub fn pid_of(_h: isize) -> u32 {
-        0
-    }
-    pub fn exe_of(_h: isize) -> String {
-        String::new()
-    }
-    pub fn is_own(_h: isize) -> bool {
-        false
-    }
-    pub fn window_at(_x: i32, _y: i32) -> isize {
-        0
-    }
-    pub fn owned_by(_h: isize, _owner: isize) -> bool {
-        false
-    }
-    pub fn set_clipboard(_t: &str) -> Result<(), String> {
-        Err("Windows only".into())
-    }
-    pub fn get_clipboard() -> Result<String, String> {
-        Err("Windows only".into())
-    }
-    pub fn class_of(_h: isize) -> String {
-        String::new()
-    }
-    pub fn is_shown(_h: isize) -> bool {
-        false
-    }
-    pub fn is_popup(_h: isize) -> bool {
-        false
-    }
-    pub fn work_bottom() -> i32 {
-        i32::MAX
-    }
-    pub fn is_dialog(_h: isize) -> bool {
-        false
-    }
-}
+// macOS: Quartz events and windows (input_mac.rs). Linux: X11 / XTest, or ydotool on Wayland (input_linux.rs).
+#[cfg(target_os = "macos")]
+#[path = "input_mac.rs"]
+mod imp;
+#[cfg(target_os = "linux")]
+#[path = "input_linux.rs"]
+mod imp;
 
 pub use imp::*;
 

@@ -34,13 +34,62 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod imp {
-    pub fn get() -> Result<(u8, bool), String> {
-        Ok((50, false))
+    fn osa(script: &str) -> Result<String, String> {
+        let out = std::process::Command::new("osascript").args(["-e", script]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
-    pub fn set(_pct: u8) -> Result<(), String> {
-        Ok(())
+
+    pub fn get() -> Result<(u8, bool), String> {
+        let level: f64 = osa("output volume of (get volume settings)")?.parse().map_err(|_| "no speakers found".to_string())?;
+        let muted = osa("output muted of (get volume settings)").map(|s| s == "true").unwrap_or(false);
+        Ok((level.round().clamp(0.0, 100.0) as u8, muted))
+    }
+
+    pub fn set(pct: u8) -> Result<(), String> {
+        osa(&format!("set volume output volume {} without output muted", pct.min(100))).map(|_| ())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::process::Command;
+
+    fn run(prog: &str, args: &[&str]) -> Option<String> {
+        let out = Command::new(prog).args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    /// PipeWire's wpctl first (most desktops now), then PulseAudio's pactl.
+    pub fn get() -> Result<(u8, bool), String> {
+        if let Some(s) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
+            // "Volume: 0.45" or "Volume: 0.45 [MUTED]"
+            let v: f64 = s.split_whitespace().nth(1).and_then(|n| n.parse().ok()).unwrap_or(0.5);
+            return Ok(((v * 100.0).round().clamp(0.0, 100.0) as u8, s.contains("MUTED")));
+        }
+        if let Some(s) = run("pactl", &["get-sink-volume", "@DEFAULT_SINK@"]) {
+            let pct = s.split('/').nth(1).and_then(|p| p.trim().trim_end_matches('%').parse::<u8>().ok()).unwrap_or(50);
+            let muted = run("pactl", &["get-sink-mute", "@DEFAULT_SINK@"]).map(|m| m.contains("yes")).unwrap_or(false);
+            return Ok((pct.min(100), muted));
+        }
+        Err("no sound system found (wpctl or pactl)".into())
+    }
+
+    pub fn set(pct: u8) -> Result<(), String> {
+        let pct = pct.min(100);
+        if run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{:.2}", f64::from(pct) / 100.0)]).is_some() {
+            let _ = run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "0"]);
+            return Ok(());
+        }
+        if run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &format!("{pct}%")]).is_some() {
+            let _ = run("pactl", &["set-sink-mute", "@DEFAULT_SINK@", "0"]);
+            return Ok(());
+        }
+        Err("no sound system found (wpctl or pactl)".into())
     }
 }
 

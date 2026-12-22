@@ -35,7 +35,14 @@ pub fn browser_ready() -> bool {
 pub fn path_of(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.to_path_buf();
+    // A Mac app keeps it in Contents/MacOS next to Tandem, a Linux package in the same bin folder.
+    #[cfg(not(windows))]
+    let triple = format!("{name}-{}", env!("TANDEM_TARGET"));
+    #[cfg(not(windows))]
+    let candidates = [dir.join(name), dir.join(&triple), dir.join("..").join("..").join("binaries").join(&triple)];
+    #[cfg(windows)]
     let triple = format!("{name}-x86_64-pc-windows-msvc.exe");
+    #[cfg(windows)]
     let candidates = [
         dir.join(format!("{name}.exe")),
         dir.join(&triple),
