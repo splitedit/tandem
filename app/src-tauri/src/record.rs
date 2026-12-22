@@ -31,6 +31,7 @@ mod imp {
 
     enum Msg {
         Toggle,
+        Teach(i32, i32),
         SelfTest,
         TypeBox,
         Ev(Ev),
@@ -63,6 +64,17 @@ mod imp {
     }
 
     unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // Learn mode (teach.rs): each click of yours, left or right, is noted with what was under it.
+        if code >= 0 && lparam.0 != 0 && crate::teach::active() {
+            let msg = wparam.0 as u32;
+            if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN {
+                // SAFETY: for WH_MOUSE_LL, lparam points at an MSLLHOOKSTRUCT for this call.
+                let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+                if m.flags & 1 == 0 {
+                    send(Msg::Teach(m.pt.x, m.pt.y));
+                }
+            }
+        }
         if code >= 0 && lparam.0 != 0 && RECORDING.load(Ordering::Relaxed) {
             // SAFETY: for WH_MOUSE_LL, lparam points at an MSLLHOOKSTRUCT for this call.
             let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
@@ -264,6 +276,18 @@ mod imp {
             while let Ok(m) = rx.recv() {
                 match m {
                     Msg::SelfTest => self_test(&app),
+                    Msg::Teach(x, y) => {
+                        let (mut name, mut role, mut rect, mut password) = (String::new(), String::new(), None, false);
+                        if let Some(a) = auto.as_ref() {
+                            if let Ok(el) = a.element_from_point(uiautomation::types::Point::new(x, y)) {
+                                name = el.get_name().unwrap_or_default();
+                                role = el.get_localized_control_type().unwrap_or_default();
+                                password = el.is_password().unwrap_or(false);
+                                rect = el.get_bounding_rectangle().ok().map(|r| (r.get_left(), r.get_top(), r.get_right(), r.get_bottom()));
+                            }
+                        }
+                        crate::teach::saw_click(x, y, &name, &role, rect, password);
+                    }
                     Msg::TypeBox => crate::ui::show_typebox(&app),
                     Msg::Toggle => {
                         if !RECORDING.load(Ordering::SeqCst) {

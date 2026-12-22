@@ -408,6 +408,7 @@ fn run_inner(
     let mut denied = 0usize;
     let mut stuck_key = String::new();
     let mut stuck_n = 0usize;
+    let mut cycle = tools::Cycle::default();
     let mut asks_in_row = 0usize;
     // The box the agent last typed into or clicked, so Enter there can be checked like a Send button.
     let mut last_box = String::new();
@@ -616,6 +617,12 @@ fn run_inner(
         }
         if stuck_n >= 3 && !matches!(kind, "done" | "fail" | "ask" | "wait") {
             history.push(format!("{}. REFUSED: \"{label}\" again would change nothing (tried {stuck_n} times). Do something else.", step_no + 1));
+            continue;
+        }
+        // The same move made again and again from the same screen (it opens, then closes, the same thing).
+        if matches!(kind, "click" | "toggle" | "expand" | "collapse" | "press") && cycle.repeat(tools::screen_key(&lines.join("\n")), &stuck_key) {
+            crate::live::note(&format!("{name}: refused a flip-flop move: {label}"));
+            history.push(tools::cycle_note(step_no + 1, &label));
             continue;
         }
 
