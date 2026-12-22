@@ -231,6 +231,11 @@
     try { await call('telegram_link', { bot: $('tgBot').value }); $('tgBot').value = ''; $('tgErr').style.color = '#8FCB8F'; $('tgErr').textContent = 'Token accepted. Now open your bot on your phone and send /start.'; }
     catch (err) { $('tgErr').style.color = ''; alertIn($('tgErr'), err); }
   });
+  // How linking ended: /start arrived (linked) or it didn't work.
+  on('telegram', (p) => {
+    if (p && p.linked) { $('tgErr').style.color = '#8FCB8F'; $('tgErr').textContent = 'Linked \u2713 Message your bot to give Remy a job.'; call('snapshot').then(apply).catch(() => {}); }
+    else if (p && p.error) { $('tgErr').style.color = ''; $('tgErr').textContent = p.error; }
+  });
   $('chromeBtn').addEventListener('click', () => { call('chrome_fast_setup').catch(() => {}); $('chromeState').textContent = 'Setting up: Chrome closes for a few seconds\u2026'; });
   $('setVoice').addEventListener('change', () => setPref('remy_voice', $('setVoice').value));
   $('setLang').addEventListener('change', () => setPref('language', $('setLang').value));
