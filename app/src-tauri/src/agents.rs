@@ -1713,7 +1713,7 @@ fn pc_facts(win: &input::WinInfo, dialog: Option<&input::WinInfo>) -> String {
     s.push_str(&format!("{}\\\\notes.txt", f.desktop.replace('\\', "\\\\")));
     s.push_str("\". It opens Save as, fills in the name, presses Save, asks the person before replacing a file, and checks the file exists. Do not drive the Save as box yourself.\n");
     if !input::is_browser_title(&win.title) {
-        s.push_str("- For FILE and FOLDER jobs and system facts, answer {\"kind\":\"os\",\"op\":\"...\",\"path\":\"...\",\"dest\":\"...\"} instead of clicking: it runs silently and exactly. op is make_folder, make_file (text = what goes in it), rename (dest = the new name only), move or copy (dest = the folder it goes into), list (what is in a folder), open (a folder or file), open_app (path = an installed app's name) or sysinfo (Windows version, PC, memory, disk). Paths are full, or start with Desktop\\, Documents\\ or Downloads\\. It never deletes, installs or changes settings: for those ask the person and do it on screen. Paint drawing and other on-screen work stays on screen.\n");
+        s.push_str("- For FILE and FOLDER jobs and system facts, answer {\"kind\":\"os\",\"op\":\"...\",\"path\":\"...\",\"dest\":\"...\"} instead of clicking: it runs silently and exactly. op is make_folder, make_file (text = what goes in it), rename (dest = the new name only), move or copy (dest = the folder it goes into), list (what is in a folder), open (a folder or file), open_app (path = an installed app's name) or sysinfo (Windows version, PC, memory, disk). Paths are full, or start with Desktop\\, Documents\\ or Downloads\\. It never deletes, installs or changes settings: for those ask the person and do it on screen. Paint drawing and other on-screen work stays on screen. When the person asks to DRAG something (\"drag the file into the Photos folder\"), do it on screen instead: a drag from the file to the folder, in File Explorer's list or its left pane, so they see it happen.\n");
     }
     s.push('\n');
     s
@@ -3577,9 +3577,15 @@ fn agent_inner(
                         None => Err("drag needs where to end: to_id, or x2 and y2".to_string()),
                         Some((x2, y2)) => {
                             let _g = input::INPUT_LOCK.lock();
+                            // The drop may land in another window of the same program (a file dragged
+                            // from one File Explorer window to another, or onto the desktop).
+                            let same_program = |x: i32, y: i32| {
+                                let at = input::window_at(x, y);
+                                at != 0 && input::pid_of(at) == input::pid_of(win.hwnd)
+                            };
                             ensure_front(&win)
                                 .and_then(|_| refuse_other_app(&win, x1, y1))
-                                .and_then(|_| refuse_other_app(&win, x2, y2))
+                                .and_then(|_| if same_program(x2, y2) { Ok(()) } else { refuse_other_app(&win, x2, y2) })
                                 .map(|_| {
                                     show_cursor(x2, y2, &label);
                                     input::drag(x1, y1, x2, y2);
