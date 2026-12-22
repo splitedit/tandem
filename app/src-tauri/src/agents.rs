@@ -3098,6 +3098,11 @@ fn agent_inner(
         // often has no readable name, so the agent's own note is checked too), and no closing tabs
         // or the whole window in Notepad. A new tab is the way to an empty page.
         let in_notepad = win.title.to_lowercase().contains("notepad");
+        // Unless the person asked to close it ("close Notepad"): then Alt+F4 is theirs to press.
+        let asked_close = {
+            let g = spec.goal.to_lowercase();
+            ["close", "quit", "exit"].iter().any(|w| g.contains(w))
+        };
         let closes = |a: &brain::Action| {
             a.kind == "key"
                 && a.keys.as_deref().is_some_and(|k| {
@@ -3106,7 +3111,7 @@ fn agent_inner(
                 })
         };
         if (is_click_kind(action.kind.as_str()) || action.kind == "key") && action.note.as_deref().is_some_and(means_dont_save)
-            || (in_notepad && (closes(&action) || action.then.iter().any(|n| closes(n))))
+            || (in_notepad && !asked_close && (closes(&action) || action.then.iter().any(|n| closes(n))))
         {
             crate::live::note(&format!("{name}: refused to discard or close the person's tab"));
             history.push("REFUSED: never choose \"Don't save\" and never close the person's tabs or window: their unsaved text would be lost. If a save prompt is open, press Cancel (or Esc). Then press ctrl+n for a new empty tab and write there.".into());

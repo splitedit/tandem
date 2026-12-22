@@ -46,8 +46,48 @@ pub fn is_negation(c: &str) -> bool {
             .any(|p| n.starts_with(p))
 }
 
-/// "close Calculator", "quit Paint": the app's own window gets Alt+F4, exactly as if you pressed it,
-/// so it can still ask to save. Browsers are left to the agents, so no tabs are thrown away.
+/// "close all apps", "close all running apps", "close everything": every app window on the screen
+/// gets Alt+F4, as if you pressed it in each, so anything unsaved still asks first. Tandem's own
+/// windows and the desktop and taskbar are left alone.
+pub fn close_all(text: &str) -> Option<String> {
+    let n = norm(text);
+    let mut rest = n.as_str();
+    for lead in ["hey tandem ", "tandem ", "remy ", "please ", "can you ", "could you ", "now "] {
+        rest = rest.strip_prefix(lead).unwrap_or(rest);
+    }
+    let rest = rest.trim_end_matches(" please").trim();
+    let all = [
+        "close all apps", "close all the apps", "close all running apps", "close all open apps", "close all programs",
+        "close all windows", "close all open windows", "close everything", "close all applications", "close all running applications",
+        "quit all apps", "quit everything",
+    ];
+    if !all.contains(&rest) {
+        return None;
+    }
+    let me = std::process::id();
+    let skip = |t: &str| {
+        let t = t.to_lowercase();
+        t.is_empty() || t == "program manager" || t.starts_with("tandem") || t == "remy" || t.contains("windows input experience")
+    };
+    let wins: Vec<_> = crate::input::windows().into_iter().filter(|w| !skip(&w.title) && crate::input::pid_of(w.hwnd) != me).collect();
+    if wins.is_empty() {
+        return Some("Nothing to close.".into());
+    }
+    let mut closed = 0;
+    for w in &wins {
+        if crate::input::bring_to_front(w.hwnd) {
+            std::thread::sleep(Duration::from_millis(150));
+            if crate::input::foreground() == w.hwnd && crate::input::press_keys("alt+f4").is_ok() {
+                closed += 1;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+    Some(format!("Closed {closed} of {} windows. Anything unsaved asks before it closes.", wins.len()))
+}
+
+/// "close Calculator", "quit Paint", "close Chrome": the app's own window gets Alt+F4, exactly as if
+/// you pressed it, so it can still ask to save. Closing tabs is left to the agents.
 pub fn close_app(text: &str) -> Option<String> {
     let n = norm(text);
     let mut rest = n.as_str();
@@ -60,10 +100,15 @@ pub fn close_app(text: &str) -> Option<String> {
     if name.is_empty() || words > 4 || format!(" {name} ").contains(" and ") || format!(" {name} ").contains(" then ") {
         return None;
     }
-    let browsers = ["chrome", "edge", "firefox", "brave", "opera", "browser", "tab", "tabs"];
-    if browsers.iter().any(|b| name.contains(b)) {
+    // "close the tab", "close all tabs" are for the agents; "close Chrome" closes the window here.
+    if name.split_whitespace().any(|w| matches!(w, "tab" | "tabs")) {
         return None;
     }
+    let name = match name {
+        "browser" | "the browser" | "google chrome" => "chrome",
+        "note pad" => "notepad",
+        n => n,
+    };
     let wins = crate::input::windows();
     let t = |w: &crate::input::WinInfo| w.title.to_lowercase();
     let found = wins

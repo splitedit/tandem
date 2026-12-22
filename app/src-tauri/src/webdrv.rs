@@ -490,6 +490,21 @@ pub fn run(
             history.push(format!("{}. {kind} {r}: no such element in CONTROLS NOW. Copy a reference exactly.", step_no + 1));
             continue;
         }
+        // Gmail: clicking the compose window's title bar hides or shows it, and Compose opens yet
+        // another one. Both sent agents round in circles, so they are turned into a pointer to the
+        // compose window's own boxes.
+        if kind == "click" && title.contains("Gmail") {
+            let e = el.trim().to_lowercase();
+            let compose_open = ui_tree.contains("Message Body") || ui_tree.contains("To recipients");
+            if e.starts_with("compose:") || e == "new message" || e.starts_with("minimi") || (e == "compose" && compose_open) {
+                history.push(format!(
+                    "{}. REFUSED: \"{el}\" {}. Use the compose window's own boxes instead: \"To recipients\", \"Subject\" and \"Message Body\" (click one, then type).",
+                    step_no + 1,
+                    if e == "compose" { "would open a second compose window: one is already open" } else { "is the compose window's title bar: clicking it hides or shows the window" }
+                ));
+                continue;
+            }
+        }
         let mut logged = label.clone();
         rec.act_start = Some(std::time::Instant::now());
         let res: Result<String, String> = match kind {
@@ -581,8 +596,13 @@ pub fn run(
                             continue;
                         }
                         ChromeKey::Window => {
-                            out = Err(format!("{FALLBACK} {k} is for the Chrome window itself"));
-                            break;
+                            // New tab, close tab or window, switch tabs: pressed on the Chrome
+                            // window itself, the way a person would, instead of giving up.
+                            out = chrome_window_key(k).map_err(|e| format!("{FALLBACK} {k}: {e}"));
+                            if out.is_err() {
+                                break;
+                            }
+                            continue;
                         }
                         ChromeKey::Address => {
                             out = Ok(format!("REFUSED {k}: the address bar can't be reached here. Use open with the web address or search words instead"));
@@ -647,6 +667,30 @@ enum ChromeKey {
     Window,
     /// The address bar.
     Address,
+}
+
+
+/// Presses a key meant for Chrome itself (ctrl+t, ctrl+w, alt+f4...) on the Chrome window: the one
+/// in front if it is Chrome, otherwise the first Chrome window.
+fn chrome_window_key(k: &str) -> Result<String, String> {
+    let is_chrome = |t: &str| t.ends_with("- Google Chrome") || t == "Google Chrome";
+    let wins = input::windows();
+    let fg = input::foreground();
+    let w = wins
+        .iter()
+        .find(|w| w.hwnd == fg && is_chrome(&w.title))
+        .or_else(|| wins.iter().find(|w| is_chrome(&w.title)))
+        .ok_or("no Chrome window is open")?;
+    if !input::bring_to_front(w.hwnd) {
+        return Err("couldn't bring Chrome to the front".into());
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    if input::foreground() != w.hwnd {
+        return Err("Chrome didn't come to the front".into());
+    }
+    input::press_keys(k)?;
+    std::thread::sleep(Duration::from_millis(400));
+    Ok(format!("pressed {k} on the Chrome window"))
 }
 
 fn chrome_key(k: &str) -> ChromeKey {

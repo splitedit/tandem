@@ -482,6 +482,12 @@ fn job_inner(
     }
 
     // "Close Calculator": closed right here, no AI (browsers excepted, so no tabs are lost).
+    if let Some(msg) = crate::fast::close_all(&text) {
+        set_route("close", 0);
+        crate::metrics::write("fast", serde_json::json!({ "route": "close_all" }));
+        shared.talk_push(format!("Tandem: {msg}"));
+        return Ok(Some(msg));
+    }
     if let Some(msg) = crate::fast::close_app(&text) {
         set_route("close", 0);
         crate::metrics::write("fast", serde_json::json!({ "route": "close", "said": text.chars().take(120).collect::<String>() }));

@@ -728,8 +728,17 @@ fn run_inner(
                     Err(e)
                 } else {
                     let mut out = Ok(format!("pressed {keys}"));
+                    // Alt+F4 is blocked unless the person asked to close something ("close Notepad",
+                    // "quit it"): then it is pressed, and the app can still ask to save.
+                    let asked_close = {
+                        let g = spec.goal.to_lowercase();
+                        ["close", "quit", "exit", "shut "].iter().any(|w| g.contains(w))
+                    };
                     for combo in keys.split_whitespace() {
-                        let extra = vec!["--window-id".to_string(), dw.id.clone()];
+                        let mut extra = vec!["--window-id".to_string(), dw.id.clone()];
+                        if asked_close && combo.eq_ignore_ascii_case("alt+f4") {
+                            extra.push("--force".into());
+                        }
                         if let Err(e) = act(&mut denied, "press", combo, &extra, None, &ctl, &dw) {
                             out = Err(e);
                             break;
