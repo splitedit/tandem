@@ -490,6 +490,21 @@ pub fn run(
             history.push(format!("{}. {kind} {r}: no such element in CONTROLS NOW. Copy a reference exactly.", step_no + 1));
             continue;
         }
+        // Gmail: clicking the compose window's title bar hides or shows it, and Compose opens yet
+        // another one. Both sent agents round in circles, so they are turned into a pointer to the
+        // compose window's own boxes.
+        if kind == "click" && title.contains("Gmail") {
+            let e = el.trim().to_lowercase();
+            let compose_open = ui_tree.contains("Message Body") || ui_tree.contains("To recipients");
+            if e.starts_with("compose:") || e == "new message" || e.starts_with("minimi") || (e == "compose" && compose_open) {
+                history.push(format!(
+                    "{}. REFUSED: \"{el}\" {}. Use the compose window's own boxes instead: \"To recipients\", \"Subject\" and \"Message Body\" (click one, then type).",
+                    step_no + 1,
+                    if e == "compose" { "would open a second compose window: one is already open" } else { "is the compose window's title bar: clicking it hides or shows the window" }
+                ));
+                continue;
+            }
+        }
         let mut logged = label.clone();
         rec.act_start = Some(std::time::Instant::now());
         let res: Result<String, String> = match kind {
