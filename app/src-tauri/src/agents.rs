@@ -1649,6 +1649,19 @@ fn folders() -> &'static Folders {
     })
 }
 
+/// The person's own folders, by name, for finding a file they mention ("the movie in my downloads").
+pub(crate) fn user_folders() -> Vec<(&'static str, String)> {
+    let f = folders();
+    vec![
+        ("downloads", f.downloads.clone()),
+        ("desktop", f.desktop.clone()),
+        ("documents", f.documents.clone()),
+        ("videos", format!("{}\\Videos", f.home)),
+        ("music", format!("{}\\Music", f.home)),
+        ("pictures", format!("{}\\Pictures", f.home)),
+    ]
+}
+
 /// Where Windows says the Desktop, Documents and Downloads folders are (they move when OneDrive
 /// backs them up), from the registry's "Shell Folders" list.
 fn shell_folders() -> Vec<(String, String)> {

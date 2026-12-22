@@ -451,6 +451,18 @@ fn job_inner(
         }
     }
 
+    // "Play the movie Obsession in my downloads", "double click Obsession" in File Explorer: the
+    // file is found in the person's folders and opened in its own app, with no clicking.
+    {
+        let front = crate::input::info(crate::input::foreground()).map(|w| w.title).unwrap_or_default();
+        if let Some(msg) = crate::fast::open_file(&text, &front) {
+            set_route("open_file", 0);
+            crate::metrics::write("fast", serde_json::json!({ "route": "open_file" }));
+            crate::live::note(&format!("open file: {msg}"));
+            shared.talk_push(format!("Tandem: {msg}"));
+            return Ok(Some(msg));
+        }
+    }
     // "Open the Claude app", "open WhatsApp": an app installed on this PC comes before its website
     // when the name is exactly that app, or the person said "app".
     if let Some(name) = crate::live::open_target(&text) {
