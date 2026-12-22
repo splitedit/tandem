@@ -46,7 +46,7 @@ fn file() -> Option<std::path::PathBuf> {
 }
 
 fn default_prefs() -> Value {
-    json!({
+    let mut v = json!({
         "vessel": "tandem", "voice": "tandem", "reflex": true, "local_only": false, "screen": true,
         "incognito_shield": true, "pixels": true, "thumbnails": false, "codex_profile": "",
         "claude_profile": "", "claude_use_token": false, "codex_model": "", "codex_preset": "standard",
@@ -57,7 +57,16 @@ fn default_prefs() -> Value {
         "agent_id": "", "fish_voice": "", "gemini_voice": "Aoede", "gemini_locale": "", "duplex_voice": "Fola",
         "mic": "", "direct_mic": false, "onboarded": false, "control_mode": "drive", "workspace": false,
         "embedding": false, "display_name": "", "timezone": "local", "budget": 1.0
-    })
+    });
+    // The user app's own settings. Only keys listed in the defaults are read back when Tandem
+    // starts, so each one the app saves must be here, or it is forgotten on restart.
+    if let Some(p) = v.as_object_mut() {
+        for (k, d) in [("setup_done", json!(false)), ("eats", json!([])), ("heard_from", json!("")), ("language", json!("auto")),
+            ("talk_back", json!(true)), ("hold_to_talk", json!(true)), ("remy_voice", json!("")), ("log", json!(false))] {
+            p.insert(k.to_string(), d);
+        }
+    }
+    v
 }
 
 fn load() -> Store {
@@ -72,6 +81,11 @@ fn load() -> Store {
                 p.insert(k.clone(), v.clone());
             }
         }
+    }
+    // Finishing setup also saves "onboarded", which was always kept: anyone who finished setup on an
+    // earlier version (when "setup_done" wasn't read back) doesn't have to do it again.
+    if prefs["onboarded"].as_bool().unwrap_or(false) {
+        prefs["setup_done"] = json!(true);
     }
     let mut chats: Vec<(i64, Vec<Value>)> = saved["chats"]
         .as_array()
