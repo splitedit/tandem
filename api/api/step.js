@@ -170,7 +170,7 @@ CONTROLS NOW lists every control you can use, one per line: a reference like @s8
 Answer with one JSON object and nothing else:
 {"kind": "...", "ref": "@...", "text": "...", "keys": "...", "value": "...", "url": "...", "direction": "up|down|left|right", "amount": 3, "label": "few words shown by the cursor", "risky": false, "question": "...", "note": "...", "then": [], "finish": null}
 Be quick like a person who knows the app: do as much as is certain in one answer.
-- "then" (optional, desktop only): up to 3 follow-up moves that run straight after this one with no new look, each {"kind": "press", "keys": "enter"} or {"kind": "type", "text": "..."} (type goes into the same box as this move). Use it for: click a box, then type, then press enter. Never put anything that sends, posts or pays in "then".
+- "then" (optional): up to 3 follow-up moves that run straight after this one with no new look, each {"kind": "press", "keys": "enter"} or {"kind": "type", "text": "..."} (type goes into the same box as this move). Use it for: click a box, then type, then press enter. Never put anything that sends, posts or pays in "then".
 - "finish" (optional): when this move (with its "then") certainly completes the WHOLE goal, one plain sentence on what will then be there. Tandem makes the move, checks the app changed and ends the job, so you are not asked again just to say done. Leave it null when something must be read afterwards (a result, an answer), when the move is risky, or when you are not sure.
 Kinds:
 - click: press a button, link, menu item, tab or list item (ref).
@@ -200,6 +200,81 @@ Rules:
 - Calculator: press its buttons with click, then read the result line before you say done.
 - done only with proof on screen. Plain words, no dashes.`;
 
+// Fewer tokens per step. A busy page or app lists hundreds of controls, and the whole list went to the
+// model at every step (up to 24,000 characters, never cached because it changes). Now only the
+// controls that can matter for the goal go: those whose words match the goal, the checklist or the
+// last moves, boxes you can type in, focused or selected ones, a dialog in front, and the top of the
+// window. After a failed or empty move, or when the model answers wait, the whole list goes again.
+const STOP = new Set(('the and for with this that from into then your you can will please now open click press find search ' +
+  'type tap select choose make want need going get put use all any one two out off its are was has have not but').split(' '));
+const wordsOf = (t) => (String(t || '').toLowerCase().match(/[a-z0-9\u00c0-\uffff]{3,}/g) || []).filter((w) => !STOP.has(w));
+const isControl = (l) => /(^|\s)@[\w:.,-]+|\[ref=|^\s*-?\s*\[\d+\]/.test(l);
+const MAX_SHORT = 7000;
+
+function needFull(history) {
+  const last = Array.isArray(history) && history.length ? String(history[history.length - 1]) : '';
+  return /FAILED|NOTHING CHANGED|REFUSED|no such element|not found|waited|looked|follow-up move failed|show all/i.test(last);
+}
+
+function shortControls(tree, goal, history, checklist) {
+  const text = String(tree || '');
+  if (text.length <= MAX_SHORT || needFull(history)) return { text, shown: 0, total: 0 };
+  const recent = Array.isArray(history) ? history.slice(-3).join(' ') : '';
+  const want = [...new Set([...wordsOf(goal), ...wordsOf(checklist), ...wordsOf(recent)])];
+  const lines = text.split('\n');
+  const ctl = lines.map(isControl);
+  const low = lines.map((l) => l.toLowerCase());
+  const total = ctl.filter(Boolean).length;
+  // A word on few controls says more than one on hundreds ("burna" beats "video").
+  const df = Object.fromEntries(want.map((w) => [w, low.filter((l, i) => ctl[i] && l.includes(w)).length]));
+  const score = new Array(lines.length).fill(0);
+  let inDialog = false;
+  lines.forEach((l, i) => {
+    if (/^DIALOG IN FRONT/.test(l)) inDialog = true;
+    if (/^MAIN WINDOW/.test(l)) inDialog = false;
+    if (!ctl[i]) return;
+    const t = low[i];
+    let sc = 0;
+    if (inDialog) sc += 1000;
+    if (/\b(textbox|edit|searchbox|combobox|search box|text field|document)\b/.test(t)) sc += 300;
+    if (/focused|selected|checked|expanded|\+\d+ inside/.test(t)) sc += 200;
+    for (const w of want) if (df[w] && t.includes(w)) sc += 100 * Math.min(1, 3 / df[w]) + 5;
+    if (i < 40) sc += 2;
+    score[i] = sc;
+  });
+  const order = lines.map((_, i) => i).filter((i) => ctl[i] && score[i] > 0).sort((x, y) => score[y] - score[x] || x - y);
+  const keep = lines.map((_, i) => !ctl[i]);
+  let size = lines.reduce((n, l, i) => n + (keep[i] ? l.length + 1 : 0), 0);
+  let shown = 0;
+  for (const i of order) {
+    if (size + lines[i].length + 1 > MAX_SHORT) continue;
+    keep[i] = true;
+    size += lines[i].length + 1;
+    shown++;
+    // The line it sits under (less indented), so the model knows where it is.
+    const ind = lines[i].search(/\S/);
+    for (let j = i - 1; j >= 0 && j >= i - 30; j--) {
+      if (lines[j].trim() && lines[j].search(/\S/) < ind) {
+        if (!keep[j]) { keep[j] = true; size += lines[j].length + 1; }
+        break;
+      }
+    }
+  }
+  if (total - shown < 20) return { text, shown: 0, total: 0 };
+  return { text: lines.filter((_, i) => keep[i]).join('\n'), shown, total };
+}
+
+// The last moves in full; older ones only where they matter (refusals, the person's answers, notes).
+function shortHistory(history) {
+  if (!Array.isArray(history) || !history.length) return '(nothing yet)';
+  const KEEP = 10;
+  if (history.length <= KEEP) return history.join('\n');
+  const old = history.slice(0, -KEEP);
+  const kept = old.filter((x) => /^\(|NOT DONE|REFUSED|person said|asked the person|said NO|said YES/i.test(String(x))).slice(-6);
+  const dropped = old.length - kept.length;
+  return (dropped ? `(${dropped} earlier moves not shown)\n` : '') + [...kept, ...history.slice(-KEEP)].join('\n');
+}
+
 module.exports = async (req, res) => {
   if (!(await allowed(req, res))) return;
   try {
@@ -219,13 +294,15 @@ module.exports = async (req, res) => {
         ? '\n\nDriver: ' + driver + (b.secrets ? '\nSAVED SECRETS (names only): ' + String(b.secrets).slice(0, 600) : '\nSAVED SECRETS: none')
         : '') +
       (visionOn() ? '' : '\n\nNote: screenshots are not available in this setup. Never answer look; work from the controls list, ctrl+f and scrolling.');
+    const controls = shortControls(b.ui_tree, b.goal, b.history, b.checklist);
     const changingText =
-      '\n\nWhat you did so far:\n' + (Array.isArray(b.history) && b.history.length ? b.history.slice(-24).join('\n') : '(nothing yet)') +
+      '\n\nWhat you did so far:\n' + shortHistory(b.history) +
       '\n\nWindow: ' + String(b.window_title || '') +
       (b.now ? '\nDate and time on this PC now: ' + String(b.now).slice(0, 60) + ' (use this for "today", never guess a date)' : '') +
       (b.research ? '\n\nResearch status: ' + String(b.research).slice(0, 2500) : '') +
       (b.checklist ? '\n\nYour checklist:\n' + String(b.checklist).slice(0, 800) : '') +
-      '\n\nControls now:\n' + String(b.ui_tree || '').slice(0, b.driver ? 24000 : 14000) +
+      '\n\nControls now:\n' + controls.text.slice(0, b.driver ? 24000 : 14000) +
+      (controls.total ? `\n(Only the ${controls.shown} of ${controls.total} controls that fit the goal are listed. If what you need is not here, answer wait with note "show all" and the whole list comes next.)` : '') +
       (Number.isFinite(Number(b.steps_left)) ? '\n\nSteps left: ' + Number(b.steps_left) + (Number(b.steps_left) <= 3 ? '. Almost out: finish now with done (say what is on screen) or ask.' : '') : '');
     const content = [{ type: 'text', text: stableText, cache: true }, { type: 'text', text: changingText }];
     if (b.screenshot_jpeg_b64) content.push(imageBlock(b.screenshot_jpeg_b64));

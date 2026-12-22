@@ -6,6 +6,13 @@ use std::sync::Mutex;
 /// Real input goes to whatever is in front, so agents take turns with it.
 pub static INPUT_LOCK: Mutex<()> = Mutex::new(());
 
+/// Fast mouse (Settings): the pointer jumps straight to the target instead of gliding like a hand.
+pub static FAST_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn fast_mouse() -> bool {
+    FAST_MOUSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug)]
 pub struct WinInfo {
     pub hwnd: isize,
@@ -108,6 +115,22 @@ mod imp {
             "up" => 0x26,
             "right" => 0x27,
             "down" => 0x28,
+            "minus" | "-" => 0xBD,
+            "equal" | "equals" | "=" | "plus" => 0xBB,
+            "comma" | "," => 0xBC,
+            "period" | "." => 0xBE,
+            "slash" | "/" => 0xBF,
+            "backquote" | "`" => 0xC0,
+            "bracketleft" | "[" => 0xDB,
+            "bracketright" | "]" => 0xDD,
+            "insert" => 0x2D,
+            "printscreen" => 0x2C,
+            "volumeup" => 0xAF,
+            "volumedown" => 0xAE,
+            "volumemute" | "mute" => 0xAD,
+            "playpause" => 0xB3,
+            "nexttrack" => 0xB0,
+            "prevtrack" => 0xB1,
             _ => {
                 let b = n.as_bytes();
                 if b.len() == 1 && (b[0].is_ascii_alphanumeric()) {
@@ -202,6 +225,12 @@ mod imp {
     /// Moves the pointer to a point along a gentle curve, in small eased steps, so apps see a real
     /// stream of mouse moves arrive instead of the pointer teleporting.
     fn glide_to(x: i32, y: i32) {
+        if super::fast_mouse() {
+            unsafe {
+                let _ = SetCursorPos(x, y);
+            }
+            return;
+        }
         let Some((sx, sy)) = cursor_pos() else {
             unsafe {
                 let _ = SetCursorPos(x, y);
@@ -243,7 +272,7 @@ mod imp {
         crate::ui::make_way(x, y);
         let back = cursor_pos();
         glide_to(x, y);
-        sleep_ms(feel::HOVER_MS);
+        sleep_ms(if super::fast_mouse() { 25 } else { feel::HOVER_MS });
         let (down, up) = if right {
             (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
         } else {
@@ -273,7 +302,7 @@ mod imp {
         crate::ui::make_way(x2, y2);
         let back = cursor_pos();
         glide_to(x1, y1);
-        sleep_ms(feel::HOVER_MS);
+        sleep_ms(if super::fast_mouse() { 25 } else { feel::HOVER_MS });
         send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
         sleep_ms(feel::DRAG_HOLD_MS);
         let dist = f64::from((x2 - x1).abs().max((y2 - y1).abs()));
