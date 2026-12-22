@@ -43,7 +43,10 @@
     body.dataset.act = a;
     const mood = MOOD[a] || 'look';
     buddyFace.set(mood); medFace.set(mood === 'surprised' ? 'look' : mood);
-    $('badge').hidden = a !== 'done';
+    // Top corner: a "…" while he works on a job, a ✓ when it's done.
+    $('badge').hidden = a !== 'done' && a !== 'working';
+    $('badge').classList.toggle('busy', a === 'working');
+    $('badge').innerHTML = a === 'working' ? '<i></i><i></i><i></i>' : '\u2713';
     paint();
   }
 
