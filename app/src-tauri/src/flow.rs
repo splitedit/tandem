@@ -451,6 +451,22 @@ fn job_inner(
         }
     }
 
+    // "Open the Claude app", "open WhatsApp": an app installed on this PC comes before its website
+    // when the name is exactly that app, or the person said "app".
+    if let Some(name) = crate::live::open_target(&text) {
+        let said_app = format!(" {} ", text.to_lowercase()).contains(" app ") || text.to_lowercase().trim_end_matches(['.', '!', '?']).ends_with(" app");
+        let found = if said_app { crate::apps::find(name) } else { crate::apps::find_exact(name) };
+        if let Some(found) = found {
+            if let Ok(seen) = crate::apps::launch_and_wait(&found, Duration::from_millis(3000)) {
+                set_route("open_app", 0);
+                let _ = seen;
+                crate::metrics::write("fast", serde_json::json!({ "route": "open_app", "app": found.name }));
+                let msg = format!("Opened {}.", found.name);
+                shared.talk_push(format!("Tandem: {msg}"));
+                return Ok(Some(msg));
+            }
+        }
+    }
     // "Search YouTube for X", "open github.com": just an address. No AI, no agent, no screen reading.
     if let Some(hit) = crate::web::url_for(&text) {
         if crate::web::open_url(&hit.url).is_ok() {
