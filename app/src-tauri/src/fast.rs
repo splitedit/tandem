@@ -328,3 +328,133 @@ mod tests {
         assert!(!is_negation("open Notepad"));
     }
 }
+
+/// "Play the movie Obsession", "open Obsession in my downloads", "double click Obsession" (with
+/// File Explorer in front): the file is found in the person's own folders and opened in its own app,
+/// the way a double-click does. No clicking through File Explorer, so it is fast and exact.
+pub fn open_file(text: &str, front_title: &str) -> Option<String> {
+    let n = norm(text);
+    let mut rest = n.as_str();
+    for lead in ["hey tandem ", "tandem ", "remy ", "okay ", "ok ", "please ", "can you ", "could you ", "now ", "oh i mean "] {
+        rest = rest.strip_prefix(lead).unwrap_or(rest);
+    }
+    let verbs = ["double click on ", "double click ", "play ", "watch ", "open up ", "open ", "launch ", "start ", "click on ", "click "];
+    let (verb, mut name) = verbs.iter().find_map(|v| rest.strip_prefix(v).map(|r| (v.trim(), r.to_string())))?;
+    let explorer_front = front_title.ends_with("File Explorer");
+    // Words that say it is a file ("the movie", "in my downloads"); without them, plain "open X" is
+    // left to the app and website routes unless File Explorer is in front.
+    let file_words = [" movie", " film", " video", " song", " music", " file", " document", " pdf", " picture", " photo", " download"];
+    let padded = format!(" {name} ");
+    let says_file = file_words.iter().any(|w| padded.contains(w)) || matches!(verb, "play" | "watch") || explorer_front;
+    if !says_file || (verb.starts_with("click") && !explorer_front) {
+        return None;
+    }
+    // Where to look first: a folder the person named, or the one File Explorer shows.
+    let folders = crate::agents::user_folders();
+    let mut order: Vec<String> = Vec::new();
+    for (label, path) in &folders {
+        if padded.contains(&format!(" {label} ")) || padded.contains(&format!(" {} ", label.trim_end_matches('s'))) {
+            order.push(path.clone());
+        }
+    }
+    if explorer_front {
+        let shown = front_title.trim_end_matches("File Explorer").trim_end_matches(" - ").trim().to_lowercase();
+        if let Some((_, p)) = folders.iter().find(|(l, _)| *l == shown) {
+            order.insert(0, p.clone());
+        }
+    }
+    for (_, p) in &folders {
+        if !order.contains(p) {
+            order.push(p.clone());
+        }
+    }
+    // What is left once the filler is gone is the file's name.
+    for cut in [" in my ", " in the ", " in ", " from my ", " from ", " on my ", " on the ", " to open it", " again", " for me", " please", " double click", " click ", " okay", " yeah"] {
+        if let Some(i) = name.find(cut) {
+            name.truncate(i);
+        }
+    }
+    let filler = ["the", "a", "my", "movie", "film", "video", "song", "file", "document", "pdf", "titled", "called", "named", "it", "that", "this", "on"];
+    let words: Vec<String> = name.split_whitespace().filter(|w| !filler.contains(w)).map(|w| w.to_string()).collect();
+    if words.is_empty() || words.iter().all(|w| w.len() < 3) {
+        return None;
+    }
+    let media = matches!(verb, "play" | "watch");
+    let found = find_file(&order, &words, media)?;
+    let file_name = std::path::Path::new(&found).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    // Programs and scripts are never started this way: only documents, media and folders.
+    let ext = std::path::Path::new(&found).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ["exe", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "scr", "msi", "msix", "appx", "reg", "hta", "cpl", "jar"].contains(&ext.as_str()) {
+        return Some(format!("{file_name} is a program, so I won't start it myself. Open it yourself if you trust it."));
+    }
+    match crate::shell::open(&found, "") {
+        Ok(()) => Some(format!("Opening {file_name}.")),
+        Err(e) => Some(format!("Found {file_name} but Windows couldn't open it: {e}")),
+    }
+}
+
+/// The best file (or folder) in these folders, and one level of folders inside them, whose name
+/// holds every word asked for. Media files win when the person said "play".
+fn find_file(dirs: &[String], words: &[String], media: bool) -> Option<String> {
+    const MEDIA: [&str; 14] = ["mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "flv", "mp3", "wav", "m4a", "flac", "aac", "ogg"];
+    let squash = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let wanted: Vec<String> = words.iter().map(|w| squash(w)).filter(|w| !w.is_empty()).collect();
+    // Spoken requests carry extra words ("click Obsession, double click to open it"), so a file
+    // needs most of the words, or one long distinctive one, rather than every single word.
+    let mut best: Option<(u8, usize, String)> = None;
+    let consider = |path: &std::path::Path, best: &mut Option<(u8, usize, String)>| {
+        let name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        let flat = squash(&name);
+        let hits: Vec<&String> = wanted.iter().filter(|w| w.len() >= 3 && flat.contains(w.as_str())).collect();
+        let enough = !hits.is_empty() && (hits.len() * 2 >= wanted.len() || hits.iter().any(|w| w.len() >= 5));
+        if !enough {
+            return;
+        }
+        let missed = (wanted.len() - hits.len()) as u8;
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let is_media = MEDIA.contains(&ext.as_str());
+        let partial = name.to_lowercase().ends_with(".crdownload") || name.to_lowercase().ends_with(".part") || name.to_lowercase().ends_with(".tmp");
+        if partial {
+            return;
+        }
+        let kind: u8 = if media && is_media { 0 } else if media && path.is_dir() { 1 } else if is_media || path.is_file() { 2 } else { 3 };
+        let rank = missed * 4 + kind;
+        let key = (rank, name.len());
+        if best.as_ref().map_or(true, |(r, l, _)| key < (*r, *l)) {
+            *best = Some((rank, name.len(), path.to_string_lossy().to_string()));
+        }
+    };
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        for e in rd.flatten().take(5000) {
+            let p = e.path();
+            consider(&p, &mut best);
+            if p.is_dir() {
+                if let Ok(inner) = std::fs::read_dir(&p) {
+                    for e2 in inner.flatten().take(500) {
+                        consider(&e2.path(), &mut best);
+                    }
+                }
+            }
+        }
+        if best.as_ref().is_some_and(|(r, _, _)| *r == 0) {
+            break;
+        }
+    }
+    let (_, _, path) = best?;
+    // A folder holding the movie: open the movie inside it rather than the folder.
+    if media && std::path::Path::new(&path).is_dir() {
+        if let Ok(rd) = std::fs::read_dir(&path) {
+            let mut vids: Vec<_> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().map(|e| MEDIA.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false))
+                .collect();
+            vids.sort_by_key(|p| std::cmp::Reverse(p.metadata().map(|m| m.len()).unwrap_or(0)));
+            if let Some(v) = vids.first() {
+                return Some(v.to_string_lossy().to_string());
+            }
+        }
+    }
+    Some(path)
+}
