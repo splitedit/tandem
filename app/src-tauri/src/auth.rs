@@ -150,7 +150,26 @@ mod mode {
     }
 
     /// Refreshes the sign-in; with `mark`, also records on the account that setup is finished.
-    fn refresh_marking(refresh: &str, mark: bool) -> Result<(), String> {
+    /// One refresh at a time. Each refresh token works once: the server swaps it for a new one, and a
+    /// used one sent again later makes the accounts service end the whole sign-in. So refreshes wait
+    /// their turn, and a token another refresh already swapped is replaced by the current one.
+    static REFRESHING: Mutex<()> = Mutex::new(());
+    static RETIRED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn refresh_marking(given: &str, mark: bool) -> Result<(), String> {
+        let _turn = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut refresh = given.to_string();
+        let retired = RETIRED.lock().map(|r| r.iter().any(|t| t == given)).unwrap_or(false);
+        if retired {
+            let cur = SESSION.lock().ok().and_then(|g| g.as_ref().map(|s| (s.refresh.clone(), !s.access.is_empty() && s.until > Instant::now() + Duration::from_secs(90))));
+            match cur {
+                // Already refreshed by someone else and still good: nothing to do.
+                Some((_, true)) if !mark => return Ok(()),
+                Some((t, _)) => refresh = t,
+                None => return Err("expired".into()),
+            }
+        }
+        let refresh = refresh.as_str();
         let c = client().ok_or("no network client")?;
         let body = if mark {
             serde_json::json!({ "refresh_token": refresh, "setup_done": true })
@@ -171,6 +190,13 @@ mod mode {
         let f: Fresh = r.json().map_err(|e| e.to_string())?;
         if f.access_token.is_empty() || f.refresh_token.is_empty() {
             return Err("no session".into());
+        }
+        if let Ok(mut r) = RETIRED.lock() {
+            r.push(refresh.to_string());
+            let n = r.len();
+            if n > 50 {
+                r.drain(..n - 50);
+            }
         }
         crate::vault::save(VAULT_NAME, &f.refresh_token);
         let was = SESSION.lock().map(|g| g.as_ref().map(|s| !s.access.is_empty()).unwrap_or(false)).unwrap_or(false);
