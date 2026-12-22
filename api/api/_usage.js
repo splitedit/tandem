@@ -1,6 +1,5 @@
-// Working time (route=usage, served at /api/usage): POST { seconds } from a signed-in app adds
-// that much of Remy working to today (at most 2 minutes per report) and returns
-// { plan, used, limit }. { seconds: 0 } only reads it. Works past the limit too, so the app can
+// Today's use (route=usage, served at /api/usage): returns { plan, used, limit } in millionths of
+// a dollar of cost (see _meter.js). Older apps still send { seconds }; time no longer counts. Works past the limit too, so the app can
 // show where you stand.
 'use strict';
 
@@ -14,10 +13,14 @@ module.exports = async (req, res) => {
   try { b = await readJson(req); } catch (e) {}
   const secs = Math.max(0, Math.min(120, Number(b && b.seconds) || 0));
   try {
-    if (secs > 0) await auth.addUsage(req.tandem.user, secs);
+    // Time no longer counts (use is the cost of what Remy does, added per request); this only reads.
+    void secs;
     const s = await auth.standing(req.tandem.user, true);
     return send(res, 200, { plan: s.plan, used: s.used, limit: s.limit });
   } catch (e) {
     return send(res, 502, { error: 'Usage could not be saved.' });
   }
 };
+
+// Count what this route costs (see _meter.js).
+module.exports = require('./_meter').wrap(module.exports);

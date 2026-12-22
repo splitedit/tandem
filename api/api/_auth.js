@@ -1,7 +1,9 @@
 // Accounts for the public app. Every request from the public app carries the person's own
 // sign-in (a Supabase access token, "authorization: Bearer ..."), never a shared key. This file
 // checks that sign-in with Supabase, looks up the person's plan, and enforces the daily limit of
-// the free plan (Mortal: 2 hours of Remy working a day, TANDEM_FREE_SECONDS to change it).
+// the free plan. Mortal gets a daily budget of real cost (TANDEM_FREE_BUDGET_USD, default $2.50 in charged dollars, which is $0.50 of real cost at the 5x markup):
+// every request adds what its AI calls, speech and lookups cost (_meter.js). Amounts are kept in
+// millionths of a dollar ("used" and "limit" below).
 //
 // Needs SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_KEY on Vercel, and the tables from
 // supabase-accounts.sql. The admin app still uses x-tandem-key (see _lib.js).
@@ -21,9 +23,10 @@ function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
+/** Mortal's daily budget, in millionths of a dollar. */
 function limitSeconds() {
-  const n = Number(process.env.TANDEM_FREE_SECONDS || 7200);
-  return Number.isFinite(n) && n > 0 ? n : 7200;
+  const n = Number(process.env.TANDEM_FREE_BUDGET_USD || 2.5);
+  return Math.round((Number.isFinite(n) && n > 0 ? n : 2.5) * 1e6);
 }
 
 function bearer(req) {
@@ -65,16 +68,29 @@ async function standing(user, fresh) {
   if (!fresh && hit && hit.day === day && Date.now() - hit.at < 30 * 1000) return hit;
   const [acct, use] = await Promise.all([
     rest(`tandem_accounts?user_id=eq.${user.id}&select=plan`),
-    rest(`tandem_usage?user_id=eq.${user.id}&day=eq.${day}&select=seconds`),
+    rest(`tandem_usage?user_id=eq.${user.id}&day=eq.${day}&select=micro_usd`),
   ]);
   const plan = (acct && acct[0] && acct[0].plan) || 'mortal';
-  const used = (use && use[0] && Number(use[0].seconds)) || 0;
+  const used = (use && use[0] && Number(use[0].micro_usd)) || 0;
   const s = { plan, used, day, at: Date.now(), limit: plan === 'mortal' ? limitSeconds() : 0 };
   plans.set(user.id, s);
   return s;
 }
 
-/** Adds working time for today and returns the new total. */
+/** Adds what a request cost (US dollars) to today, and returns today's total in millionths. */
+async function addCost(user, usd) {
+  const micro = Math.max(1, Math.round(usd * 1e6));
+  const s = plans.get(user.id);
+  const limit = s && s.plan && s.plan !== 'mortal' ? 0 : limitSeconds();
+  const out = await rest('rpc/tandem_add_cost', {
+    method: 'POST',
+    body: JSON.stringify({ p_user: user.id, p_day: today(), p_micro: micro, p_limit: limit }),
+  });
+  plans.delete(user.id);
+  return Number(out) || 0;
+}
+
+/** Old: working time. Kept so older apps' reports don't fail; they no longer count. */
 async function addUsage(user, seconds) {
   const out = await rest('rpc/tandem_add_usage', {
     method: 'POST',
@@ -107,9 +123,9 @@ async function check(req, opts) {
     return { ok: false, code: 503, error: 'Your plan could not be checked. Try again in a moment.', reason: 'setup' };
   }
   if (!(opts && opts.skipLimit) && s.limit && s.used >= s.limit) {
-    return { ok: false, code: 402, error: 'You have used today\u2019s free time. Upgrade to keep going.', reason: 'limit' };
+    return { ok: false, code: 402, error: 'You have used today\u2019s free Remy. Upgrade to keep going, or come back tomorrow.', reason: 'limit' };
   }
   return { ok: true, user, plan: s.plan, used: s.used, limit: s.limit };
 }
 
-module.exports = { check, userFor, standing, addUsage, rest, cfg, bearer, limitSeconds };
+module.exports = { check, userFor, standing, addUsage, addCost, rest, cfg, bearer, limitSeconds };

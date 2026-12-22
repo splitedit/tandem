@@ -104,12 +104,11 @@
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
-  // "1h 12m left today" from the server's seconds.
+  // "34% used today": the server counts what Remy's work costs against the plan's daily budget.
   function left(acc) {
     if (!acc || !acc.limit) return '';
-    const s = Math.max(0, acc.limit - (acc.used || 0));
-    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-    return (h ? h + 'h ' : '') + m + 'm left today';
+    const pct = Math.min(100, Math.round(100 * (acc.used || 0) / acc.limit));
+    return pct + '% used today';
   }
   function planName(acc) {
     const p = (acc && acc.plan) || 'mortal';

@@ -4,6 +4,7 @@ const { allowed, readRaw, send } = require('./_lib');
 
 module.exports = async (req, res) => {
   if (!(await allowed(req, res))) return;
+  require('./_meter').flat('transcribe');
   try {
     const wav = await readRaw(req, 8 * 1024 * 1024);
     const r = await fetch('https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true', {
@@ -21,3 +22,6 @@ module.exports = async (req, res) => {
 };
 
 module.exports.config = { api: { bodyParser: false } };
+
+// Count what this route costs (see _meter.js).
+module.exports = require('./_meter').wrap(module.exports);

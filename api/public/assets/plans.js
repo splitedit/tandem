@@ -30,7 +30,7 @@ class Component extends DCLogic {
     const now = new Date(), mid = new Date(now); mid.setHours(24, 0, 0, 0); const mins = Math.round((mid - now) / 60000);
     return {
       m: this.mascot(), isLimit: limit,
-      title: limit ? 'That\u2019s your two hours.' : 'Pick your power.',
+      title: limit ? 'That\u2019s today\u2019s free Remy.' : 'Pick your power.',
       subtitle: limit ? 'Remy\u2019s resting until midnight. Or keep going right now with God.' : 'Start free. Upgrade when Remy is doing more of your day than you are.',
       reset: Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm',
       tYear: y ? 'on' : '', tMonth: y ? '' : 'on', yearly: () => this.setState({ yearly: true }), monthly: () => this.setState({ yearly: false }),

@@ -433,7 +433,7 @@ mod mode {
     /// The free plan's time for today is used up: say so, and show the plans once a day.
     pub fn limit_reached() {
         let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0);
-        pill("You've used today's free time with Remy. Upgrade to keep going, or come back tomorrow.");
+        pill("You've used today's free Remy. Upgrade to keep going, or come back tomorrow.");
         if PAYWALL_DAY.swap(day, Ordering::SeqCst) != day {
             open_in_browser(&format!("{}/plans?reason=limit", crate::server::base()));
         }

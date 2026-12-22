@@ -7,6 +7,7 @@ const { allowed, readRaw, send } = require('./_lib');
 
 module.exports = async (req, res) => {
   if (!(await allowed(req, res))) return;
+  require('./_meter').flat('transcribe');
   const key = process.env.GROQ_API_KEY || '';
   if (!key) return send(res, 503, { error: 'GROQ_API_KEY is not set on the server' });
   try {
@@ -44,3 +45,6 @@ module.exports = async (req, res) => {
 };
 
 module.exports.config = { api: { bodyParser: false } };
+
+// Count what this route costs (see _meter.js).
+module.exports = require('./_meter').wrap(module.exports);
