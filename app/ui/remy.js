@@ -7,7 +7,7 @@
 
   const S = { view: 'mini', act: 'idle', goal: '', step: '', steps: 0, voice: true, account: {}, prefs: {}, recent: [], hintTimer: 0, doneTimer: 0 };
 
-  const buddyFace = face($('buddyFace'), { width: 112 });
+  const buddyFace = face($('buddyFace'), { width: 84 });
   const medFace = face($('medFace'), { width: 42, shadow: false, still: true });
   const cmdFace = face($('cmdFace'), { width: 42, shadow: false, still: true });
   $('nowWave').innerHTML = WAVE;
