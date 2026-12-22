@@ -58,6 +58,9 @@
       <div class="row"><div><b>Wake word "Remy"</b><small>Say it, then your request.</small></div><button type="button" class="tog" id="tgWake" aria-label="Wake word"></button></div>
       <div class="row"><div><b>Hold the Windows key to talk</b><small>Works even when the wake word is off.</small></div><button type="button" class="tog" id="tgHold" aria-label="Hold the Windows key to talk"></button></div>
       <div class="row"><div><b>Remy talks back</b><small>Off means short replies on screen only.</small></div><button type="button" class="tog" id="tgTalk" aria-label="Remy talks back"></button></div>
+      <div class="row"><div><b>Remy's voice</b></div><select class="sel" id="setVoice" aria-label="Remy's voice"><option value="warm">Warm</option><option value="bright">Bright</option><option value="calm">Calm</option><option value="deep">Deep</option></select></div>
+      <div class="row"><div><b>Microphone</b></div><select class="sel" id="setMic" aria-label="Microphone"><option value="">System default</option></select></div>
+      <div class="row"><div><b>Language</b></div><select class="sel" id="setLang" aria-label="Language"></select></div>
     </div>
     <div class="sec"><h3>safety</h3>
       <div class="seg" role="group" aria-label="Safety mode"><button type="button" id="safeAsk">Ask before risky steps</button><button type="button" id="safeGo">Just do it</button></div>
@@ -132,22 +135,33 @@
         <p class="fine"><button type="button" class="link" id="resend">Send a new code</button> · <button type="button" class="link" id="otherEmail">Use a different email</button></p>
       </div>
 
+      <div class="scr" data-s="volume">
+        <div class="mwrap sm" data-face></div>
+        <h2 class="h" id="volH">Checking your volume…</h2>
+        <p class="sub" id="volSub"></p>
+        <div class="volbox" aria-hidden="true"><svg width="64" height="48" viewBox="0 0 16 12" shape-rendering="crispEdges"><path d="M1 4h3l4-3v10l-4-3H1z" fill="#F2EFEA"/><g id="volWave" fill="#474547"><rect x="10" y="4" width="1" height="4"/><rect x="12" y="3" width="1" height="6"/><rect x="14" y="2" width="1" height="8"/></g></svg>
+          <div class="vbar"><div id="volBar" style="width:0%"></div></div><span class="mono" id="volPct">0%</span></div>
+        <button type="button" class="btn" id="volSet" hidden>Set volume to 50%</button>
+      </div>
+
       <div class="scr" data-s="mic">
         <div class="mwrap sm" data-face></div>
         <h2 class="h">First, can I hear you?</h2>
         <p class="sub">Say anything out loud. If the bars move, your mic works. Built-in and wired mics work best. Bluetooth ones can cut out.</p>
         <div class="bars" id="bars" aria-hidden="true"></div>
+        <label class="sel" id="micSel"><svg width="14" height="16" viewBox="0 0 7 8" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 0h3v5H2zM0 3h1v2h1v1h3V5h1V3h1v2H6v1H5v1H4v1H3V7H2V6H1V5H0z" fill="#A8A4A0"/></svg><span class="sr">Microphone</span><select id="micPick"><option value="">System default</option></select></label>
         <p class="vstat" id="micStat" aria-live="polite">Opening your microphone…</p>
       </div>
 
       <div class="scr" data-s="talk">
         <div class="mwrap sm" data-face></div>
         <h2 class="h">This is how you talk to me.</h2>
-        <p class="sub">Start with my name, then say what you want. No buttons. First, what should I call you?</p>
-        <div class="say"><span class="keycap">"Remy,"</span><span style="color:#A8A4A0;font-weight:600">then</span><div class="bub you on">"open YouTube and play something calm"</div></div>
-        <div class="form" style="width:min(320px,100%)"><label class="sr" for="name">Your name</label><input id="name" class="inp" placeholder="Your first name" maxlength="40" autocomplete="given-name"></div>
+        <p class="sub">Start with my name, then say what you want. No buttons. Try it: tell me your name.</p>
+        <div class="say"><span class="keycap">"Remy,"</span><span style="color:#A8A4A0;font-weight:600">then</span><div class="bub you on" id="sayName">"my name is …"</div></div>
         <div class="bub remy rise" id="nice" hidden></div>
-        <p class="vstat">You can also hold the Windows key and talk, or press Ctrl+Alt+Space to type.</p>
+        <div class="vrow"><button type="button" class="vpill" id="talkGo"><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="talkLbl">Tap, then say it</span></button></div>
+        <p class="vstat" id="talkStat" aria-live="polite">waiting for you…</p>
+        <div class="form" style="width:min(320px,100%)"><label class="sr" for="name">Your name</label><input id="name" class="ghost" placeholder="Or type your name" maxlength="40" autocomplete="given-name"></div>
       </div>
 
       <div class="scr" data-s="curious">
@@ -156,7 +170,7 @@
         <p class="sub">So I know which apps to learn first.</p>
         <div class="stack"><div class="bub remy rise" id="dealName"></div><div class="bub remy rise" style="animation-delay:.25s">You do the thinking. I do the clicking, typing and tab-switching.</div><div class="bub remy rise" style="animation-delay:.5s">Quick one: what eats most of your day?</div></div>
         <div class="chips" id="eats"></div>
-        <label class="sr" for="eatsOther">Or type here</label><input id="eatsOther" class="ghost" placeholder="Or type here" maxlength="80">
+        <div class="vrow"><button type="button" class="vpill" id="curSay"><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="curLbl">Tell me out loud</span></button><label class="sr" for="eatsOther">Or type here</label><input id="eatsOther" class="ghost" placeholder="Or type here" maxlength="80"></div>
       </div>
 
       <div class="scr" data-s="source">
@@ -177,9 +191,24 @@
       <div class="scr" data-s="chrome">
         <div class="mwrap sm" data-face></div>
         <h2 class="h">Make Chrome fast.</h2>
-        <p class="sub">I can drive Chrome directly instead of by looking at it, which is about five times quicker on websites. Chrome shows one switch to turn on, and I point at it.</p>
+        <p class="sub">I can drive Chrome directly instead of by looking at it, which is about five times quicker on websites. I make a copy of your Chrome profile for that, so you stay signed in everywhere.</p>
+        <div class="clist"><div class="cl" id="ch1"><span class="box"></span>Close Chrome for a moment</div><div class="cl" id="ch2"><span class="box"></span><span>Copy your profiles to <span id="chDir">C:\ChromeDebug</span></span></div><div class="cl" id="ch3"><span class="box"></span>Reopen Chrome, same tabs</div></div>
         <div class="row2" id="chromeAsk"><button type="button" class="btn" id="chromeGo">Set it up</button><button type="button" class="btn2" id="chromeSkip">Skip, use normal Chrome</button></div>
         <p class="vstat" id="chromeStat" aria-live="polite"></p>
+      </div>
+
+      <div class="scr" data-s="drive">
+        <div class="mwrap sm" data-face></div>
+        <h2 class="h">I can drive your computer.</h2>
+        <p class="sub">Ask, and I take the mouse while you watch. Move it any time and it's yours again.</p>
+        <div class="np">
+          <div class="npbar"><span>tips.txt · Notepad</span><span>– ▢ ×</span></div>
+          <div class="npbody"><div class="nl" id="dr1"><span class="box"></span><span>New item</span></div><div class="nl" id="dr2"><span class="box"></span><span>New item</span></div><div class="nl" id="dr3"><span class="box"></span><span>New item</span></div></div>
+          <span class="agent" id="drHand" style="transform:translate(150px,20px)"><svg width="28" height="36" viewBox="0 0 14 18" shape-rendering="crispEdges" aria-hidden="true"><path fill="#111011" d="M4 0h1v1h-1zM5 0h1v1h-1zM3 1h1v1h-1zM6 1h1v1h-1zM3 2h1v1h-1zM6 2h1v1h-1zM3 3h1v1h-1zM6 3h1v1h-1zM3 4h1v1h-1zM6 4h1v1h-1zM7 4h1v1h-1zM8 4h1v1h-1zM3 5h1v1h-1zM6 5h1v1h-1zM9 5h1v1h-1zM10 5h1v1h-1zM11 5h1v1h-1zM3 6h1v1h-1zM6 6h1v1h-1zM9 6h1v1h-1zM12 6h1v1h-1zM13 6h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM6 7h1v1h-1zM9 7h1v1h-1zM12 7h1v1h-1zM14 7h1v1h-1zM0 8h1v1h-1zM3 8h1v1h-1zM14 8h1v1h-1zM0 9h1v1h-1zM14 9h1v1h-1zM1 10h1v1h-1zM14 10h1v1h-1zM2 11h1v1h-1zM14 11h1v1h-1zM2 12h1v1h-1zM13 12h1v1h-1zM3 13h1v1h-1zM13 13h1v1h-1zM3 14h1v1h-1zM12 14h1v1h-1zM4 15h1v1h-1zM12 15h1v1h-1zM4 16h1v1h-1zM12 16h1v1h-1zM4 17h1v1h-1zM5 17h1v1h-1zM6 17h1v1h-1zM7 17h1v1h-1zM8 17h1v1h-1zM9 17h1v1h-1zM10 17h1v1h-1zM11 17h1v1h-1zM12 17h1v1h-1z"/><path fill="#E2703F" d="M4 1h1v1h-1zM5 1h1v1h-1zM4 2h1v1h-1zM5 2h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM7 5h1v1h-1zM8 5h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM7 6h1v1h-1zM8 6h1v1h-1zM10 6h1v1h-1zM11 6h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM7 7h1v1h-1zM8 7h1v1h-1zM10 7h1v1h-1zM11 7h1v1h-1zM13 7h1v1h-1zM1 8h1v1h-1zM2 8h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1zM9 8h1v1h-1zM10 8h1v1h-1zM11 8h1v1h-1zM12 8h1v1h-1zM13 8h1v1h-1zM1 9h1v1h-1zM2 9h1v1h-1zM3 9h1v1h-1zM4 9h1v1h-1zM5 9h1v1h-1zM6 9h1v1h-1zM7 9h1v1h-1zM8 9h1v1h-1zM9 9h1v1h-1zM10 9h1v1h-1zM11 9h1v1h-1zM12 9h1v1h-1zM13 9h1v1h-1zM2 10h1v1h-1zM3 10h1v1h-1zM4 10h1v1h-1zM5 10h1v1h-1zM6 10h1v1h-1zM7 10h1v1h-1zM8 10h1v1h-1zM9 10h1v1h-1zM10 10h1v1h-1zM11 10h1v1h-1zM12 10h1v1h-1zM13 10h1v1h-1zM3 11h1v1h-1zM4 11h1v1h-1zM5 11h1v1h-1zM6 11h1v1h-1zM7 11h1v1h-1zM8 11h1v1h-1zM9 11h1v1h-1zM10 11h1v1h-1zM11 11h1v1h-1zM12 11h1v1h-1zM13 11h1v1h-1zM3 12h1v1h-1zM4 12h1v1h-1zM5 12h1v1h-1zM6 12h1v1h-1zM7 12h1v1h-1zM8 12h1v1h-1zM9 12h1v1h-1zM10 12h1v1h-1zM11 12h1v1h-1zM12 12h1v1h-1zM4 13h1v1h-1zM5 13h1v1h-1zM6 13h1v1h-1zM7 13h1v1h-1zM8 13h1v1h-1zM9 13h1v1h-1zM10 13h1v1h-1zM11 13h1v1h-1zM12 13h1v1h-1zM4 14h1v1h-1zM5 14h1v1h-1zM6 14h1v1h-1zM7 14h1v1h-1zM8 14h1v1h-1zM9 14h1v1h-1zM10 14h1v1h-1zM11 14h1v1h-1zM5 15h1v1h-1zM6 15h1v1h-1zM7 15h1v1h-1zM8 15h1v1h-1zM9 15h1v1h-1zM10 15h1v1h-1zM11 15h1v1h-1zM5 16h1v1h-1zM6 16h1v1h-1zM7 16h1v1h-1zM8 16h1v1h-1zM9 16h1v1h-1zM10 16h1v1h-1zM11 16h1v1h-1z"/></svg></span>
+        </div>
+        <div class="bub you on">"Remy, open Notepad and write my three tips."</div>
+        <div class="vrow"><button type="button" class="vpill" id="driveGo"><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="driveLbl">Show me</span></button></div>
+        <p class="vstat" id="driveStat" aria-live="polite">waiting for you…</p>
       </div>
 
       <div class="scr" data-s="charge">

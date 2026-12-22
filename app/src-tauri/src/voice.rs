@@ -121,9 +121,10 @@ fn record(
         e
     };
     let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| fail(&ready, "no microphone found".into()))?;
+    let device = match chosen(&host) {
+        Some(d) => d,
+        None => host.default_input_device().ok_or_else(|| fail(&ready, "no microphone found".into()))?,
+    };
     let supported = device
         .default_input_config()
         .map_err(|e| fail(&ready, e.to_string()))?;
@@ -266,4 +267,20 @@ fn wav(samples: &[f32]) -> Result<Vec<u8>, String> {
 /// Roughly how many seconds of speech a WAV holds.
 pub fn seconds(wav: &[u8]) -> f32 {
     (wav.len().saturating_sub(44) as f32) / (RATE as f32 * 2.0)
+}
+
+/// The microphone picked in setup or Settings ("mic", its name as Windows shows it), when it is
+/// still plugged in. Otherwise the Windows default is used.
+fn chosen(host: &cpal::Host) -> Option<cpal::Device> {
+    let want = crate::hover::pref_str("mic");
+    let want = want.trim().to_lowercase();
+    if want.is_empty() || want == "default" {
+        return None;
+    }
+    host.input_devices().ok()?.find(|d| {
+        d.name().map(|n| {
+            let n = n.to_lowercase();
+            n == want || n.contains(&want) || want.contains(&n)
+        }).unwrap_or(false)
+    })
 }
