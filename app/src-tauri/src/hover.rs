@@ -82,11 +82,6 @@ fn load() -> Store {
             }
         }
     }
-    // Finishing setup also saves "onboarded", which was always kept: anyone who finished setup on an
-    // earlier version (when "setup_done" wasn't read back) doesn't have to do it again.
-    if prefs["onboarded"].as_bool().unwrap_or(false) {
-        prefs["setup_done"] = json!(true);
-    }
     let mut chats: Vec<(i64, Vec<Value>)> = saved["chats"]
         .as_array()
         .map(|a| {
@@ -208,7 +203,11 @@ pub fn ready() -> bool {
     if cfg!(feature = "admin") {
         return true;
     }
-    crate::auth::signed_in() && (setup_done_here() || crate::auth::setup_done())
+    if !crate::auth::signed_in() {
+        return false;
+    }
+    // The account decides once it has been read; until then (starting offline), what this PC remembers.
+    crate::auth::setup_known().unwrap_or_else(setup_done_here)
 }
 
 /// Setup was finished on this PC (the account may also say so, see auth::setup_done).
@@ -253,18 +252,19 @@ pub fn app() -> Option<AppHandle> {
 
 /// The sign-in changed: the app's screens update.
 pub fn account_changed(app: &AppHandle) {
-    // The account says setup is finished (done on another PC, or before a reinstall): remember it here too.
-    if !cfg!(feature = "admin") && crate::auth::signed_in() && crate::auth::setup_done() && !setup_done_here() {
-        with(|s| {
-            if let Some(p) = s.prefs.as_object_mut() {
-                p.insert("setup_done".into(), json!(true));
-                p.insert("onboarded".into(), json!(true));
+    // The account says whether setup is finished: this PC keeps a copy for starting offline.
+    if !cfg!(feature = "admin") && crate::auth::signed_in() {
+        if let Some(done) = crate::auth::setup_known() {
+            if done != setup_done_here() {
+                with(|s| {
+                    if let Some(p) = s.prefs.as_object_mut() {
+                        p.insert("setup_done".into(), json!(done));
+                        p.insert("onboarded".into(), json!(done));
+                    }
+                });
+                save();
             }
-        });
-        save();
-    } else if (!cfg!(feature = "admin") && crate::auth::signed_in() && setup_done_here() && !crate::auth::setup_done()) {
-        // Finished here before the account kept it: record it on the account now.
-        crate::auth::save_setup_done();
+        }
     }
     apply_ready(app);
     both(app, "account", crate::auth::account());
@@ -347,6 +347,11 @@ fn new_id() -> String {
 /// Sends one of Hover's interface events to one window.
 fn desk(app: &AppHandle, target: &str, kind: &str, payload: Value) {
     let _ = app.emit_to(target, "desk", json!({ "kind": kind, "payload": payload }));
+}
+
+/// Tells Tandem's window about something (the Telegram link result, say).
+pub fn tell_console(app: &AppHandle, kind: &str, payload: Value) {
+    desk(app, "console", kind, payload);
 }
 
 fn both(app: &AppHandle, kind: &str, payload: Value) {

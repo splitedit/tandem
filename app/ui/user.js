@@ -231,6 +231,11 @@
     try { await call('telegram_link', { bot: $('tgBot').value }); $('tgBot').value = ''; $('tgErr').style.color = '#8FCB8F'; $('tgErr').textContent = 'Token accepted. Now open your bot on your phone and send /start.'; }
     catch (err) { $('tgErr').style.color = ''; alertIn($('tgErr'), err); }
   });
+  // How linking ended: /start arrived (linked) or it didn't work.
+  on('telegram', (p) => {
+    if (p && p.linked) { $('tgErr').style.color = '#8FCB8F'; $('tgErr').textContent = 'Linked \u2713 Message your bot to give Remy a job.'; call('snapshot').then(apply).catch(() => {}); }
+    else if (p && p.error) { $('tgErr').style.color = ''; $('tgErr').textContent = p.error; }
+  });
   $('chromeBtn').addEventListener('click', () => { call('chrome_fast_setup').catch(() => {}); $('chromeState').textContent = 'Setting up: Chrome closes for a few seconds\u2026'; });
   $('setVoice').addEventListener('change', () => setPref('remy_voice', $('setVoice').value));
   $('setLang').addEventListener('change', () => setPref('language', $('setLang').value));
@@ -320,6 +325,8 @@
     if (name === 'done') $('doneH').innerHTML = 'You\u2019re set, <span class="o">' + esc(myName() || 'friend') + '</span><span class="o">.</span>';
     paintStep();
   }
+  // The account decides once it has been read; until then, what this PC remembered.
+  function setupFinished() { return S.account && typeof S.account.setup_done === 'boolean' ? S.account.setup_done : !!S.prefs.setup_done; }
   function myName() { return ($('name').value || S.prefs.display_name || S.account.name || '').trim(); }
   function nice() { const v = $('name').value.trim(); $('nice').hidden = !v; $('nice').textContent = 'Nice to meet you, ' + v + '.'; $('sayName').textContent = '"my name is ' + (v || '\u2026') + '"'; }
   $('name').addEventListener('input', () => { nice(); paintStep(); });
@@ -378,7 +385,7 @@
     }
     if (name === 'code') {
       U.verifying = true; paintStep(); $('codeErr').textContent = ''; $('codeErr').style.color = '';
-      try { S.account = await call('email_verify', { email: U.email, code: $('code').value }); U.verifying = false; paintHeader(); if (S.account && S.account.setup_done) { S.prefs.setup_done = true; closeSetup(); } else go('volume'); }
+      try { S.account = await call('email_verify', { email: U.email, code: $('code').value }); U.verifying = false; paintHeader(); if (S.account && S.account.setup_done === true) { S.prefs.setup_done = true; closeSetup(); } else go('volume'); }
       catch (err) { U.verifying = false; alertIn($('codeErr'), err); paintStep(); }
       return;
     }
@@ -600,9 +607,11 @@
       paintStep();
       // Signed in with Google in the browser: carry on.
       // Setup was already finished on this account (another PC, or before reinstalling): skip it.
-      if (signedIn() && S.account.setup_done && !S.prefs.setup_done) { S.prefs.setup_done = true; closeSetup(); }
+      if (signedIn() && S.account.setup_done === true && (ORDER[U.i] === 'hello' || ORDER[U.i] === 'signin' || ORDER[U.i] === 'code')) { S.prefs.setup_done = true; closeSetup(); }
       else if (!was && signedIn() && (ORDER[U.i] === 'signin' || ORDER[U.i] === 'code')) go('volume');
     } else if (was && !signedIn()) openSetup('signin');
+    // The account says setup isn't finished: show it, whatever this PC remembered.
+    else if (signedIn() && S.account.setup_done === false) { S.prefs.setup_done = false; openSetup('volume'); }
   });
   on('navigate', (p) => {
     const t = p.tab;
@@ -617,7 +626,7 @@
     paintHeader();
     paintMic();
     if (!signedIn()) openSetup('hello');
-    else if (!S.prefs.setup_done && !S.account.setup_done) openSetup('volume');
+    else if (!setupFinished()) openSetup('volume');
     else { $('panel').hidden = false; showTab('chat'); }
   }
   boot();

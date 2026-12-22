@@ -15,6 +15,8 @@ use std::time::Duration;
 use tauri::AppHandle;
 
 static BOT: OnceLock<(String, i64)> = OnceLock::new();
+/// A Link is waiting for /start (only one waits at a time).
+static LINKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn url(token: &str, method: &str) -> String {
     format!("https://api.telegram.org/bot{token}/{method}")
@@ -106,7 +108,20 @@ pub fn link(app: AppHandle, shared: Arc<Shared>, token: &str) -> Result<(), Stri
     if me.is_err() {
         return Err("Telegram didn't accept that token. Check it and try again.".into());
     }
+    // A bot that sends its messages to another service (a webhook) can't be read by Tandem.
+    let hook = c.get(url(&token, "getWebhookInfo")).send().and_then(|r| r.json::<Value>()).ok();
+    if hook.as_ref().and_then(|h| h["result"]["url"].as_str()).is_some_and(|u| !u.is_empty()) {
+        return Err("This bot already sends its messages to another service (a webhook), so Tandem can't read them. Make a new bot with /newbot in BotFather and paste that token.".into());
+    }
+    if LINKING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        // Already waiting for /start from the token pasted before.
+        return Ok(());
+    }
     std::thread::spawn(move || {
+        let done = |r: Value| {
+            LINKING.store(false, std::sync::atomic::Ordering::SeqCst);
+            crate::hover::tell_console(&app, "telegram", r);
+        };
         let Some(c) = client(60) else { return };
         let started = std::time::Instant::now();
         let mut offset: i64 = 0;
@@ -120,6 +135,16 @@ pub fn link(app: AppHandle, shared: Arc<Shared>, token: &str) -> Result<(), Stri
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
             };
+            if v["ok"].as_bool() == Some(false) {
+                let why = v["description"].as_str().unwrap_or("Telegram refused").to_string();
+                crate::live::note(&format!("Telegram link: {why}"));
+                if v["error_code"].as_i64() == Some(409) {
+                    done(json!({ "error": "Another app is reading this bot's messages. Close it, or make a new bot with /newbot, then press Link again." }));
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            }
             for u in v["result"].as_array().cloned().unwrap_or_default() {
                 offset = offset.max(u["update_id"].as_i64().unwrap_or(0) + 1);
                 let m = &u["message"];
@@ -137,11 +162,13 @@ pub fn link(app: AppHandle, shared: Arc<Shared>, token: &str) -> Result<(), Stri
                     if let Some(a) = crate::hover::app() {
                         crate::hover::account_changed(&a);
                     }
+                    done(json!({ "linked": true }));
                     return;
                 }
             }
         }
         crate::ui::pill(&app, "error", "Telegram wasn't linked: no /start came from your bot. Try Link again.".to_string(), 0);
+        done(json!({ "error": "No /start came from your bot in 10 minutes. Paste the token and press Link again, then send /start." }));
     });
     Ok(())
 }
