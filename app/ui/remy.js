@@ -148,6 +148,8 @@
     if (p.on) { S.step = p.text && p.text !== 'Listening…' ? '"' + p.text + '"' : ''; if (S.act !== 'working') setAct('listening'); if (S.view === 'mini') hint('Listening…', false, 3000); }
     else if (S.act === 'listening') setAct('idle');
   });
+  // Learn mode: a red dot on Remy while your clicks are being noted.
+  on('teach', (p) => { $('buddy').classList.toggle('teaching', !!(p && p.on)); });
   on('halt', () => { if (S.act !== 'idle') { S.step = 'Stopped.'; setAct('idle'); hint('Stopped.', false, 2500); } });
   on('notice', (p) => hint(p.message, p.error, 6000));
   on('account', (a) => { S.account = a || {}; paint(); });

@@ -15,10 +15,24 @@ use tauri::AppHandle;
 /// benchmark's columns.
 static LAST_ROUTE: std::sync::Mutex<(String, u64)> = std::sync::Mutex::new((String::new(), 0));
 
+/// When a request last acted on a web page, so "search Burna Boy" said after "open YouTube" still
+/// searches that YouTube tab when Tandem's own window has taken the focus in between.
+static WEB_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
 fn set_route(route: &str, ai_ms: u64) {
     if let Ok(mut g) = LAST_ROUTE.lock() {
         *g = (route.to_string(), ai_ms);
     }
+    if matches!(route, "url" | "tabs" | "browser_search" | "direct" | "here_search") {
+        if let Ok(mut g) = WEB_AT.lock() {
+            *g = Some(std::time::Instant::now());
+        }
+    }
+}
+
+/// A web page was worked on in the last three minutes.
+fn web_recent() -> bool {
+    WEB_AT.lock().ok().and_then(|g| *g).is_some_and(|t| t.elapsed().as_secs() <= 180)
 }
 
 /// The route of the last job and its AI plan time, cleared by `clear_route`.
@@ -350,6 +364,22 @@ fn job_inner(
     if text.is_empty() || shared.cancelled(run_id) {
         return Ok(None);
     }
+    // Learn mode: "teach me" / "stop teaching", and "this is split" names the button clicked last.
+    if let Some(reply) = crate::teach::command(&text).or_else(|| crate::teach::label_command(&text)) {
+        set_route("teach", 0);
+        crate::hover::teach_changed(app, shared);
+        shared.talk_push(format!("Person: {text}"));
+        shared.talk_push(format!("Tandem: {reply}"));
+        return Ok(Some(reply));
+    }
+    // "Shut down my PC" (asks first), "restart the computer", "lock my PC", "put my laptop to sleep":
+    // through Windows itself, never by pressing keys in the app in front.
+    if let Some(reply) = crate::fast::power(&text) {
+        set_route("power", 0);
+        shared.talk_push(format!("Person: {text}"));
+        shared.talk_push(format!("Tandem: {reply}"));
+        return Ok(Some(reply));
+    }
     // "Start listening" / "stop listening": always-on listening (ears.rs).
     if let Some(reply) = crate::ears::resume_command(app, &text) {
         return Ok(Some(reply));
@@ -393,7 +423,14 @@ fn job_inner(
     // "Search burna boy" while you are on YouTube: searched right there, on that site, in the same
     // tab. A follow-up acts where you are; it never opens Google in a new tab.
     if let Some(q) = crate::web::bare_search(&text) {
-        if let Some(tab) = crate::chrome_debug::tab_in(shared.foreground.load(Ordering::SeqCst)) {
+        // A follow-up goes where the last request worked: the tab in front, or, when Tandem's own
+        // window (or nothing) is in front, or a browser is in front and the last request was on the
+        // web a moment ago, the Chrome tab used last. A request that names another site starts fresh instead.
+        let fg = shared.foreground.load(Ordering::SeqCst);
+        let browser_front = crate::input::info(fg).is_some_and(|w| crate::input::is_browser_title(&w.title));
+        let follow_on = fg == 0 || crate::input::is_own(fg) || (web_recent() && browser_front);
+        let tab = crate::chrome_debug::tab_in(fg).or_else(|| if follow_on { crate::chrome_debug::front_tab() } else { None });
+        if let Some(tab) = tab {
             let hit = crate::web::search_on_host(&tab.host(), &q).or_else(|| crate::web::google_hit(&q));
             if let Some(hit) = hit {
                 if crate::chrome_debug::navigate(&tab, &hit.url).is_ok() {
@@ -496,6 +533,13 @@ fn job_inner(
         if let Some(msg) = crate::macros::teach(fg_now, &text).or_else(|| crate::macros::run(fg_now, &text)) {
             set_route("macro", 0);
             crate::metrics::write("fast", serde_json::json!({ "route": "macro", "said": text.chars().take(80).collect::<String>() }));
+            shared.talk_push(format!("Tandem: {msg}"));
+            return Ok(Some(msg));
+        }
+        // A button the person showed Tandem in learn mode: "click split", or the name they gave it.
+        if let Some(msg) = crate::teach::click_command(fg_now, &text) {
+            set_route("taught", 0);
+            crate::metrics::write("fast", serde_json::json!({ "route": "taught" }));
             shared.talk_push(format!("Tandem: {msg}"));
             return Ok(Some(msg));
         }
