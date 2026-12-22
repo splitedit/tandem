@@ -25,6 +25,7 @@
 // app runs Claude Code or Codex on your PC, signed in with your plan, and sends the request again with
 // the answers in __llm_answers, which are used in order.
 const { AsyncLocalStorage } = require('async_hooks');
+const meter = require('./_meter');
 const clientLlm = new AsyncLocalStorage();
 
 function clientAnswer(opts) {
@@ -81,6 +82,20 @@ async function allowed(req, res, opts) {
     return false;
   }
   req.tandem = { user: who.user, plan: who.plan };
+  // Count what this request costs (AI calls, speech, lookups) and add it to the person's day just
+  // before the answer goes out (a serverless function may stop as soon as it has answered).
+  const m = meter.start();
+  const end = res.end.bind(res);
+  let ended = false;
+  res.end = (...a) => {
+    if (ended) return res;
+    ended = true;
+    if (m.cost > 0) {
+      require('./_auth').addCost(who.user, m.cost).catch((e) => console.log('USAGE_SAVE_FAILED ' + ((e && e.message) || e))).finally(() => end(...a));
+      return res;
+    }
+    return end(...a);
+  };
   return true;
 }
 
@@ -230,8 +245,31 @@ function firstObject(text) {
 
 // Like post(), but streamed: the answer is read as it is written and the call is cut off the moment
 // the JSON object is complete, so nothing waits for the model to wind down. Returns the raw text.
+// How much text (and how many pictures) a request sends, for estimating what a streamed call cost.
+function sentSize(body) {
+  let chars = 0, images = 0;
+  const walk = (v) => {
+    if (typeof v === 'string') chars += v.length;
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') {
+      if (v.type === 'image' || v.type === 'image_url') { images++; return; }
+      Object.values(v).forEach(walk);
+    }
+  };
+  walk(body.system);
+  walk(body.messages);
+  return { chars, images };
+}
+
 async function postStream(url, headers, body, ms, model, anthropic) {
   const t0 = Date.now();
+  const sent = sentSize(body);
+  let charged = false;
+  const charge = (outText) => {
+    if (charged) return;
+    charged = true;
+    meter.estimate(model, sent.chars, String(outText || '').length, sent.images);
+  };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   let r;
@@ -275,6 +313,7 @@ async function postStream(url, headers, body, ms, model, anthropic) {
       }
       const obj = firstObject(out);
       if (obj) {
+        charge(out);
         ctl.abort();
         console.log('LLM_STREAM ' + JSON.stringify({ model, ms: Date.now() - t0, chars: obj.length, early: true }));
         return { raw: obj, finish: 'json_complete' };
@@ -288,6 +327,7 @@ async function postStream(url, headers, body, ms, model, anthropic) {
   } finally {
     clearTimeout(timer);
   }
+  charge(out);
   return { raw: out, finish };
 }
 
@@ -298,6 +338,8 @@ function logUsage(model, j, ms) {
   try {
     const u = j && j.usage;
     if (!u) return;
+    meter.tokens(model, u.prompt_tokens != null ? u.prompt_tokens : (u.input_tokens || 0) + (u.cache_read_input_tokens || 0),
+      u.completion_tokens != null ? u.completion_tokens : u.output_tokens, u.prompt_cache_hit_tokens || u.cache_read_input_tokens || 0);
     console.log('LLM_USAGE ' + JSON.stringify({
       model,
       ms,

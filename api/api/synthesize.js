@@ -10,9 +10,15 @@ module.exports = async (req, res) => {
   try {
     const b = await readJson(req);
     // {op: "research", topic, mode}: the server searches, reads and writes it in one go.
-    if (b.op === 'research') return send(res, 200, await serverResearch(b.topic, b.mode));
+    if (b.op === 'research') {
+      require('./_meter').flat('research', 3);
+      return send(res, 200, await serverResearch(b.topic, b.mode));
+    }
     send(res, 200, await writeSummary(b.topic, b.mode, b.sources));
   } catch (e) {
     send(res, 500, { error: String(e.message || e) });
   }
 };
+
+// Count what this route costs (see _meter.js).
+module.exports = require('./_meter').wrap(module.exports);
