@@ -13,7 +13,25 @@ env:
   TANDEM_API_BASE: ${{ vars.TANDEM_API_BASE || 'https://trytandem.vercel.app' }}
 
 jobs:
+  # On main, the release is made first and every build job adds its installers to it (the repo's
+  # Actions artifact storage is full, so nothing goes through artifacts). On the branch the jobs
+  # only build.
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Make the release for this build
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mac-linux-build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Tandem for Mac and Linux, build ${{ github.run_number }}
+          body: Tandem for Macs (Apple silicon and Intel) and Linux (AppImage and .deb).
+          prerelease: true
+
   mac:
+    needs: [release]
+    if: ${{ !cancelled() && needs.release.result != 'failure' }}
     # Apple silicon runner; the Intel build is cross-compiled on it.
     runs-on: macos-latest
     strategy:
@@ -39,16 +57,19 @@ jobs:
       - name: Build the public app (.dmg)
         working-directory: app
         run: npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }} --bundles dmg
-      - uses: actions/upload-artifact@v4
+      - name: Add the .dmg to the release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
         with:
-          name: mac-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
-          if-no-files-found: error
-          retention-days: 7
+          tag_name: mac-linux-build-${{ github.run_number }}
+          fail_on_unmatched_files: true
+          files: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
 
   linux:
-    # The oldest supported Ubuntu, so the app runs on as many distributions as possible.
-    runs-on: ubuntu-22.04
+    needs: [release]
+    if: ${{ !cancelled() && needs.release.result != 'failure' }}
+    # Ubuntu 24.04: the screenshot library's Wayland part needs its newer PipeWire.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: System libraries
@@ -69,14 +90,15 @@ jobs:
       - name: Build the public app (AppImage and .deb)
         working-directory: app
         run: npx --yes @tauri-apps/cli@^2 build --bundles appimage,deb
-      - uses: actions/upload-artifact@v4
+      - name: Add the AppImage and .deb to the release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
         with:
-          name: linux
-          path: |
+          tag_name: mac-linux-build-${{ github.run_number }}
+          fail_on_unmatched_files: true
+          files: |
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/deb/*.deb
-          if-no-files-found: error
-          retention-days: 7
 
   # Only on the branch: the Windows app still compiles with the shared changes (the Windows
   # workflow itself only runs on main, where it publishes).
@@ -92,27 +114,3 @@ jobs:
         run: ./scripts/fetch-helpers.ps1
       - name: Check the Windows app compiles
         run: cargo check -p tandem --release
-
-  publish:
-    # Every push to main publishes the installers as a GitHub Release; the website's download
-    # page (/api/download?os=...) serves the newest of each.
-    if: github.ref == 'refs/heads/main'
-    needs: [mac, linux]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - run: ls -l dist
-      - name: Publish the Mac and Linux installers as a GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: mac-linux-build-${{ github.run_number }}
-          name: Tandem for Mac and Linux, build ${{ github.run_number }}
-          prerelease: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/*.dmg
-            dist/*.AppImage
-            dist/*.deb
