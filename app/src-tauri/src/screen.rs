@@ -112,6 +112,29 @@ pub fn capture_grid(point: Option<(i32, i32)>) -> Result<(String, f64, (i32, i32
     Ok((base64::engine::general_purpose::STANDARD.encode(out), scale, origin, grid))
 }
 
+/// A tiny brightness picture (8x8) of the 24x24 pixels around a point: enough to tell later whether the
+/// same button is still drawn there, too small to show anything private. Used by learn mode (teach.rs).
+#[cfg(windows)]
+pub fn patch_at(x: i32, y: i32) -> Option<Vec<u8>> {
+    use image::imageops::FilterType;
+    let m = xcap::Monitor::from_point(x, y).ok()?;
+    let (ox, oy) = (m.x().unwrap_or(0), m.y().unwrap_or(0));
+    let img = m.capture_image().ok()?;
+    let (w, h) = img.dimensions();
+    let (cx, cy) = (x - ox, y - oy);
+    if cx < 12 || cy < 12 || cx + 12 > w as i32 || cy + 12 > h as i32 {
+        return None;
+    }
+    let crop = image::imageops::crop_imm(&img, (cx - 12) as u32, (cy - 12) as u32, 24, 24).to_image();
+    let small = image::imageops::resize(&crop, 8, 8, FilterType::Triangle);
+    Some(small.pixels().map(|p| ((u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000) as u8).collect())
+}
+
+#[cfg(not(windows))]
+pub fn patch_at(_x: i32, _y: i32) -> Option<Vec<u8>> {
+    None
+}
+
 /// Only the coarse brightness grid of the display that holds `point`: no picture is encoded, so it
 /// is cheap enough to take every 100 ms while waiting for the screen to react to a click.
 #[cfg(windows)]

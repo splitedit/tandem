@@ -54,3 +54,8 @@ body{position:relative;user-select:none}
 .sugg{margin-top:10px;background:#1A191A;box-shadow:0 0 0 1px #474547;padding:6px}
 .sugg button{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:none;border:0;color:#D8D4CE;font:600 14px 'Schibsted Grotesk',sans-serif;padding:9px 10px;cursor:pointer}
 .sugg button:hover,.sugg button.sel{background:#2C2B2C;color:#F2EFEA}.sugg .k{margin-left:auto}
+
+/* Learn mode: a red dot while your clicks are being noted */
+.buddy.teaching::after{content:'';position:absolute;left:-4px;top:-4px;width:12px;height:12px;background:#E5484D;box-shadow:0 0 0 2px #111011;animation:recdot 1.2s steps(1) infinite}
+@keyframes recdot{50%{opacity:.35}}
+@media (prefers-reduced-motion: reduce){.buddy.teaching::after{animation:none}}

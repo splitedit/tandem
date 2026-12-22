@@ -62,7 +62,8 @@ fn default_prefs() -> Value {
     // starts, so each one the app saves must be here, or it is forgotten on restart.
     if let Some(p) = v.as_object_mut() {
         for (k, d) in [("setup_done", json!(false)), ("eats", json!([])), ("heard_from", json!("")), ("language", json!("auto")),
-            ("talk_back", json!(true)), ("hold_to_talk", json!(true)), ("remy_voice", json!("")), ("log", json!(false))] {
+            ("talk_back", json!(true)), ("hold_to_talk", json!(true)), ("remy_voice", json!("")), ("log", json!(false)),
+            ("fast_mouse", json!(false))] {
             p.insert(k.to_string(), d);
         }
     }
@@ -219,6 +220,7 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// Shows or hides what only works after setup: floating Remy and the cursor overlay.
 pub fn apply_ready(app: &AppHandle) {
+    crate::input::FAST_MOUSE.store(with(|s| s.prefs["fast_mouse"].as_bool().unwrap_or(false)), Ordering::Relaxed);
     let ok = ready();
     if ok == SHOWN.load(Ordering::SeqCst) {
         return;
@@ -415,7 +417,7 @@ fn snapshot(_shared: &Shared) -> Value {
             "tab_batches": true, "displays": true, "window_actions": true, "system_commands": true,
             "grok_composer": false, "credential_store": true, "global_shortcut": true},
         "isolated_profile": false, "smoke": false, "voice_active": !crate::ears::paused(),
-        "account": crate::auth::account(), "chrome_fast": crate::chrome_debug::fast_ready(), "chrome_dir": crate::chrome_debug::folder(),
+        "account": crate::auth::account(), "chrome_fast": crate::chrome_debug::fast_ready(), "chrome_dir": crate::chrome_debug::folder(), "teaching": crate::teach::active(),
         "telegram": crate::telegram::linked(), "version": env!("CARGO_PKG_VERSION"),
     })
 }
@@ -963,6 +965,13 @@ pub fn set_voice(app: &AppHandle, shared: &Arc<Shared>, choice: &str) {
     prefs_changed(app, shared);
 }
 
+/// Learn mode went on or off (from Settings or by voice): the floating Remy shows a red dot while
+/// it is on, and Settings shows Stop or Start.
+pub fn teach_changed(app: &AppHandle, shared: &Shared) {
+    desk(app, "widget", "teach", json!({ "on": crate::teach::active() }));
+    both(app, "settings", snapshot(shared));
+}
+
 fn prefs_changed(app: &AppHandle, shared: &Shared) {
     save();
     apply_ready(app);
@@ -1078,10 +1087,10 @@ pub async fn control(
             with(|s| {
                 if let Some(p) = s.prefs.as_object_mut() {
                     let keys: &[&str] = if cfg!(feature = "admin") {
-                        &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model", "reflex"]
+                        &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "claude_model", "codex_model", "reflex", "fast_mouse"]
                     } else {
                         &["screen", "incognito_shield", "pixels", "thumbnails", "display_name", "timezone", "onboarded", "reflex",
-                          "setup_done", "eats", "heard_from", "language", "talk_back", "hold_to_talk", "remy_voice", "mic", "log"]
+                          "setup_done", "eats", "heard_from", "language", "talk_back", "hold_to_talk", "remy_voice", "mic", "log", "fast_mouse"]
                     };
                     for k in keys.iter().copied() {
                         if let Some(v) = draft.get(k) {
@@ -1101,6 +1110,22 @@ pub async fn control(
             });
             prefs_changed(&app, &shared);
             ok
+        }
+        // A short line Remy says aloud on the setup screens (after signing in; talk_back is respected).
+        "say" => {
+            let text: String = data["text"].as_str().unwrap_or("").chars().take(200).collect();
+            if !text.trim().is_empty() && crate::auth::signed_in() {
+                crate::speak::say(&shared.cfg, &text);
+            }
+            ok
+        }
+        // Learn mode (teach.rs): on while the person clicks through an app; not kept across restarts.
+        "teach" => {
+            let on = data["on"].as_bool().unwrap_or(!crate::teach::active());
+            let said = crate::teach::set(on);
+            crate::ui::pill(&app, if on { "agents" } else { "done" }, &said, if on { 1 } else { 0 });
+            teach_changed(&app, &shared);
+            Ok(json!({ "on": crate::teach::active(), "said": said }))
         }
         "ears_toggle" => {
             if crate::talk::active() {

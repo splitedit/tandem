@@ -355,6 +355,7 @@ pub fn run(
     let mut errs = 0usize;
     let mut stuck_key = String::new();
     let mut stuck_n = 0usize;
+    let mut cycle = tools::Cycle::default();
     let mut asks_in_row = 0usize;
     // The box the agent last typed into or clicked, so Enter there can be checked like a Send button.
     let mut last_box = String::new();
@@ -464,6 +465,12 @@ pub fn run(
         }
         if stuck_n >= 3 && !matches!(kind, "done" | "fail" | "ask" | "wait") {
             history.push(format!("{}. REFUSED: \"{label}\" again would change nothing (tried {stuck_n} times). Do something else.", step_no + 1));
+            continue;
+        }
+        // The same move made again and again from the same page (it opens, then closes, the same thing).
+        if matches!(kind, "click" | "toggle" | "press") && cycle.repeat(tools::screen_key(&tree), &stuck_key) {
+            crate::live::note(&format!("{name}: refused a flip-flop move: {label}"));
+            history.push(tools::cycle_note(step_no + 1, &label));
             continue;
         }
         // Buy, Pay, Send, Delete and the like always wait for the person's OK, whatever the AI said.
@@ -629,7 +636,68 @@ pub fn run(
             other => Err(format!("{other} is not a move the browser driver knows")),
         };
         rec.finish(res.as_ref().err().cloned());
-        if res.is_ok() && !action.risky && !matches!(kind, "ask" | "lookup" | "wait" | "back") {
+        // Follow-up moves the AI was sure of run straight away with no new look: type into the same
+        // box, press keys on the page (click the search box, type, press enter: one AI call, not three).
+        // A key that could send waits for its own move.
+        let mut res = res;
+        let mut then_failed = false;
+        if res.is_ok() && !action.risky && !action.then.is_empty() && matches!(kind, "click" | "focus" | "type" | "set") && !r.is_empty() {
+            for t in action.then.iter().take(3) {
+                if shared.cancelled(run_id) {
+                    return Err("stopped".into());
+                }
+                let step: Result<String, String> = match t.kind.as_str() {
+                    "type" => {
+                        let raw = t.text.clone().or(t.value.clone()).unwrap_or_default();
+                        match fill_text(&raw, spec) {
+                            Err(e) => Err(e),
+                            Ok((text, secret)) => {
+                                let n = text.chars().count();
+                                sess.cmd(&["type".to_string(), r.clone(), "--".into(), text], 60)
+                                    .map(|_| if secret { "typed a saved secret".to_string() } else { format!("typed {n} characters") })
+                            }
+                        }
+                    }
+                    "press" | "key" => {
+                        let keys = t.keys.clone().or(t.text.clone()).unwrap_or_default();
+                        if keys.trim().is_empty() {
+                            continue;
+                        }
+                        if tools::enter_sends(&keys, &el) {
+                            history.push(format!("{}. a follow-up {keys} was held back: it may send. Do it as its own move, risky with a question", step_no + 1));
+                            then_failed = true;
+                            break;
+                        }
+                        let mut out = Ok(format!("pressed {keys}"));
+                        for k in keys.split_whitespace() {
+                            if chrome_key(k) != ChromeKey::Page {
+                                out = Err(format!("{k} is not a key for the page"));
+                                break;
+                            }
+                            if let Err(e) = sess.cmd(&["press".to_string(), browser_key(k)], 30) {
+                                out = Err(e);
+                                break;
+                            }
+                        }
+                        out
+                    }
+                    _ => continue,
+                };
+                match step {
+                    Ok(said) => {
+                        if let Ok(m) = res.as_mut() {
+                            m.push_str(&format!(", then {said}"));
+                        }
+                    }
+                    Err(e) => {
+                        then_failed = true;
+                        history.push(format!("{}. a follow-up move failed: {}", step_no + 1, tools::short(&e, 160)));
+                        break;
+                    }
+                }
+            }
+        }
+        if res.is_ok() && !action.risky && !then_failed && !matches!(kind, "ask" | "lookup" | "wait" | "back") {
             finish_after = action.finish.clone().filter(|f| !f.trim().is_empty());
         }
         match res {

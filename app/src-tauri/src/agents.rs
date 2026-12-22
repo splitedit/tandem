@@ -2658,6 +2658,7 @@ fn agent_inner(
     let mut stuck_move = String::new();
     let mut stuck_at: Option<(i32, i32)> = None;
     let mut stuck_n: usize = 0;
+    let mut cycle = crate::tools::Cycle::default();
     // Questions to the person in a row (looking and waiting between them don't count), and the last
     // answer. The third question in a row is not shown: the answer already given stands. The sixth
     // stops the agent, in unlimited mode too.
@@ -2793,7 +2794,10 @@ fn agent_inner(
         // it off, only when the labels aren't enough to act: the AI asked to look, the window gave
         // almost no labels, or it is drawn by hand (a canvas such as Paint).
         let needed = look_next || canvas || last_point_click || (step_no > 0 && last_nodes < 15);
-        let routine = crate::hover::pixels() && (step_no == 0 || ((!browser && !rich) || last_nodes < 40));
+        // Routine pictures only on the first step and when the controls list is thin. Apps drawn on a
+        // canvas still get one every step (needed), and the AI can always ask to look.
+        let routine = crate::hover::pixels() && (step_no == 0 || last_nodes < 40);
+        let _ = (browser, rich);
         let want_shot = brain::server_vision() && (needed || routine);
         let (snap, shot_result) = std::thread::scope(|sc| {
             // The display the agent's window is on, so clicks are right on a second monitor too.
@@ -3285,6 +3289,12 @@ fn agent_inner(
                     "REFUSED: you tried this exact move ({what}) {stuck_n} times and nothing changed on screen, so it was NOT made. Do something different: look at the screenshot, use another control, scroll, or pick another result or source. Trying it {} more time(s) will stop the task.",
                     6 - stuck_n
                 ));
+                continue;
+            }
+            // The same move made again and again from the same screen (it opens, then closes, the same thing).
+            if matches!(action.kind.as_str(), "click" | "invoke" | "toggle" | "press" | "double_click") && cycle.repeat(fp, &stuck_move) {
+                crate::live::note(&format!("{name}: refused a flip-flop move: {what}"));
+                history.push(crate::tools::cycle_note(step_no + 1, &what));
                 continue;
             }
         }

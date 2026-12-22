@@ -166,6 +166,12 @@ pub fn first_visit(shared: &Arc<Shared>, win: &WinInfo) -> Option<String> {
 /// Puts what Tandem knows about the app in this window into the agent's history, once per run
 /// (learning it first on a first visit). Browsers are left out: their pages change, not their menus.
 pub fn give(shared: &Arc<Shared>, win: &WinInfo, history: &mut Vec<String>) {
+    // Buttons the person showed Tandem in learn mode (teach.rs), with where they are now.
+    if !history.iter().any(|h| h.starts_with("(Buttons the person showed")) {
+        if let Some(n) = crate::teach::notes_for(win) {
+            history.push(n);
+        }
+    }
     const MARK: &str = "(What this app offers, learned";
     if input::is_browser_title(&win.title) || history.iter().any(|h| h.starts_with(MARK)) {
         return;

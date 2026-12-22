@@ -46,6 +46,71 @@ pub fn is_negation(c: &str) -> bool {
             .any(|p| n.starts_with(p))
 }
 
+/// A shut down or restart Remy asked about and is waiting on a yes for, with when it was asked.
+static POWER_ASKED: std::sync::Mutex<Option<(&'static str, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// "shut down my PC", "restart the computer", "put my laptop to sleep", "lock my PC": done through
+/// Windows itself, never by pressing keys in whatever app is in front. Shutting down and restarting
+/// ask first ("say yes"), and apps with unsaved work can still stop Windows and ask you.
+pub fn power(text: &str) -> Option<String> {
+    let mut n = norm(text);
+    for lead in ["hey remy ", "remy ", "hey tandem ", "tandem ", "please ", "can you ", "could you "] {
+        if let Some(r) = n.strip_prefix(lead) {
+            n = r.to_string();
+        }
+    }
+    let n = n.trim_end_matches(" please").trim().to_string();
+    let asked = POWER_ASKED.lock().ok().and_then(|mut g| {
+        let v = *g;
+        *g = None;
+        v
+    });
+    if let Some((what, at)) = asked.filter(|(_, at)| at.elapsed().as_secs() <= 45) {
+        let _ = at;
+        let yes = matches!(n.as_str(), "yes" | "yeah" | "yep" | "yes please" | "do it" | "go ahead" | "confirm" | "sure" | "ok" | "okay")
+            || n == format!("yes {}", if what == "shutdown" { "shut down" } else { "restart" });
+        if yes {
+            let args = if what == "shutdown" { "/s /t 0" } else { "/r /t 0" };
+            return Some(match crate::shell::open("shutdown.exe", args) {
+                Ok(()) => (if what == "shutdown" { "Shutting down your PC." } else { "Restarting your PC." }).to_string(),
+                Err(e) => format!("Windows didn't let me: {e}"),
+            });
+        }
+        if matches!(n.as_str(), "no" | "nope" | "cancel" | "don't" | "dont" | "never mind" | "nevermind" | "stop") {
+            return Some("Okay, I won't.".into());
+        }
+    }
+    let pc = [" pc", " computer", " laptop", " machine"]
+        .iter()
+        .any(|w| format!(" {n}").contains(w));
+    let has = |ws: &[&str]| ws.iter().any(|w| format!(" {n} ").contains(&format!(" {w} ")));
+    if pc && has(&["shut down", "shutdown", "turn off", "power off", "switch off", "power down"]) {
+        if let Ok(mut g) = POWER_ASKED.lock() {
+            *g = Some(("shutdown", std::time::Instant::now()));
+        }
+        return Some("Shut down your PC? Save your work first. Say yes to go ahead.".into());
+    }
+    if pc && has(&["restart", "reboot"]) {
+        if let Ok(mut g) = POWER_ASKED.lock() {
+            *g = Some(("restart", std::time::Instant::now()));
+        }
+        return Some("Restart your PC? Save your work first. Say yes to go ahead.".into());
+    }
+    if pc && has(&["sleep"]) {
+        return Some(match crate::shell::open("rundll32.exe", "powrprof.dll,SetSuspendState 0,1,0") {
+            Ok(()) => "Putting your PC to sleep.".into(),
+            Err(e) => format!("Windows didn't let me: {e}"),
+        });
+    }
+    if (pc || has(&["screen"])) && has(&["lock"]) {
+        return Some(match crate::shell::open("rundll32.exe", "user32.dll,LockWorkStation") {
+            Ok(()) => "Locked.".into(),
+            Err(e) => format!("Windows didn't let me: {e}"),
+        });
+    }
+    None
+}
+
 /// "close all apps", "close all running apps", "close everything": every app window on the screen
 /// gets Alt+F4, as if you pressed it in each, so anything unsaved still asks first. Tandem's own
 /// windows and the desktop and taskbar are left alone.
@@ -316,6 +381,18 @@ pub fn describe(cmd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_words() {
+        assert!(super::power("shut down my pc").unwrap().contains("Say yes"));
+        assert!(super::power("restart chrome").is_none());
+        assert!(super::power("turn off the lights").is_none());
+        assert!(super::power("restart the computer").unwrap().contains("Say yes"));
+        assert_eq!(super::power("no").as_deref(), Some("Okay, I won't."));
+        assert!(super::power("yes").is_none());
+        assert!(super::power("turn off windows defender").is_none());
+        assert!(super::power("lock my pc").is_some() || cfg!(not(windows)));
+    }
 
     #[test]
     fn stop_and_negation() {

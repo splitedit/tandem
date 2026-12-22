@@ -16,15 +16,224 @@ pub struct Macro {
     pub keys: String,
 }
 
+/// Shortcuts that come built in, per app. `app` is matched against the window title in lower case,
+/// so " - word" means a title ending in "- Word". Only actions that are safe and easy to undo are
+/// here: nothing that sends, deletes files or closes anything.
+const PACKS: &[(&str, &[(&[&str], &str)])] = &[
+    // YouTube first, so "full screen" on a YouTube page means the video, not the browser.
+    ("youtube", &[
+        (&["pause", "play", "pause the video", "play the video", "pause it", "resume"], "k"),
+        (&["mute", "unmute", "mute the video"], "m"),
+        (&["full screen", "fullscreen", "exit full screen"], "f"),
+        (&["skip ahead", "forward 10 seconds", "skip forward", "fast forward"], "l"),
+        (&["rewind", "back 10 seconds", "go back 10 seconds", "skip back"], "j"),
+        (&["next video", "play the next video", "skip this video"], "shift+n"),
+        (&["captions", "subtitles", "turn on captions", "turn off captions", "turn on subtitles"], "c"),
+        (&["speed up", "play faster", "faster"], "shift+period"),
+        (&["slow down", "play slower", "slower"], "shift+comma"),
+        (&["theater mode", "theatre mode"], "t"),
+    ]),
+    ("google chrome", BROWSER),
+    ("edge", BROWSER),
+    ("mozilla firefox", BROWSER),
+    ("capcut", &[
+        (&["play", "pause", "play it", "stop playback", "play pause"], "space"),
+        (&["split", "split here", "split the clip", "split clip", "cut here", "cut the clip here"], "ctrl+b"),
+        (&["undo", "undo that"], "ctrl+z"),
+        (&["redo", "redo that"], "ctrl+shift+z"),
+        (&["trim left", "delete left", "trim the start"], "q"),
+        (&["trim right", "delete right", "trim the end"], "w"),
+        (&["add a marker", "add marker", "marker", "mark this"], "m"),
+        (&["export", "export the video", "export this"], "ctrl+e"),
+        (&["zoom in", "zoom in the timeline"], "ctrl+equal"),
+        (&["zoom out", "zoom out the timeline"], "ctrl+minus"),
+        (&["delete the clip", "delete clip", "delete this clip"], "delete"),
+        (&["copy", "copy the clip"], "ctrl+c"),
+        (&["paste", "paste the clip"], "ctrl+v"),
+        (&["select all", "select everything"], "ctrl+a"),
+        (&["next frame", "one frame forward"], "right"),
+        (&["previous frame", "one frame back"], "left"),
+    ]),
+    ("premiere pro", &[
+        (&["undo", "undo that"], "ctrl+z"),
+        (&["redo", "redo that"], "ctrl+shift+z"),
+        (&["save", "save the project"], "ctrl+s"),
+        (&["zoom in", "zoom in the timeline"], "equal"),
+        (&["zoom out", "zoom out the timeline"], "minus"),
+        (&["selection tool", "select tool"], "v"),
+        (&["razor tool", "blade tool"], "c"),
+        (&["next edit", "go to the next cut"], "down"),
+        (&["previous edit", "go to the previous cut"], "up"),
+    ]),
+    ("photoshop", &[
+        (&["undo", "undo that"], "ctrl+z"),
+        (&["redo", "redo that"], "ctrl+shift+z"),
+        (&["save", "save it"], "ctrl+s"),
+        (&["zoom in"], "ctrl+equal"),
+        (&["zoom out"], "ctrl+minus"),
+        (&["fit on screen", "fit to screen"], "ctrl+0"),
+        (&["deselect", "select none"], "ctrl+d"),
+        (&["select all"], "ctrl+a"),
+        (&["free transform", "transform"], "ctrl+t"),
+        (&["duplicate layer", "duplicate the layer"], "ctrl+j"),
+        (&["merge down", "merge layers"], "ctrl+e"),
+        (&["invert", "invert colors", "invert colours"], "ctrl+i"),
+        (&["brush", "brush tool"], "b"),
+        (&["move tool"], "v"),
+        (&["eraser", "eraser tool"], "e"),
+        (&["crop", "crop tool"], "c"),
+        (&["text tool", "type tool"], "t"),
+        (&["bigger brush", "brush bigger"], "bracketright"),
+        (&["smaller brush", "brush smaller"], "bracketleft"),
+    ]),
+    ("vlc media player", &[
+        (&["play", "pause", "play pause"], "space"),
+        (&["full screen", "fullscreen"], "f"),
+        (&["mute", "unmute"], "m"),
+        (&["volume up", "louder"], "ctrl+up"),
+        (&["volume down", "quieter"], "ctrl+down"),
+        (&["skip ahead", "forward 10 seconds", "fast forward"], "alt+right"),
+        (&["rewind", "back 10 seconds", "skip back"], "alt+left"),
+        (&["faster", "speed up"], "bracketright"),
+        (&["slower", "slow down"], "bracketleft"),
+        (&["next", "next video", "next song"], "n"),
+        (&["previous", "previous video", "previous song"], "p"),
+        (&["subtitles", "captions"], "v"),
+    ]),
+    ("visual studio code", &[
+        (&["save", "save the file"], "ctrl+s"),
+        (&["command palette"], "ctrl+shift+p"),
+        (&["quick open", "open a file"], "ctrl+p"),
+        (&["toggle terminal", "open the terminal", "show the terminal"], "ctrl+backquote"),
+        (&["toggle sidebar", "hide the sidebar", "show the sidebar"], "ctrl+b"),
+        (&["find"], "ctrl+f"),
+        (&["search in files", "search everywhere"], "ctrl+shift+f"),
+        (&["comment this line", "comment out", "toggle comment"], "ctrl+slash"),
+        (&["format document", "format the file"], "shift+alt+f"),
+        (&["go to line"], "ctrl+g"),
+        (&["undo"], "ctrl+z"),
+        (&["redo"], "ctrl+y"),
+        (&["zoom in"], "ctrl+equal"),
+        (&["zoom out"], "ctrl+minus"),
+    ]),
+    (" - word", &[
+        (&["bold", "make it bold"], "ctrl+b"),
+        (&["italic", "make it italic"], "ctrl+i"),
+        (&["underline", "underline it"], "ctrl+u"),
+        (&["center it", "centre it", "align center", "align centre"], "ctrl+e"),
+        (&["align left"], "ctrl+l"),
+        (&["align right"], "ctrl+r"),
+        (&["justify", "justify it"], "ctrl+j"),
+        (&["page break", "new page"], "ctrl+enter"),
+        (&["bigger font", "increase the font size", "make the text bigger"], "ctrl+shift+period"),
+        (&["smaller font", "decrease the font size", "make the text smaller"], "ctrl+shift+comma"),
+        (&["find and replace", "replace"], "ctrl+h"),
+        (&["new document"], "ctrl+n"),
+    ]),
+    (" - excel", &[
+        (&["autosum", "sum"], "alt+equal"),
+        (&["new sheet", "add a sheet"], "shift+f11"),
+        (&["bold", "make it bold"], "ctrl+b"),
+        (&["italic"], "ctrl+i"),
+        (&["underline"], "ctrl+u"),
+        (&["find and replace", "replace"], "ctrl+h"),
+        (&["new workbook"], "ctrl+n"),
+    ]),
+    (" - powerpoint", &[
+        (&["new slide", "add a slide"], "ctrl+m"),
+        (&["duplicate slide", "duplicate the slide"], "ctrl+d"),
+        (&["start the slideshow", "start slideshow", "start the presentation", "present"], "f5"),
+        (&["present from here", "present from this slide"], "shift+f5"),
+        (&["bold", "make it bold"], "ctrl+b"),
+        (&["italic"], "ctrl+i"),
+        (&["underline"], "ctrl+u"),
+    ]),
+    (" - notepad", &[
+        (&["new tab"], "ctrl+t"),
+        (&["zoom in", "bigger text"], "ctrl+equal"),
+        (&["zoom out", "smaller text"], "ctrl+minus"),
+        (&["reset zoom"], "ctrl+0"),
+        (&["find and replace", "replace"], "ctrl+h"),
+    ]),
+    (" - paint", &[
+        (&["zoom in"], "ctrl+pageup"),
+        (&["zoom out"], "ctrl+pagedown"),
+        (&["redo", "redo that"], "ctrl+y"),
+    ]),
+];
+
+/// The same keys in Chrome, Edge and Firefox. Only page-level actions, nothing that closes.
+const BROWSER: &[(&[&str], &str)] = &[
+    (&["new tab", "open a new tab"], "ctrl+t"),
+    (&["reopen closed tab", "reopen the tab", "reopen the last tab", "bring back the tab"], "ctrl+shift+t"),
+    (&["next tab", "switch tab"], "ctrl+tab"),
+    (&["previous tab", "last tab"], "ctrl+shift+tab"),
+    (&["refresh", "reload", "refresh the page", "reload the page"], "f5"),
+    (&["go back", "back"], "alt+left"),
+    (&["go forward", "forward"], "alt+right"),
+    (&["zoom in", "make it bigger"], "ctrl+equal"),
+    (&["zoom out", "make it smaller"], "ctrl+minus"),
+    (&["reset zoom", "normal size"], "ctrl+0"),
+    (&["find on page", "find on this page", "find"], "ctrl+f"),
+    (&["bookmark this page", "bookmark this", "save this page"], "ctrl+d"),
+    (&["open history", "show history", "show my history"], "ctrl+h"),
+    (&["open downloads", "show downloads", "show my downloads"], "ctrl+j"),
+    (&["full screen", "fullscreen", "exit full screen"], "f11"),
+    (&["new window", "open a new window"], "ctrl+n"),
+    (&["incognito", "new incognito window", "open incognito", "private window"], "ctrl+shift+n"),
+    (&["scroll to the top", "go to the top", "top of the page"], "home"),
+    (&["scroll to the bottom", "go to the bottom", "bottom of the page"], "end"),
+    (&["page down", "scroll down"], "pagedown"),
+    (&["page up", "scroll up"], "pageup"),
+];
+
+/// Office apps share these.
+const OFFICE: &[(&[&str], &str)] = &[
+    (&["save", "save it", "save the file", "save this"], "ctrl+s"),
+    (&["undo", "undo that"], "ctrl+z"),
+    (&["redo", "redo that"], "ctrl+y"),
+    (&["select all", "select everything"], "ctrl+a"),
+    (&["copy", "copy that"], "ctrl+c"),
+    (&["paste", "paste it"], "ctrl+v"),
+    (&["find"], "ctrl+f"),
+];
+
 fn defaults() -> Vec<Macro> {
-    let m = |say: &[&str], keys: &str| Macro { app: "premiere pro".into(), say: say.iter().map(|s| s.to_string()).collect(), keys: keys.into() };
-    vec![
-        m(&["cut here", "cut at the playhead", "split the clip", "split clip", "add edit", "razor here"], "ctrl+k"),
-        m(&["ripple delete", "ripple delete that", "delete the gap"], "shift+delete"),
-        m(&["add a marker", "add marker", "marker", "mark this", "drop a marker"], "m"),
-        m(&["export", "export media", "export the video", "export this"], "ctrl+m"),
-        m(&["play", "pause", "play pause", "stop playback", "play it"], "space"),
-    ]
+    let m = |app: &str, say: &[&str], keys: &str| Macro { app: app.into(), say: say.iter().map(|s| s.to_string()).collect(), keys: keys.into() };
+    let mut v = vec![
+        m("premiere pro", &["cut here", "cut at the playhead", "split the clip", "split clip", "add edit", "razor here"], "ctrl+k"),
+        m("premiere pro", &["ripple delete", "ripple delete that", "delete the gap"], "shift+delete"),
+        m("premiere pro", &["add a marker", "add marker", "marker", "mark this", "drop a marker"], "m"),
+        m("premiere pro", &["export", "export media", "export the video", "export this"], "ctrl+m"),
+        m("premiere pro", &["play", "pause", "play pause", "stop playback", "play it"], "space"),
+    ];
+    for (app, list) in PACKS {
+        for (say, keys) in list.iter() {
+            v.push(m(app, say, keys));
+        }
+    }
+    for app in [" - word", " - excel", " - powerpoint", " - notepad", " - paint"] {
+        for (say, keys) in OFFICE {
+            if !v.iter().any(|x| x.app == app && x.say.iter().any(|s| say.contains(&s.as_str()))) {
+                v.push(m(app, say, keys));
+            }
+        }
+    }
+    v
+}
+
+/// Built-in shortcuts added since a person's macros.json was written are added to it, without
+/// touching the ones they taught or changed.
+fn with_new_defaults(mut v: Vec<Macro>) -> (Vec<Macro>, bool) {
+    let mut added = false;
+    for d in defaults() {
+        let known = v.iter().any(|m| m.app == d.app && m.say.iter().any(|s| d.say.contains(s)));
+        if !known {
+            v.push(d);
+            added = true;
+        }
+    }
+    (v, added)
 }
 
 static LIST: Mutex<Option<Vec<Macro>>> = Mutex::new(None);
@@ -42,6 +251,13 @@ fn load() -> Vec<Macro> {
     let v = file()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str::<Vec<Macro>>(&t).ok())
+        .map(|v| {
+            let (v, added) = with_new_defaults(v);
+            if added {
+                save(&v);
+            }
+            v
+        })
         .unwrap_or_else(|| {
             let d = defaults();
             save(&d);

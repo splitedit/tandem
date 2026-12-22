@@ -193,6 +193,10 @@
     $('tgHold').classList.toggle('on', p.hold_to_talk !== false);
     $('tgTalk').classList.toggle('on', p.talk_back !== false);
     $('tgPics').classList.toggle('on', p.pixels !== false);
+    $('tgFast').classList.toggle('on', !!p.fast_mouse);
+    const teaching = !!(S.snap && S.snap.teaching);
+    $('teachBtn').textContent = teaching ? 'Stop' : 'Start';
+    $('teachBtn').classList.toggle('on', teaching);
     $('tgShield').classList.toggle('on', p.incognito_shield !== false);
     $('tgLog').classList.toggle('on', !!p.thumbnails);
     $('safeAsk').classList.toggle('on', S.mode !== 'yolo');
@@ -219,6 +223,15 @@
   $('tgHold').addEventListener('click', () => setPref('hold_to_talk', S.prefs.hold_to_talk === false));
   $('tgTalk').addEventListener('click', () => setPref('talk_back', S.prefs.talk_back === false));
   $('tgPics').addEventListener('click', () => setPref('pixels', S.prefs.pixels === false));
+  $('tgFast').addEventListener('click', () => setPref('fast_mouse', !S.prefs.fast_mouse));
+  $('teachBtn').addEventListener('click', async () => {
+    try {
+      const r = await call('teach', { on: !(S.snap && S.snap.teaching) });
+      if (S.snap) S.snap.teaching = !!(r && r.on);
+      if (r && r.said) $('teachNote').textContent = r.said;
+    } catch (e) {}
+    paintSettings();
+  });
   $('tgShield').addEventListener('click', () => setPref('incognito_shield', S.prefs.incognito_shield === false));
   $('tgLog').addEventListener('click', () => setPref('thumbnails', !S.prefs.thumbnails));
   async function setMode(m) { S.mode = m; paintSettings(); try { await call('mode', { mode: m }); } catch (e) {} }
@@ -301,6 +314,26 @@
     $('setup').hidden = true; $('panel').hidden = false;
     showTab(S.tab || 'chat');
   }
+  // Remy says one short line on each setup screen after signing in, once per screen.
+  const SETUP_LINES = {
+    volume: 'Hi, I\u2019m Remy. Turn your volume up so you can hear me.',
+    mic: 'Pick the microphone I should listen to.',
+    talk: 'What should I call you? Tap the button and say your name.',
+    curious: 'I\u2019m curious about you. What do you want help with?',
+    charge: 'You\u2019re always in charge. I ask before anything risky.',
+    source: 'How did you find Tandem?',
+    lang: 'Which language do you speak?',
+    chrome: 'Let me set up Chrome so I can work in it faster.',
+    drive: 'Watch how I drive your apps.',
+    done: 'You\u2019re all set. Just say Remy when you need me.',
+  };
+  const saidOn = {};
+  function sayFor(name) {
+    const line = SETUP_LINES[name];
+    if (!line || saidOn[name] || !signedIn() || S.prefs.talk_back === false) return;
+    saidOn[name] = true;
+    call('say', { text: line }).catch(() => {});
+  }
   function go(name) {
     if (name !== 'mic') stopMic();
     if (name !== 'volume') clearInterval(U.volT);
@@ -322,6 +355,7 @@
       $('chromeAsk').hidden = !!f || U.chrome === 'busy';
       $('chromeStat').textContent = f ? 'fast chrome is on \u2713' : 'Chrome will close for a few seconds.';
     }
+    sayFor(name);
     if (name === 'done') $('doneH').innerHTML = 'You\u2019re set, <span class="o">' + esc(myName() || 'friend') + '</span><span class="o">.</span>';
     paintStep();
   }
