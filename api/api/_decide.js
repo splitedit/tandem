@@ -130,3 +130,6 @@ module.exports = async (req, res) => {
     return send(res, e.status || 502, { error: String((e && e.message) || e).slice(0, 200) });
   }
 };
+
+// Count what this route costs (see _meter.js).
+module.exports = require('./_meter').wrap(module.exports);
