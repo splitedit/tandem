@@ -421,16 +421,49 @@ fn hidden(_program: &str, _args: &[&str]) -> Option<i32> {
 /// Closes Chrome, copies your Chrome profiles into the debugging folder (so your sign-ins come along)
 /// and starts the debugging Chrome. No window, no console: it all happens out of sight.
 pub fn set_up_silently() -> Result<(), String> {
+    set_up_steps(|_| {})
+}
+
+/// True once the fast Chrome folder is set up (profiles copied), for setup and Settings.
+pub fn fast_ready() -> bool {
+    on() && (has_profile() || setup_state().get("done").and_then(Value::as_bool).unwrap_or(false))
+}
+
+/// The fast Chrome's own folder, like C:\ChromeDebug.
+pub fn folder() -> String {
+    settings().map(|s| s.dir.clone()).unwrap_or_default()
+}
+
+/// "Skip, use normal Chrome" in setup: not asked again, and Chrome jobs use your normal Chrome.
+pub fn decline() {
+    save_setup(serde_json::json!({ "declined": true }));
+    DECLINED.store(true, Ordering::SeqCst);
+}
+
+/// The same setup, telling `step` when each part starts: 1 closing Chrome, 2 copying your
+/// profiles, 3 reopening Chrome. Marks it done when it works.
+pub fn set_up_steps(step: impl Fn(u8)) -> Result<(), String> {
+    DECLINED.store(false, Ordering::SeqCst);
     let s = settings().ok_or("not ready")?;
     let local = std::env::var("LOCALAPPDATA").map_err(|_| "no LOCALAPPDATA")?;
     let from = format!("{local}\\Google\\Chrome\\User Data");
     if !std::path::Path::new(&from).is_dir() {
         // No everyday Chrome profile to copy: the debugging Chrome starts fresh.
-        return if ensure() { Ok(()) } else { Err("couldn't start the debugging Chrome".into()) };
+        step(1);
+        step(2);
+        step(3);
+        return if ensure() {
+            save_setup(serde_json::json!({ "done": true, "how": "fresh" }));
+            Ok(())
+        } else {
+            Err("couldn't start the debugging Chrome".into())
+        };
     }
     // Chrome keeps its sign-in files locked while it runs, so it is closed first.
+    step(1);
     let _ = hidden("taskkill", &["/IM", "chrome.exe", "/F"]);
     std::thread::sleep(Duration::from_millis(1500));
+    step(2);
     let code = hidden(
         "robocopy",
         &[
@@ -445,7 +478,9 @@ pub fn set_up_silently() -> Result<(), String> {
         None => return Err("couldn't copy your Chrome profiles".into()),
     }
     LAST_UP.store(0, Ordering::SeqCst);
+    step(3);
     if ensure() {
+        save_setup(serde_json::json!({ "done": true, "how": "copied" }));
         Ok(())
     } else {
         Err("the debugging Chrome did not start".into())
