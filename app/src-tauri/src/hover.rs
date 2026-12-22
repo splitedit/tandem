@@ -349,6 +349,11 @@ fn desk(app: &AppHandle, target: &str, kind: &str, payload: Value) {
     let _ = app.emit_to(target, "desk", json!({ "kind": kind, "payload": payload }));
 }
 
+/// Tells Tandem's window about something (the Telegram link result, say).
+pub fn tell_console(app: &AppHandle, kind: &str, payload: Value) {
+    desk(app, "console", kind, payload);
+}
+
 fn both(app: &AppHandle, kind: &str, payload: Value) {
     desk(app, "widget", kind, payload.clone());
     desk(app, "console", kind, payload);
