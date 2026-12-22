@@ -81,3 +81,7 @@ create or replace view tandem_usage_report as
 
 revoke all on tandem_usage_report from public, anon, authenticated;
 grant select on tandem_usage_report to service_role;
+
+-- Setup finished, kept on the account so a reinstall or another PC skips the app's setup screens.
+alter table tandem_accounts add column if not exists setup_done boolean not null default false;
+alter table tandem_accounts add column if not exists setup_at timestamptz;
