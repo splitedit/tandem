@@ -3,7 +3,7 @@
 html,body{background:transparent;overflow:hidden;width:100%;height:100%}
 body{position:relative;user-select:none}
 
-.buddy{position:absolute;right:10px;bottom:12px;width:112px;height:80px;cursor:grab;touch-action:none;background:none;border:0;padding:0;z-index:6}
+.buddy{position:absolute;right:8px;bottom:10px;width:84px;height:60px;cursor:grab;touch-action:none;background:none;border:0;padding:0;z-index:6}
 .buddy:active{cursor:grabbing}
 .buddy:focus-visible{outline:2px solid #E2703F;outline-offset:6px}
 .ring{position:absolute;inset:-6px -8px;border-radius:50%;pointer-events:none}
@@ -14,11 +14,11 @@ body{position:relative;user-select:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 .badge{position:absolute;right:-6px;top:-6px;min-width:22px;height:22px;padding:0 6px;background:#8FCB8F;color:#111011;font:700 12px 'Pixelify Sans',monospace;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px #111011}
 
-.hint{position:absolute;right:120px;bottom:84px;max-width:220px;padding:7px 11px;background:#F2EFEA;color:#1A191A;font-weight:700;font-size:13px;line-height:1.35;box-shadow:0 0 0 2px #111011,4px 4px 0 #111011;z-index:5;cursor:pointer}
+.hint{position:absolute;right:96px;bottom:62px;max-width:220px;padding:7px 11px;background:#F2EFEA;color:#1A191A;font-weight:700;font-size:13px;line-height:1.35;box-shadow:0 0 0 2px #111011,4px 4px 0 #111011;z-index:5;cursor:pointer}
 .hint::after{content:"";position:absolute;right:-10px;bottom:10px;width:10px;height:8px;background:#F2EFEA;box-shadow:2px 2px 0 #111011;clip-path:polygon(0 0,100% 0,0 100%)}
 .hint.err{background:#F08A5D}
 
-.med{position:absolute;right:10px;bottom:100px;width:380px;z-index:7;transform-origin:100% 100%;animation:open .3s cubic-bezier(.2,.9,.2,1) both}
+.med{position:absolute;right:10px;bottom:78px;width:380px;z-index:7;transform-origin:100% 100%;animation:open .3s cubic-bezier(.2,.9,.2,1) both}
 @keyframes open{from{transform:scale(.3);opacity:0}}
 .mh{display:flex;align-items:center;gap:10px;padding:12px 14px 8px}
 .mface{width:42px;height:30px;flex:none}
