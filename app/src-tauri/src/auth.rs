@@ -91,6 +91,9 @@ mod mode {
     pub fn setup_done() -> bool {
         true
     }
+    pub fn setup_known() -> Option<bool> {
+        Some(true)
+    }
     pub fn save_setup_done() {}
 }
 
@@ -190,6 +193,11 @@ mod mode {
     /// Setup is finished on this account (saved in Tandem's accounts, so it follows the person).
     pub fn setup_done() -> bool {
         ACCOUNT.lock().ok().and_then(|a| a.as_ref().and_then(|v| v["setup_done"].as_bool())).unwrap_or(false)
+    }
+
+    /// What the account says about setup, once the account has been read (None before that).
+    pub fn setup_known() -> Option<bool> {
+        ACCOUNT.lock().ok().and_then(|a| a.as_ref().and_then(|v| v["setup_done"].as_bool()))
     }
 
     /// Records on the account that setup is finished (in the background).
@@ -478,7 +486,7 @@ mod mode {
     }
 }
 
-pub use mode::{account, email_send, email_verify, headers, limit_reached, link_opened, need_sign_in, note_usage, sign_in_web, save_setup_done, setup_done, sign_out, signed_in, signed_out};
+pub use mode::{account, email_send, email_verify, headers, limit_reached, link_opened, need_sign_in, note_usage, sign_in_web, save_setup_done, setup_known, sign_out, signed_in, signed_out};
 
 /// Starts sign-in (public app) and the usage reports. Call once at start.
 pub fn start(app: tauri::AppHandle) {

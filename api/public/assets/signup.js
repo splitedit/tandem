@@ -51,7 +51,7 @@ class Component extends DCLogic {
   }
   async withGoogle() {
     const sb = this.sb(); if (!sb) return this.notReady();
-    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + '/signup?mode=' + this.state.mode + (this.device() ? '&device=' + encodeURIComponent(this.device()) : '') } });
+    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { queryParams: { prompt: 'select_account' }, redirectTo: location.origin + '/signup?mode=' + this.state.mode + (this.device() ? '&device=' + encodeURIComponent(this.device()) : '') } });
     if (error) this.setState({ err: error.message, mood: 'surprised' });
   }
   signedIn(session) {
@@ -89,8 +89,9 @@ class Component extends DCLogic {
   async boot() {
     const sb = this.sb(); if (!sb) return;
     const { data } = await sb.auth.getSession();
-    // Back from Google, or already signed in on this site while the app is waiting: hand it over.
-    if (data && data.session && (CAME_BACK || this.device())) return this.signedIn(data.session);
+    // Back from Google (or an email code): hand the sign-in over. An older sign-in on this site is
+    // not used by itself, so the app only opens once the person has actually signed in now.
+    if (data && data.session && CAME_BACK) return this.signedIn(data.session);
     if (CAME_BACK) {
       // The session can land a moment later: take it when it does.
       sb.auth.onAuthStateChange((ev, session) => { if (session && this.state.step !== 'done') this.signedIn(session); });
