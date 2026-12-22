@@ -311,3 +311,61 @@ mod confirm_tests {
         assert!(!enter_sends("tab", "Type a message"));
     }
 }
+
+/// Spots a move that flips something open and shut over and over (Gmail's compose box, a menu, a
+/// panel): the same move made again from the same screen. The screen changes after each try, so the
+/// "nothing changed" check alone misses it.
+#[derive(Default)]
+pub struct Cycle {
+    seen: std::collections::VecDeque<(u64, String)>,
+}
+
+impl Cycle {
+    /// Notes a move about to be made on this screen. True when the same move was already made twice
+    /// from this same screen.
+    pub fn repeat(&mut self, screen: u64, key: &str) -> bool {
+        let n = self.seen.iter().filter(|(s, k)| *s == screen && k == key).count();
+        self.seen.push_back((screen, key.to_string()));
+        if self.seen.len() > 12 {
+            self.seen.pop_front();
+        }
+        n >= 2
+    }
+}
+
+/// A fingerprint of what a controls list shows, ignoring the references that change with every look
+/// (@s8f3k2p9:e8, @e8, [12]).
+pub fn screen_key(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for w in text.split_whitespace() {
+        let id = w.starts_with('@') || (w.starts_with('[') && w.ends_with(']') && w[1..w.len() - 1].chars().all(|c| c.is_ascii_digit()));
+        if !id {
+            w.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// The words for a refused flip-flop move.
+pub fn cycle_note(step: usize, label: &str) -> String {
+    format!(
+        "{step}. REFUSED: \"{label}\" was already done twice from this same screen; it only opens and closes the same thing. Leave it as it is now and do the next part of the job."
+    )
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    #[test]
+    fn flip_flop() {
+        let mut c = super::Cycle::default();
+        let a = super::screen_key("@s1:e8 button \"Compose\"");
+        let a2 = super::screen_key("@s2:e9 button \"Compose\"");
+        assert_eq!(a, a2);
+        assert!(!c.repeat(a, "click|Compose"));
+        assert!(!c.repeat(9, "click|Close"));
+        assert!(!c.repeat(a, "click|Compose"));
+        assert!(!c.repeat(9, "click|Close"));
+        assert!(c.repeat(a, "click|Compose"));
+    }
+}
