@@ -405,6 +405,28 @@ mod imp {
         pid
     }
 
+    /// The program a window belongs to, as its file name in lower case ("explorer.exe"), or "".
+    pub fn exe_of(h: isize) -> String {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+        let pid = pid_of(h);
+        if pid == 0 {
+            return String::new();
+        }
+        unsafe {
+            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+            let mut buf = [0u16; 520];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+            let _ = CloseHandle(p);
+            if !ok {
+                return String::new();
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase()
+        }
+    }
+
     /// True for Tandem's own windows (the overlay, the pill, the type box).
     pub fn is_own(h: isize) -> bool {
         h != 0 && pid_of(h) == unsafe { GetCurrentProcessId() }
@@ -566,6 +588,9 @@ mod imp {
     }
     pub fn pid_of(_h: isize) -> u32 {
         0
+    }
+    pub fn exe_of(_h: isize) -> String {
+        String::new()
     }
     pub fn is_own(_h: isize) -> bool {
         false

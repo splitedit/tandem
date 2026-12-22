@@ -86,6 +86,40 @@ pub fn close_all(text: &str) -> Option<String> {
     Some(format!("Closed {closed} of {} windows. Anything unsaved asks before it closes.", wins.len()))
 }
 
+/// The program file for apps whose windows don't carry the app's name.
+fn exe_for(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "file explorer" | "explorer" | "files" | "file manager" | "folders" | "folder" | "this pc" | "my computer" => "explorer.exe",
+        "chrome" => "chrome.exe",
+        "edge" | "microsoft edge" => "msedge.exe",
+        "vs code" | "vscode" | "visual studio code" | "code" => "code.exe",
+        "word" | "microsoft word" => "winword.exe",
+        "excel" | "microsoft excel" => "excel.exe",
+        "powerpoint" | "microsoft powerpoint" => "powerpnt.exe",
+        "outlook" => "outlook.exe",
+        "teams" | "microsoft teams" => "ms-teams.exe",
+        "settings" => "systemsettings.exe",
+        "calculator" => "calculatorapp.exe",
+        "paint" => "mspaint.exe",
+        "terminal" | "windows terminal" => "windowsterminal.exe",
+        "task manager" => "taskmgr.exe",
+        _ => return None,
+    })
+}
+
+/// Does this program file belong to the app named? ("telegram" -> telegram.exe, "capcut" -> capcut.exe)
+fn exe_matches(file: &str, name: &str, known: Option<&str>) -> bool {
+    if file.is_empty() {
+        return false;
+    }
+    if let Some(k) = known {
+        return file == k || (k == "ms-teams.exe" && file == "teams.exe");
+    }
+    let stem = file.trim_end_matches(".exe");
+    let squashed: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
+    stem == squashed || (squashed.len() >= 4 && stem.contains(&squashed)) || (stem.len() >= 4 && squashed.contains(stem))
+}
+
 /// "close Calculator", "quit Paint", "close Chrome": the app's own window gets Alt+F4, exactly as if
 /// you pressed it, so it can still ask to save. Closing tabs is left to the agents.
 pub fn close_app(text: &str) -> Option<String> {
@@ -104,28 +138,52 @@ pub fn close_app(text: &str) -> Option<String> {
     if name.split_whitespace().any(|w| matches!(w, "tab" | "tabs")) {
         return None;
     }
+    // "close it", "close that": which app is meant isn't said, so the planner works it out.
+    if name.chars().count() < 3 || matches!(name, "it" | "this" | "that" | "them" | "everything" | "all" | "window" | "everything else") {
+        return None;
+    }
     let name = match name {
         "browser" | "the browser" | "google chrome" => "chrome",
         "note pad" => "notepad",
         n => n,
     };
-    let wins = crate::input::windows();
+    // Every window of that app: by its title ("Untitled - Notepad") or by its program
+    // ("explorer.exe" for File Explorer, whose windows are named after the folder they show).
+    let exe = exe_for(name);
+    let me = std::process::id();
     let t = |w: &crate::input::WinInfo| w.title.to_lowercase();
-    let found = wins
-        .iter()
-        .find(|w| t(w) == name || t(w).ends_with(&format!(" - {name}")) || t(w).ends_with(&format!(" \u{2013} {name}")))
-        .or_else(|| wins.iter().find(|w| t(w).contains(name)))?
-        .clone();
-    if !crate::input::bring_to_front(found.hwnd) {
-        return None;
+    let wins: Vec<_> = crate::input::windows()
+        .into_iter()
+        .filter(|w| !w.title.trim().is_empty() && w.title != "Program Manager" && crate::input::pid_of(w.hwnd) != me)
+        .filter(|w| {
+            let title = t(w);
+            title == name
+                || title.ends_with(&format!(" - {name}"))
+                || title.ends_with(&format!(" \u{2013} {name}"))
+                || title.contains(name)
+                || exe_matches(&crate::input::exe_of(w.hwnd), name, exe)
+        })
+        .collect();
+    if wins.is_empty() {
+        // A real app that just isn't open says so; anything else ("close the deal") is a job for the planner.
+        return (exe.is_some() || crate::apps::find_exact(name).is_some()).then(|| format!("{name} isn't open."));
     }
-    std::thread::sleep(Duration::from_millis(200));
-    if crate::input::foreground() != found.hwnd {
-        return None;
+    let mut closed = 0;
+    for w in &wins {
+        if crate::input::bring_to_front(w.hwnd) {
+            std::thread::sleep(Duration::from_millis(200));
+            if crate::input::foreground() == w.hwnd && crate::input::press_keys("alt+f4").is_ok() {
+                closed += 1;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
     }
-    crate::input::press_keys("alt+f4").ok()?;
-    let title: String = found.title.chars().take(60).collect();
-    Some(format!("Closed {title}."))
+    let first: String = wins[0].title.chars().take(60).collect();
+    Some(match (closed, wins.len()) {
+        (0, _) => format!("I couldn't close {name}: its window wouldn't come to the front."),
+        (1, 1) => format!("Closed {first}."),
+        (c, n) => format!("Closed {c} of {n} {name} windows."),
+    })
 }
 
 /// "type hello world", "dictate see you at five": the words go straight into the window you are
