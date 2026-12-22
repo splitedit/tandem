@@ -67,12 +67,13 @@ async function standing(user, fresh) {
   const hit = plans.get(user.id);
   if (!fresh && hit && hit.day === day && Date.now() - hit.at < 30 * 1000) return hit;
   const [acct, use] = await Promise.all([
-    rest(`tandem_accounts?user_id=eq.${user.id}&select=plan`),
+    rest(`tandem_accounts?user_id=eq.${user.id}&select=plan,setup_done`),
     rest(`tandem_usage?user_id=eq.${user.id}&day=eq.${day}&select=micro_usd`),
   ]);
   const plan = (acct && acct[0] && acct[0].plan) || 'mortal';
   const used = (use && use[0] && Number(use[0].micro_usd)) || 0;
-  const s = { plan, used, day, at: Date.now(), limit: plan === 'mortal' ? limitSeconds() : 0 };
+  const setupDone = !!(acct && acct[0] && acct[0].setup_done);
+  const s = { plan, used, day, at: Date.now(), limit: plan === 'mortal' ? limitSeconds() : 0, setup_done: setupDone };
   plans.set(user.id, s);
   return s;
 }

@@ -208,7 +208,12 @@ pub fn ready() -> bool {
     if cfg!(feature = "admin") {
         return true;
     }
-    crate::auth::signed_in() && with(|s| s.prefs["setup_done"].as_bool().unwrap_or(false))
+    crate::auth::signed_in() && (setup_done_here() || crate::auth::setup_done())
+}
+
+/// Setup was finished on this PC (the account may also say so, see auth::setup_done).
+pub fn setup_done_here() -> bool {
+    with(|s| s.prefs["setup_done"].as_bool().unwrap_or(false))
 }
 
 static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -248,6 +253,19 @@ pub fn app() -> Option<AppHandle> {
 
 /// The sign-in changed: the app's screens update.
 pub fn account_changed(app: &AppHandle) {
+    // The account says setup is finished (done on another PC, or before a reinstall): remember it here too.
+    if !cfg!(feature = "admin") && crate::auth::signed_in() && crate::auth::setup_done() && !setup_done_here() {
+        with(|s| {
+            if let Some(p) = s.prefs.as_object_mut() {
+                p.insert("setup_done".into(), json!(true));
+                p.insert("onboarded".into(), json!(true));
+            }
+        });
+        save();
+    } else if (!cfg!(feature = "admin") && crate::auth::signed_in() && setup_done_here() && !crate::auth::setup_done()) {
+        // Finished here before the account kept it: record it on the account now.
+        crate::auth::save_setup_done();
+    }
     apply_ready(app);
     both(app, "account", crate::auth::account());
     if let Some(sh) = app.try_state::<Arc<Shared>>() {
@@ -1064,6 +1082,9 @@ pub async fn control(
                         if let Some(v) = draft.get(k) {
                             p.insert(k.to_string(), v.clone());
                         }
+                    }
+                    if !cfg!(feature = "admin") && draft.get("setup_done").and_then(Value::as_bool) == Some(true) {
+                        crate::auth::save_setup_done();
                     }
                     if draft.contains_key("pixels") {
                         p.insert("pixels_chosen".into(), json!(true));

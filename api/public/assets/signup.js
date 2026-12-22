@@ -1,3 +1,5 @@
+// Read before the sign-in library starts: it removes ?code= from the address once it has used it.
+const CAME_BACK = /[?&#](code|access_token)=/.test(location.href);
 class Component extends DCLogic {
   constructor(p) { super(p); this.state = { mode: p.mode === 'login' ? 'login' : 'signup', step: p.state || 'form', name: '', email: '', code: '', resent: false, px: 0, py: 0, blink: false, mood: 'look' }; }
 
@@ -87,7 +89,13 @@ class Component extends DCLogic {
   async boot() {
     const sb = this.sb(); if (!sb) return;
     const { data } = await sb.auth.getSession();
-    if (data && data.session && /[?&#](code|access_token)=/.test(location.href)) this.signedIn(data.session);
+    // Back from Google, or already signed in on this site while the app is waiting: hand it over.
+    if (data && data.session && (CAME_BACK || this.device())) return this.signedIn(data.session);
+    if (CAME_BACK) {
+      // The session can land a moment later: take it when it does.
+      sb.auth.onAuthStateChange((ev, session) => { if (session && this.state.step !== 'done') this.signedIn(session); });
+      return;
+    }
     // The app's "Continue with Google" opens this page with ?go=google: go straight to Google.
     else if (this.device() && new URLSearchParams(location.search).get('go') === 'google') this.withGoogle();
   }

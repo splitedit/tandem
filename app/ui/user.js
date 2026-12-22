@@ -378,7 +378,7 @@
     }
     if (name === 'code') {
       U.verifying = true; paintStep(); $('codeErr').textContent = ''; $('codeErr').style.color = '';
-      try { S.account = await call('email_verify', { email: U.email, code: $('code').value }); U.verifying = false; paintHeader(); go('volume'); }
+      try { S.account = await call('email_verify', { email: U.email, code: $('code').value }); U.verifying = false; paintHeader(); if (S.account && S.account.setup_done) { S.prefs.setup_done = true; closeSetup(); } else go('volume'); }
       catch (err) { U.verifying = false; alertIn($('codeErr'), err); paintStep(); }
       return;
     }
@@ -599,7 +599,9 @@
     if (!$('setup').hidden) {
       paintStep();
       // Signed in with Google in the browser: carry on.
-      if (!was && signedIn() && (ORDER[U.i] === 'signin' || ORDER[U.i] === 'code')) go('volume');
+      // Setup was already finished on this account (another PC, or before reinstalling): skip it.
+      if (signedIn() && S.account.setup_done && !S.prefs.setup_done) { S.prefs.setup_done = true; closeSetup(); }
+      else if (!was && signedIn() && (ORDER[U.i] === 'signin' || ORDER[U.i] === 'code')) go('volume');
     } else if (was && !signedIn()) openSetup('signin');
   });
   on('navigate', (p) => {
@@ -615,7 +617,7 @@
     paintHeader();
     paintMic();
     if (!signedIn()) openSetup('hello');
-    else if (!S.prefs.setup_done) openSetup('volume');
+    else if (!S.prefs.setup_done && !S.account.setup_done) openSetup('volume');
     else { $('panel').hidden = false; showTab('chat'); }
   }
   boot();

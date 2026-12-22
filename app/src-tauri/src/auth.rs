@@ -88,6 +88,10 @@ mod mode {
     pub fn need_sign_in() {}
     pub fn link_opened(_url: &str) {}
     pub fn note_usage(_used: u64, _limit: u64) {}
+    pub fn setup_done() -> bool {
+        true
+    }
+    pub fn save_setup_done() {}
 }
 
 #[cfg(not(feature = "admin"))]
@@ -126,6 +130,8 @@ mod mode {
         used: u64,
         #[serde(default)]
         limit: u64,
+        #[serde(default)]
+        setup_done: bool,
     }
 
     /// Who is signed in, for the app's screens: email, first name, plan and today's use.
@@ -137,10 +143,20 @@ mod mode {
 
     /// Swaps a refresh token for a new session through Tandem's server, and keeps it.
     fn refresh_with(refresh: &str) -> Result<(), String> {
+        refresh_marking(refresh, false)
+    }
+
+    /// Refreshes the sign-in; with `mark`, also records on the account that setup is finished.
+    fn refresh_marking(refresh: &str, mark: bool) -> Result<(), String> {
         let c = client().ok_or("no network client")?;
+        let body = if mark {
+            serde_json::json!({ "refresh_token": refresh, "setup_done": true })
+        } else {
+            serde_json::json!({ "refresh_token": refresh })
+        };
         let r = c
             .post(format!("{}/api/session", crate::server::base()))
-            .json(&serde_json::json!({ "refresh_token": refresh }))
+            .json(&body)
             .send()
             .map_err(|e| e.to_string())?;
         if r.status().as_u16() == 401 {
@@ -157,17 +173,39 @@ mod mode {
         let was = SESSION.lock().map(|g| g.as_ref().map(|s| !s.access.is_empty()).unwrap_or(false)).unwrap_or(false);
         *ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::json!({
             "email": f.email, "name": f.name, "plan": if f.plan.is_empty() { "mortal".to_string() } else { f.plan.clone() },
-            "used": f.used, "limit": f.limit,
+            "used": f.used, "limit": f.limit, "setup_done": f.setup_done || mark,
         }));
+        let newly_done = f.setup_done && !crate::hover::setup_done_here();
         *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Session {
             access: f.access_token,
             refresh: f.refresh_token,
             until: Instant::now() + Duration::from_secs(f.expires_in.clamp(60, 24 * 3600)),
         });
-        if !was {
+        if !was || newly_done {
             changed();
         }
         Ok(())
+    }
+
+    /// Setup is finished on this account (saved in Tandem's accounts, so it follows the person).
+    pub fn setup_done() -> bool {
+        ACCOUNT.lock().ok().and_then(|a| a.as_ref().and_then(|v| v["setup_done"].as_bool())).unwrap_or(false)
+    }
+
+    /// Records on the account that setup is finished (in the background).
+    pub fn save_setup_done() {
+        if let Some(v) = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            v["setup_done"] = serde_json::json!(true);
+        }
+        std::thread::spawn(|| {
+            for _ in 0..3 {
+                let refresh = SESSION.lock().ok().and_then(|g| g.as_ref().map(|s| s.refresh.clone())).unwrap_or_default();
+                if refresh.is_empty() || refresh_marking(&refresh, true).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
     }
 
     fn changed() {
@@ -440,7 +478,7 @@ mod mode {
     }
 }
 
-pub use mode::{account, email_send, email_verify, headers, limit_reached, link_opened, need_sign_in, note_usage, sign_in_web, sign_out, signed_in, signed_out};
+pub use mode::{account, email_send, email_verify, headers, limit_reached, link_opened, need_sign_in, note_usage, sign_in_web, save_setup_done, setup_done, sign_out, signed_in, signed_out};
 
 /// Starts sign-in (public app) and the usage reports. Call once at start.
 pub fn start(app: tauri::AppHandle) {
