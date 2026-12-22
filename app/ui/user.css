@@ -95,6 +95,11 @@ body{background:#1A191A;overflow:hidden}
 .chips button{background:#2C2B2C;color:#F2EFEA;border:0;box-shadow:0 0 0 1px #5A585A;font:600 15px 'Schibsted Grotesk',sans-serif;padding:9px 16px;min-height:42px;cursor:pointer}
 .chips button:hover{font-family:'Pixelify Sans',monospace;box-shadow:0 0 0 1px #E8E4DE}
 .chips button.on{background:#E2703F;color:#111011;box-shadow:0 0 0 2px #111011,0 0 0 3px #E2703F}
+.chips button{display:inline-flex;align-items:center;gap:8px}
+.chips button .ci{flex:none;box-shadow:0 0 0 1px #111011;transition:transform .15s}
+.chips button:hover .ci{transform:translateY(-1px) rotate(-4deg)}
+.chips button.on .ci{box-shadow:0 0 0 2px #111011}
+
 .ghost{margin-top:16px;min-height:48px;width:min(300px,100%);padding:0 16px;background:transparent;border:1px dashed #5A585A;color:#F2EFEA;font:500 15px 'Schibsted Grotesk',sans-serif}
 .ghost:focus{outline:none;border:1px solid #E2703F}
 .lrows{display:flex;flex-direction:column;gap:8px;width:min(420px,100%);margin-top:12px;max-height:240px;overflow:auto;padding:3px}
