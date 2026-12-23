@@ -1,0 +1,94 @@
+name: Android app
+
+on:
+  push:
+    branches: [main, android]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # The website's address, built into the app (see android/app/build.gradle.kts).
+  TANDEM_API_BASE: ${{ vars.TANDEM_API_BASE || 'https://trytandem.vercel.app' }}
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+
+      # The signing key. Android only installs an update over an installed copy when both are signed with the
+      # same key, so it has to stay the same from build to build: from the repository secrets when they are set,
+      # otherwise a key made once on main and kept in the Actions cache.
+      - name: Restore the kept signing key
+        id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: .tandem-android-key
+          key: tandem-android-signing-key-v1
+      - name: Prepare the signing key
+        id: key
+        working-directory: .
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tandem.jks"
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/tandem.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${KEY_ALIAS:-tandem}" >> "$GITHUB_ENV"
+            echo "Signing with the key from the repository secrets."
+          else
+            if [ ! -f .tandem-android-key/tandem.jks ]; then
+              mkdir -p .tandem-android-key
+              keytool -genkeypair -v -keystore .tandem-android-key/tandem.jks -alias tandem -keyalg RSA -keysize 4096 \
+                -validity 10000 -storepass tandem-android -keypass tandem-android -dname "CN=Tandem, O=Tandem"
+              echo "made=true" >> "$GITHUB_OUTPUT"
+              echo "Made a new signing key."
+            else
+              echo "Signing with the kept key."
+            fi
+            echo "ANDROID_KEYSTORE=$GITHUB_WORKSPACE/.tandem-android-key/tandem.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=tandem-android" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=tandem" >> "$GITHUB_ENV"
+          fi
+      # Kept from main only: a cache saved on another branch is not seen by main.
+      - name: Keep the new signing key
+        if: steps.key.outputs.made == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .tandem-android-key
+          key: tandem-android-signing-key-v1
+
+      - name: Test and build the APK
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/Tandem_0.1.${BUILD_NUMBER}_android.apk"
+          ls -l out
+
+      - name: Publish the APK
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Tandem for Android, build ${{ github.run_number }}
+          body: Tandem for Android phones (Android 11 or later). Install the APK, then turn on Tandem in Settings, Accessibility.
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: android/out/*.apk

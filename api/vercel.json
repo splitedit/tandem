@@ -44,6 +44,10 @@
     {
       "source": "/api/otp",
       "destination": "/api/tools?route=otp"
+    },
+    {
+      "source": "/api/phone",
+      "destination": "/api/tools?route=phone"
     }
   ]
 }

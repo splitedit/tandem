@@ -2,7 +2,8 @@
 // Always serves the newest installer GitHub Actions published for the system asked for: it lists the
 // repo's releases (newest first, pre-releases included because every build is one) and takes the
 // first one with the right file. The Windows workflow publishes the setup .exe; the Mac and Linux
-// workflow publishes a .dmg for Apple silicon and one for Intel Macs, an AppImage and a .deb.
+// workflow publishes a .dmg for Apple silicon and one for Intel Macs, an AppImage and a .deb; the
+// Android workflow publishes an .apk.
 // The repo is private, so it needs GITHUB_RELEASES_TOKEN (read-only access to this repo's
 // contents) set on Vercel.
 //   /api/download                  -> redirects to a short-lived link to the newest Windows setup .exe
@@ -10,6 +11,7 @@
 //   /api/download?os=mac-intel     -> the newest Mac .dmg for Intel Macs
 //   /api/download?os=linux         -> the newest Linux AppImage
 //   /api/download?os=linux-deb     -> the newest Linux .deb (Debian, Ubuntu, Mint...)
+//   /api/download?os=android       -> the newest Android .apk
 //   ...&info=1   -> { ok, os, name, size, version, published } for the page
 //   ...&url=1    -> the same plus { url } so the page can show live progress
 //   /api/download?all=1            -> { ok, items: { windows: {...} | null, 'mac-arm': ..., ... } }
@@ -24,6 +26,7 @@ const KINDS = {
   'mac-intel': { label: 'Mac (Intel) app', match: [/(x64|x86_64|amd64|intel)\.dmg$/i] },
   linux: { label: 'Linux AppImage', match: [/\.AppImage$/i] },
   'linux-deb': { label: 'Linux .deb package', match: [/\.deb$/i] },
+  android: { label: 'Android app', match: [/\.apk$/i] },
 };
 
 let listCache = { at: 0, list: null };

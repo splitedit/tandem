@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Tandem</string>
+    <string name="service_description">Lets Tandem read the screen and tap for you when you ask it to by voice. While a command is running, the screen text, and a screenshot when needed, are sent to Tandem\'s server and its AI to choose the next step.</string>
+</resources>

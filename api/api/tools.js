@@ -19,6 +19,8 @@ const routes = {
   session: () => require('./_session'),
   usage: () => require('./_usage'),
   otp: () => require('./_otp'),
+  // The Android app's streaming AI route (android/ in this repo).
+  phone: () => require('./_phone'),
 };
 
 module.exports = async (req, res) => {
@@ -30,7 +32,7 @@ module.exports = async (req, res) => {
       route = null;
     }
   }
-  if (!route) route = /decide/.test(req.url || '') ? 'decide' : /workflows/.test(req.url || '') ? 'workflows' : /live-voice/.test(req.url || '') ? 'live' : /site-config/.test(req.url || '') ? 'site' : /download/.test(req.url || '') ? 'download' : /waitlist/.test(req.url || '') ? 'waitlist' : /\/api\/where/.test(req.url || '') ? 'where' : /\/api\/handoff/.test(req.url || '') ? 'handoff' : /\/api\/session/.test(req.url || '') ? 'session' : /\/api\/usage/.test(req.url || '') ? 'usage' : /\/api\/otp/.test(req.url || '') ? 'otp' : '';
+  if (!route) route = /decide/.test(req.url || '') ? 'decide' : /workflows/.test(req.url || '') ? 'workflows' : /live-voice/.test(req.url || '') ? 'live' : /site-config/.test(req.url || '') ? 'site' : /download/.test(req.url || '') ? 'download' : /waitlist/.test(req.url || '') ? 'waitlist' : /\/api\/where/.test(req.url || '') ? 'where' : /\/api\/handoff/.test(req.url || '') ? 'handoff' : /\/api\/session/.test(req.url || '') ? 'session' : /\/api\/usage/.test(req.url || '') ? 'usage' : /\/api\/otp/.test(req.url || '') ? 'otp' : /\/api\/phone/.test(req.url || '') ? 'phone' : '';
   const load = routes[route];
   if (!load) {
     res.statusCode = 404;

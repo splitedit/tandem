@@ -1,0 +1,19 @@
+# Machine-specific
+local.properties
+.idea/
+*.iml
+
+# Build output
+.gradle/
+.kotlin/
+build/
+*.apk
+*.aab
+
+# Never commit these
+*.jks
+*.keystore
+keystore.properties
+.env
+*.jsonl
+*.pcm

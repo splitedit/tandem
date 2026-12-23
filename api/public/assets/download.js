@@ -1,6 +1,7 @@
-// Which installer this computer needs: Windows, a Mac (Apple silicon or Intel) or Linux.
+// Which installer this device needs: Windows, a Mac (Apple silicon or Intel), Linux or Android.
 function detectOs() {
   const ua = navigator.userAgent || '';
+  if (/android/i.test(ua)) return 'android';
   const p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ua).toLowerCase();
   if (p.includes('mac') && !/iphone|ipad/i.test(ua)) return 'mac-arm';
   if (p.includes('linux') && !/android/i.test(ua)) return 'linux';
@@ -26,6 +27,7 @@ const OS = {
   'mac-arm': { name: 'Mac', note: 'For Macs with Apple silicon (M1 and later), macOS 11 or later', file: 'Tandem.dmg', done: 'Open it and drag Tandem to Applications. The first time, right-click Tandem and choose Open.' },
   'mac-intel': { name: 'Mac', note: 'For Intel Macs, macOS 11 or later', file: 'Tandem.dmg', done: 'Open it and drag Tandem to Applications. The first time, right-click Tandem and choose Open.' },
   linux: { name: 'Linux', note: 'AppImage for most 64-bit Linux desktops', file: 'Tandem.AppImage', done: 'Make it runnable (chmod +x) and open it. Prefer a package? The .deb is below.' },
+  android: { name: 'Android', note: 'For Android 11 or later', file: 'Tandem.apk', done: 'Open it and allow installing from your browser if asked. Then open Tandem, sign in and turn it on in Settings > Accessibility.' },
 };
 
 class Component extends DCLogic {
@@ -63,7 +65,7 @@ class Component extends DCLogic {
         const now = performance.now();
         if (now - lastT > 250) { this.setState({ got: got / 1048576, speed: (got - lastGot) / 1048576 / ((now - lastT) / 1000) }); lastT = now; lastGot = got; }
       }
-      const url = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
+      const url = URL.createObjectURL(new Blob(parts, { type: os === 'android' ? 'application/vnd.android.package-archive' : 'application/octet-stream' }));
       const a = document.createElement('a'); a.href = url; a.download = info.name; document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 120000);
       this.setState({ phase: 'done', got: got / 1048576 });

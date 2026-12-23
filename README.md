@@ -100,6 +100,18 @@ The Mac app is signed ad hoc only: without an Apple Developer ID (secrets `APPLE
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`)
 it can't be notarized, so the first open needs right-click > Open.
 
+## Android
+
+`android/` is Tandem for Android phones (Android 11 or later), based on SkySurf by Forked Lab (MIT, see
+`android/LICENSE`). It reads and works other apps through Android's accessibility service, draws its dot and pointer as
+an accessibility overlay, and hears through Android's own speech recognizer. It signs in with the same accounts
+(`/api/otp`, `/api/session`) and thinks on the server: `/api/phone` (`api/api/_phone.js`, routed through `tools.js`)
+holds the phone's instructions and streams the AI's action lines back as they are written. Optional `PHONE_MODEL` on
+Vercel picks its model (default: the step model). `.github/workflows/android.yml` builds and signs the APK on every
+push to main and publishes it as `android-build-N`; the download page offers it (`/api/download?os=android`). Set the
+secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` to sign with your own key;
+without them CI makes one key on main and keeps it in the Actions cache. See `android/README.md`.
+
 ## Next
 
 - Show me mode: web research for tutorials + pointing (no clicking), the cheap mode.

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test builds only: typed commands over USB. Only the adb shell holds DUMP, so other apps can't use this. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application>
+        <receiver android:name=".TestReceiver" android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="app.tandem.android.TEST" /></intent-filter>
+        </receiver>
+        <receiver android:name=".TestAnswer" android:exported="false" />
+    </application>
+</manifest>
