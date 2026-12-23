@@ -15,8 +15,8 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "app.tandem.android"
-        // Android 8 and later. Calls that need a newer Android are checked at run time (lint NewApi is an error).
-        minSdk = 26
+        // Android 11 and later: screenshots, the keyboard Enter action and window sizes from the accessibility service need it.
+        minSdk = 30
         targetSdk = 35
         versionCode = buildNumber
         versionName = "0.1.$buildNumber"
@@ -49,7 +49,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    lint { checkReleaseBuilds = false; checkOnly += "NewApi"; error += "NewApi"; abortOnError = false; textReport = true; textOutput = file("build/lint-newapi.txt") }
+    lint { checkReleaseBuilds = false }
 }
 dependencies {
     testImplementation("junit:junit:4.13.2")

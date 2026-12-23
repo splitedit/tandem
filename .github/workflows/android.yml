@@ -76,8 +76,7 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon testDebugUnitTest lintRelease assembleRelease
-          echo "::group::Calls that need a newer Android than minSdk"; cat app/build/lint-newapi.txt || true; echo "::endgroup::"
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/Tandem_0.1.${BUILD_NUMBER}_android.apk"
           ls -l out
