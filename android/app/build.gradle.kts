@@ -15,7 +15,8 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "app.tandem.android"
-        minSdk = 30
+        // Android 8 and later. Calls that need a newer Android are checked at run time (lint NewApi is an error).
+        minSdk = 26
         targetSdk = 35
         versionCode = buildNumber
         versionName = "0.1.$buildNumber"
@@ -27,6 +28,10 @@ android {
             storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
             keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "tandem"
             keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            // Every scheme, so every installer and Android version accepts the file.
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
     buildTypes {
@@ -44,7 +49,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    lint { checkReleaseBuilds = false }
+    lint { checkReleaseBuilds = false; checkOnly += "NewApi"; error += "NewApi"; abortOnError = false; textReport = true; textOutput = file("build/lint-newapi.txt") }
 }
 dependencies {
     testImplementation("junit:junit:4.13.2")

@@ -76,10 +76,19 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          ./gradlew --no-daemon testDebugUnitTest lintRelease assembleRelease
+          echo "::group::Calls that need a newer Android than minSdk"; cat app/build/lint-newapi.txt || true; echo "::endgroup::"
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/Tandem_0.1.${BUILD_NUMBER}_android.apk"
           ls -l out
+
+      # The phone's own checks, before anyone downloads it: the signature and what the package says about itself.
+      - name: Check the APK
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --verbose --print-certs out/*.apk
+          "$BT/aapt2" dump badging out/*.apk | grep -E "^(package|sdkVersion|targetSdkVersion|native-code|application:)" || true
+          "$BT/zipalign" -c -v 4 out/*.apk | tail -1
 
       - name: Publish the APK
         if: github.ref == 'refs/heads/main'
