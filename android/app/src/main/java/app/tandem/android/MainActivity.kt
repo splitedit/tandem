@@ -53,6 +53,14 @@ class MainActivity : Activity() {
         val inbox = Inbox.me != null
         row("Read notifications", if (inbox) "Ready" else "Turn on", inbox) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         add(label("For \"who is it from\", \"read the message\" and \"reply\". The phone reads messages out by itself.", 14f, GREY))
+        // Android 13 and later grey these two switches out for an app installed from a browser ("for security
+        // reasons this setting is unavailable") until restricted settings are allowed on the app's own info page.
+        if (android.os.Build.VERSION.SDK_INT >= 33 && (!service || !inbox)) {
+            add(label("Greyed out, or \"for security reasons this setting is unavailable\"? Try to turn it on once, then open Tandem's app info, tap the three dots at the top right, choose Allow restricted settings, and come back here.", 14f, GREY))
+            add(button("Open Tandem's app info") {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null)))
+            })
+        }
         signIn()
 
         head("Try a command")
