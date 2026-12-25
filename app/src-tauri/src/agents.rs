@@ -362,6 +362,63 @@ fn outside_window(win: &input::WinInfo, x: i32, y: i32) -> bool {
     x < win.x - SLACK || y < win.y - SLACK || x > win.x + win.w + SLACK || y > win.y + win.h + SLACK
 }
 
+/// Video editors draw their timeline, player and media panel themselves: UI Automation sees almost
+/// nothing there, so they are worked from the screenshot and the app's own shortcuts.
+pub(crate) fn is_video_editor(title_lc: &str) -> bool {
+    let named = [
+        "capcut", "premiere", "davinci", "after effects", "filmora", "vegas pro", "shotcut", "kdenlive", "openshot",
+        "clipchamp", "blender",
+    ]
+    .iter()
+    .any(|e| title_lc.contains(e));
+    // "obs" only as its own word, so a title such as "Jobs" doesn't count.
+    named || title_lc.split(|c: char| !c.is_alphanumeric()).any(|w| w == "obs")
+}
+
+const APP_TIPS_MARK: &str = "(How to work in this app, built into Tandem";
+
+/// Tips for apps that are hard to work from the screen, given to the agent at the start.
+fn app_tips(title: &str) -> Option<String> {
+    let t = title.to_lowercase();
+    if t.contains("capcut") {
+        return Some(format!(
+            "{APP_TIPS_MARK}.)\n\
+CAPCUT draws its own screen, so the controls list is nearly empty: work from the screenshot (a new one comes with every step) and CapCut's keyboard shortcuts.\n\
+- Import media: Ctrl+I, or the Import button in the media panel at the top left. In the Windows file box, pick the file and press Open.\n\
+- Put a clip on the timeline: drag it from the media panel down onto the timeline at the bottom.\n\
+- Zoom the timeline: Ctrl and + (plus) zooms in, Ctrl and - (minus) zooms out.\n\
+- Move the playhead to a time: zoom out until that time's label shows on the time ruler just above the tracks, then click the ruler at that label. Left and Right arrows then move it one frame at a time. Clicking the ruler is the dependable way; typing a time into the player is not.\n\
+- Split (cut) at the playhead: click the clip on the timeline to select it, then press Ctrl+B.\n\
+- Play or pause: Space. Undo: Ctrl+Z. Save: Ctrl+S. Export: Ctrl+E.\n\
+- Small notices from CapCut (a shortcut conflict, tips, an update) are not the main window: close them with their X, then carry on in the editor.\n\
+- After a shortcut, check the new screenshot once. If it worked, finish; do not keep looking."
+        ));
+    }
+    None
+}
+
+/// When `win` is a small window (a notice or popup) or has closed, and the app named `hint` has a
+/// proper main window, that main window. None when `win` is already the right one.
+fn main_window_instead(win: &input::WinInfo, hint: &str) -> Option<input::WinInfo> {
+    let gone = !input::is_shown(win.hwnd);
+    if !gone && !input::is_small(win) {
+        return None;
+    }
+    // The app's own dialog (an Open or Save box) is meant to be small: keep working in it.
+    if !gone && input::is_dialog(win.hwnd) {
+        return None;
+    }
+    let best = input::find_window(hint)?;
+    if best.hwnd == win.hwnd || input::is_small(&best) {
+        return None;
+    }
+    let same_app = gone || {
+        let (a, b) = (input::pid_of(best.hwnd), input::pid_of(win.hwnd));
+        a != 0 && a == b
+    };
+    same_app.then_some(best)
+}
+
 /// The whole numbers of four or more digits in a text, with thousands commas taken out:
 /// "₦1,099,000 and 2256000" gives ["1099000", "2256000"].
 fn big_numbers(t: &str) -> Vec<String> {
@@ -2612,8 +2669,13 @@ fn agent_inner(
     AGENT.with(|a| *a.borrow_mut() = (name.to_string(), spec.goal.clone()));
     let uia = crate::uia::Uia::new()?;
     let mut win = find_or_launch(spec, run_id, shared)?;
-    let _working = WorkingIn::new(win.hwnd);
+    let mut _working = WorkingIn::new(win.hwnd);
     crate::learn::give(shared, &win, history);
+    if let Some(t) = app_tips(&win.title) {
+        if !history.iter().any(|h| h.starts_with(APP_TIPS_MARK)) {
+            history.push(t);
+        }
+    }
     crate::replay::app(&win.title);
     let cfg = &shared.cfg;
     brain::log(
@@ -2703,6 +2765,8 @@ fn agent_inner(
     // said "3 agents working" long after the others had finished): after 8 the agent is told to
     // work from what it has, after 20 it is stopped.
     let mut idle_in_row: usize = 0;
+    // Look actions in a row (this one included once counted), so canvas apps don't look in circles.
+    let mut looks_in_row: usize = 0;
     // Whether the last move that ran changed the screen. Kept across skipped and refused moves (they
     // run nothing, so they say nothing about the screen), so the count is not reset by them.
     let mut last_move_changed = true;
@@ -2787,6 +2851,24 @@ fn agent_inner(
         if let Some(w) = input::info(win.hwnd) {
             win = w;
         }
+        // The window may have been a popup or notice that has closed since, or a small window of the
+        // app standing in for its main window: move to the app's main window.
+        if let Some(better) = main_window_instead(&win, &spec.window) {
+            crate::live::note(&format!(
+                "{name}: moved to the main \"{}\" window ({}x{}) from a small one ({}x{})",
+                short(&better.title, 40),
+                better.w,
+                better.h,
+                win.w,
+                win.h
+            ));
+            history.push(format!(
+                "(Now working in the main \"{}\" window; the small window before was only a notice or popup. Its screenshot positions are new.)",
+                short(&better.title, 40)
+            ));
+            _working = WorkingIn::new(better.hwnd);
+            win = better;
+        }
         // Only one agent works from the screen at a time: this step (window to the front, look, ask,
         // act) is its turn. The turn ends with the step, wherever the step ends.
         let mut _turn = match screen_turn(shared, run_id) {
@@ -2807,6 +2889,12 @@ fn agent_inner(
             return Err(e);
         }
         show_window(&win, "working");
+        // A video editor is worked from its screenshot alone, so it has to be in front when the
+        // picture is taken (CapCut sat behind Chrome and the agent only saw the Chrome page).
+        if is_video_editor(&win.title.to_lowercase()) && input::foreground() != win.hwnd {
+            let _g = input::INPUT_LOCK.lock();
+            let _ = ensure_front(&win);
+        }
         // Reading the controls and taking the screenshot happen side by side, not one after the other.
         // (A model that can't see pictures gets none: taking and uploading one would be wasted time.)
         // With a model that can see, every step in a normal app comes with a screenshot: canvases,
@@ -2820,9 +2908,7 @@ fn agent_inner(
         // list was rich last time doesn't, unless the agent asks to look or clicked a bare point.
         let canvas = {
             let t = win.title.to_lowercase();
-            ["paint", "premiere", "capcut", "photoshop", "illustrator", "canva", "figma", "after effects", "davinci", "blender", "game", "obs"]
-                .iter()
-                .any(|c| t.contains(c))
+            ["paint", "photoshop", "illustrator", "canva", "figma", "game"].iter().any(|c| t.contains(c)) || is_video_editor(&t)
         };
         let rich = last_nodes >= 60 && !canvas && !last_point_click;
         // With "Include window images" on, a screenshot comes with every step that may need one. With
@@ -2908,7 +2994,11 @@ fn agent_inner(
                     if pix.is_some() {
                         last.push_str(", and the screenshot looks the same too");
                     }
-                    last.push_str(". Either it picked an option that shows no change, or the click missed. Use a look action to check the screenshot before clicking anything else. Do NOT go and click other tabs or links hoping for a change)");
+                    if canvas {
+                        last.push_str(". Either it picked an option that shows no change, or the click missed. The screenshot that comes with this step is new: check it before clicking anything else (no look action needed, this app sends one every step). Do NOT go and click other tabs or links hoping for a change)");
+                    } else {
+                        last.push_str(". Either it picked an option that shows no change, or the click missed. Use a look action to check the screenshot before clicking anything else. Do NOT go and click other tabs or links hoping for a change)");
+                    }
                 }
                 guard_changed = changed;
                 if !evidence.is_empty() {
@@ -3261,6 +3351,7 @@ fn agent_inner(
         } else if !matches!(action.kind.as_str(), "look" | "wait") {
             asks_in_row = 0;
         }
+        looks_in_row = if action.kind == "look" { looks_in_row + 1 } else { 0 };
         if matches!(action.kind.as_str(), "look" | "wait") {
             idle_in_row += 1;
             if idle_in_row >= 20 {
@@ -3688,6 +3779,11 @@ fn agent_inner(
             "focus" => {
                 let i = action.id.ok_or("focus needs an id")?;
                 snap.focus(i).map(|_| format!("focused [{i}]"))
+            }
+            "look" if canvas && brain::server_vision() && looks_in_row >= 2 => {
+                // In apps drawn on a canvas a fresh screenshot already comes with every step, so a
+                // second look in a row only showed the same picture again (CapCut: 8 looks in a row).
+                Err("NOT done: this app already sends a fresh screenshot with every step, and you just looked, so another look shows the same picture. Act on what the screenshot shows now (a click, a drag or one of the app's shortcuts), or finish with done or fail and say why".into())
             }
             "look" => {
                 if brain::server_vision() {

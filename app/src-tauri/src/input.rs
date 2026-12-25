@@ -575,6 +575,35 @@ mod imp {
         cb.get_text().map_err(|e| e.to_string())
     }
 
+    /// When `small` is a little window (a notice or popup) and the same program has a minimized
+    /// window with the same title, restores that window and returns it: it is the app's main window.
+    pub fn minimized_main(small: isize) -> Option<WinInfo> {
+        let pid = pid_of(small);
+        let title = info(small)?.title;
+        if pid == 0 {
+            return None;
+        }
+        let mut hs: Vec<isize> = Vec::new();
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut hs as *mut Vec<isize> as isize));
+        }
+        let h = hs.into_iter().find(|&h| {
+            h != small && pid_of(h) == pid && unsafe { IsIconic(hwnd(h)).as_bool() } && info(h).map_or(false, |i| i.title == title)
+        })?;
+        unsafe {
+            let _ = ShowWindow(hwnd(h), SW_RESTORE);
+        }
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if let Some(i) = info(h) {
+                if !unsafe { IsIconic(hwnd(h)).as_bool() } && i.w > 40 && i.h > 40 {
+                    return Some(i);
+                }
+            }
+        }
+        info(h)
+    }
+
     /// Visible, titled top-level windows, front to back, not counting Tandem's own.
     pub fn windows() -> Vec<WinInfo> {
         let mut hs: Vec<isize> = Vec::new();
@@ -600,20 +629,42 @@ pub use imp::*;
 
 /// Finds an open window whose title contains `hint` (any letter case).
 pub fn find_window(hint: &str) -> Option<WinInfo> {
+    let best = pick_window(windows(), hint)?;
+    // Some apps (CapCut) show small notices and popups with the app's own name as their title. When
+    // only such a small one is showing, the real main window may be minimized: bring that back.
+    #[cfg(windows)]
+    if is_small(&best) {
+        if let Some(main) = imp::minimized_main(best.hwnd) {
+            return Some(main);
+        }
+    }
+    Some(best)
+}
+
+/// A window too small to be an app's main window: a notice, a toast or a small popup.
+pub fn is_small(w: &WinInfo) -> bool {
+    w.w < 360 || w.h < 260
+}
+
+/// The best window for `hint` among `wins` (front to back). Best match wins: exact title, then
+/// "... - App", then starts-with, then contains. A browser tab that merely mentions the app name is
+/// pushed to the back, so asking for "Notepad" never picks the browser window that happens to have
+/// "notepad" in its title. Among windows that match equally well, the app's main window beats its
+/// small popups and notices: CapCut shows little windows titled "CapCut" in front of the editor,
+/// and picking one of those made every real click look "outside the window". Ties keep front-to-back
+/// order.
+pub fn pick_window(wins: Vec<WinInfo>, hint: &str) -> Option<WinInfo> {
     let h = hint.trim().to_lowercase();
     if h.is_empty() {
         return None;
     }
     const BROWSERS: [&str; 6] = ["chrome", "edge", "firefox", "brave", "opera", "vivaldi"];
     let wants_browser = h.contains("browser") || BROWSERS.iter().any(|b| h.contains(*b));
-    // Best match wins: exact title, then "... - App", then starts-with, then contains.
-    // A browser tab that merely mentions the app name is pushed to the back, so asking for
-    // "Notepad" never picks the browser window that happens to have "notepad" in its title.
-    // Ties keep front-to-back order.
-    windows()
+    // (browser penalty, how well the title matches, window)
+    let ranked: Vec<(i32, i32, WinInfo)> = wins
         .into_iter()
         .filter(|w| w.title.to_lowercase().contains(&h))
-        .min_by_key(|w| {
+        .map(|w| {
             let t = w.title.to_lowercase();
             let rank: i32 = if t == h {
                 0
@@ -626,8 +677,67 @@ pub fn find_window(hint: &str) -> Option<WinInfo> {
             };
             let last = t.rsplit(" - ").next().unwrap_or("");
             let is_browser = BROWSERS.iter().any(|b| last.contains(*b));
-            rank + if is_browser && !wants_browser { 10 } else { 0 }
+            (if is_browser && !wants_browser { 1 } else { 0 }, rank, w)
         })
+        .collect();
+    let area = |w: &WinInfo| i64::from(w.w.max(0)) * i64::from(w.h.max(0));
+    let biggest = ranked.iter().filter(|(b, _, _)| *b == 0).map(|(_, _, w)| area(w)).max().unwrap_or(0);
+    ranked
+        .into_iter()
+        .min_by_key(|(browser, rank, w)| {
+            // Small, or under a quarter of the biggest match: a popup or notice, not the main window.
+            let minor = is_small(w) || area(w) * 4 < biggest;
+            (*browser, if minor { 1 } else { 0 }, *rank)
+        })
+        .map(|(_, _, w)| w)
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    fn w(hwnd: isize, title: &str, x: i32, y: i32, wd: i32, ht: i32) -> WinInfo {
+        WinInfo { hwnd, title: title.into(), x, y, w: wd, h: ht }
+    }
+
+    #[test]
+    fn main_window_beats_small_popup_with_same_title() {
+        // Front to back: CapCut's notice first, then the editor.
+        let wins = vec![w(1, "CapCut", 1063, 578, 143, 69), w(2, "CapCut", 0, 0, 1920, 1040)];
+        assert_eq!(pick_window(wins, "CapCut").unwrap().hwnd, 2);
+        let wins = vec![w(1, "CapCut", 931, 491, 262, 139), w(3, "Chrome", 0, 0, 1920, 1040), w(2, "CapCut", 0, 0, 1600, 900)];
+        assert_eq!(pick_window(wins, "capcut").unwrap().hwnd, 2);
+    }
+
+    #[test]
+    fn front_window_wins_between_two_real_windows() {
+        let wins = vec![w(1, "a.txt - Notepad", 0, 0, 800, 600), w(2, "b.txt - Notepad", 0, 0, 900, 700)];
+        assert_eq!(pick_window(wins, "notepad").unwrap().hwnd, 1);
+    }
+
+    #[test]
+    fn browser_tab_mentioning_app_goes_last() {
+        let wins = vec![w(1, "Notepad tips - Google Chrome", 0, 0, 1900, 1000), w(2, "Untitled - Notepad", 0, 0, 800, 600)];
+        assert_eq!(pick_window(wins, "notepad").unwrap().hwnd, 2);
+    }
+
+    #[test]
+    fn main_window_with_longer_title_beats_small_exact_one() {
+        let wins = vec![w(1, "CapCut", 1063, 578, 143, 69), w(2, "CapCut - My project", 0, 0, 1920, 1040)];
+        assert_eq!(pick_window(wins, "CapCut").unwrap().hwnd, 2);
+    }
+
+    #[test]
+    fn dialog_beats_big_browser_tab_that_mentions_it() {
+        let wins = vec![w(1, "How to Save As - Google Chrome", 0, 0, 1920, 1040), w(2, "Save As", 300, 200, 700, 500)];
+        assert_eq!(pick_window(wins, "save as").unwrap().hwnd, 2);
+    }
+
+    #[test]
+    fn only_a_small_window_is_still_found() {
+        let wins = vec![w(1, "CapCut", 1063, 578, 143, 69)];
+        assert_eq!(pick_window(wins, "CapCut").unwrap().hwnd, 1);
+    }
 }
 
 /// Browsers and the apps built on them (extensions, Electron) ignore most UI Automation

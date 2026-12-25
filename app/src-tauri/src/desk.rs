@@ -51,6 +51,12 @@ pub fn wants(spec: &AgentSpec) -> bool {
     if draw.iter().any(|d| w.contains(d) || l.contains(d)) {
         return false;
     }
+    // Video editors (CapCut and the like) draw their own timeline and panels: this driver can't see
+    // their window and Windows refuses its actions there, so they go straight to the screen loop
+    // instead of losing a step or two to a hand-over every job.
+    if crate::agents::is_video_editor(&w) || crate::agents::is_video_editor(&l) {
+        return false;
+    }
     // An app where this driver handed over twice and never finished a job keeps the older loop.
     let m = memo_get(&app_key(spec));
     !(m.fallbacks >= 2 && m.ok == 0)
