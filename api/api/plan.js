@@ -9,6 +9,7 @@ const { visionOn, allowed, readJson, send, claudeJson, groqJson, imageBlock, pic
 const { research } = require('./_research');
 const { recentRuns, enabled } = require('./_memory');
 const { guideFor, plannerExamples } = require('./_learn');
+const { howTo, howToText } = require('./_howto');
 
 const SYSTEM = `You are the planner inside Tandem, a voice assistant that lives on a Windows PC.
 The person held the Windows key and spoke a request. You get what they said, the window they
@@ -98,7 +99,19 @@ Answer with ONLY this JSON:
              "mode": "quick|standard|deep for a RESEARCH agent, else null",
              "depends_on": "the name of the agent this one waits for (several: comma separated), else null",
              "goal": "a complete, standalone instruction for this agent, including any text it must type",
-             "first": "the agent's whole job as keys and typing when it can be done that way, else null (see below)"}]}
+             "first": "the agent's whole job as keys and typing when it can be done that way, else null (see below)",
+             "lookup": "a short how-to question for a quiet web search before the agent starts, else null (see below)"}]}
+
+Look it up first: when an agent's job is in a desktop app or in Windows itself (a setting, an option, a
+feature, a menu) and you are not completely sure of the exact menus, buttons or shortcuts, put a short how-to
+question in "lookup" that names the app (or Windows 11) and the job, for example "change screen brightness in
+Windows 11", "turn on dark mode in Windows 11", "export a video as mp4 in CapCut", "add page numbers in Word".
+Tandem searches the web quietly before the agent starts and hands it the steps, so it does not guess or click
+around. Write the question in general words: no names, file names, email addresses or text to type (they are
+saved and shared), so "rename a file in File Explorer", not "rename report_final.docx". Most jobs in an app the person has never used before, and most Windows settings, need it. Leave it null
+for typing or writing text, opening or searching a website, research agents, SHOW ONLY jobs you are sure about,
+and jobs whose steps you know for certain (copy, paste, save, undo, a shortcut you are sure of), and when
+"first" already does the whole job.
 
 First move: when an agent's job can be done with keyboard shortcuts and typing in its window, give ALL of
 it as "first", so it is done at once with no extra round trips: {"kind":"key","keys":"ctrl+l","then":[{"kind":"type","text":"github.com"},
@@ -168,7 +181,12 @@ function tidyAgents(agents) {
       let mode = nul(a.mode);
       mode = mode && MODES.includes(mode.toLowerCase()) ? mode.toLowerCase() : null;
       if (!mode && /^\s*research:/i.test(goal)) mode = 'standard';
-      return { name: noDash(a.name), window: a.window, launch: nul(a.launch), goal, mode, depends_on: nul(a.depends_on), first: firstMove(a.first), server: a.server === true };
+      const first = firstMove(a.first);
+      // A how-to question for the web, only for jobs done by clicking in an app (not research, not a job
+      // the first move already finishes).
+      let lookup = nul(a.lookup);
+      if (lookup && (mode || (first && first.finish))) lookup = null;
+      return { name: noDash(a.name), window: a.window, launch: nul(a.launch), goal, mode, depends_on: nul(a.depends_on), first, server: a.server === true, lookup: lookup ? lookup.slice(0, 200) : null };
     });
   const names = out.map((a) => String(a.name || '').toLowerCase());
   const deps = out.map(() => []);
@@ -249,13 +267,35 @@ module.exports = async (req, res) => {
     }
     const open = typeof plan.open === 'string' && plan.open.trim() && plan.open.trim().toLowerCase() !== 'null' ? plan.open.trim() : null;
     const clean = tidyAgents(agents);
-    // Each agent gets the person's corrections and the playbooks that match its job (best first).
-    if (enabled() && clean.length) {
+    // Each agent gets the person's corrections and the playbooks that match its job (best first), and,
+    // when the planner was not sure how the job is done, the steps a quick web search found (a saved
+    // answer from an earlier search when there is one, so a repeat costs no search). Both run side by
+    // side; a search that takes too long is left out so the agent is not held up, and it is still saved
+    // for next time when it finishes.
+    if (clean.length) {
       const none = { guide: '', playbook_ids: [] };
-      const guides = await Promise.all(clean.map((a) => within(guideFor(a), 900, none)));
+      const t1 = Date.now();
+      const [guides, hows] = await Promise.all([
+        enabled() ? Promise.all(clean.map((a) => within(guideFor(a), 900, none))) : clean.map(() => none),
+        Promise.all(
+          clean.map((a) =>
+            a.lookup ? within(howTo({ app: a.window || a.name, window: a.window, question: a.lookup, goal: a.goal, install_id: b.install_id }, { fast: true }), 7000, null) : null
+          )
+        ),
+      ]);
       clean.forEach((a, i) => {
-        a.guide = guides[i].guide || null;
-        a.playbook_ids = guides[i].playbook_ids || [];
+        let guide = guides[i].guide || '';
+        const how = howToText(hows[i]);
+        if (how) {
+          // The how-to goes first: the agent reads at most about 2400 characters of notes.
+          guide = how + (guide ? '\n\n' + guide.slice(0, Math.max(0, 2300 - how.length)) : '');
+          a.looked_up = hows[i].cached ? 'saved' : 'web';
+        } else if (a.lookup) {
+          a.looked_up = 'none';
+        }
+        if (a.lookup) console.log(`LOOKUP ${a.looked_up} ${Date.now() - t1}ms: ${a.lookup}`);
+        a.guide = guide || null;
+        a.playbook_ids = [...(guides[i].playbook_ids || []), ...(hows[i] && hows[i].found && hows[i].playbook_id ? [hows[i].playbook_id] : [])];
       });
     }
     send(res, 200, { say: noDash(plan.say), open, agents: clean, vision: visionOn(), model_ms: modelMs });

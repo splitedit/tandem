@@ -178,6 +178,31 @@ fn keys_of(s: &str) -> Option<String> {
     Some(k.to_string())
 }
 
+/// Notches to scroll for "scroll down a bit" and the like (negative is up), or None.
+fn scroll_words(n: &str) -> Option<i32> {
+    let n = n.replace("scroll the page ", "scroll ").replace("scroll this page ", "scroll ");
+    let (rest, sign) = if let Some(r) = n.strip_prefix("scroll down") {
+        (r, 1)
+    } else if let Some(r) = n.strip_prefix("scroll up") {
+        (r, -1)
+    } else {
+        return None;
+    };
+    let rest = rest.trim();
+    let rest = ["on this page", "on the page", "the page", "this page", "here"]
+        .iter()
+        .find_map(|w| rest.strip_suffix(w).or_else(|| rest.strip_prefix(w)))
+        .unwrap_or(rest)
+        .trim();
+    let notches = match rest {
+        "" | "some" => 5,
+        "a little" | "a bit" | "a little bit" | "slightly" | "a tiny bit" => 3,
+        "more" | "some more" | "a bit more" | "a little more" | "again" | "a lot" | "further" => 10,
+        _ => return None,
+    };
+    Some(sign * notches)
+}
+
 /// What was said, as a command this file can do, or None for the planner.
 pub(crate) fn parse(text: &str) -> Option<Cmd> {
     let mut n = norm(text);
@@ -212,6 +237,11 @@ pub(crate) fn parse(text: &str) -> Option<Cmd> {
             return Some(Cmd::Clear(String::new()))
         }
         _ => {}
+    }
+    // "Scroll down a little", "scroll the page down", "scroll down on this page": the mouse wheel over the
+    // page, never a key (a key does nothing while the address bar or a box has the focus).
+    if let Some(d) = scroll_words(&n) {
+        return Some(Cmd::Scroll(d));
     }
     if let Some(k) = n.strip_prefix("press ").or_else(|| n.strip_prefix("hit ")).and_then(|r| keys_of(r.trim_start_matches("the ").trim_end_matches(" key").trim())) {
         return Some(Cmd::Keys(k));
@@ -498,6 +528,16 @@ pub fn act_early(shared: &Shared, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_words_use_the_wheel() {
+        assert_eq!(parse("scroll down"), Some(Cmd::Scroll(5)));
+        assert_eq!(parse("Scroll down a little bit please"), Some(Cmd::Scroll(3)));
+        assert_eq!(parse("scroll the page down"), Some(Cmd::Scroll(5)));
+        assert_eq!(parse("scroll up on this page"), Some(Cmd::Scroll(-5)));
+        assert_eq!(parse("scroll down more"), Some(Cmd::Scroll(10)));
+        assert_eq!(parse("scroll down to the comments"), None);
+    }
 
     fn node(role: &str, name: &str, x: i32, y: i32) -> Node {
         Node { role: role.into(), name: name.into(), x, y, w: 80, h: 20 }

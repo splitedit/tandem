@@ -101,6 +101,20 @@ fn ref_name(data: &Value, r: &str) -> String {
         .to_string()
 }
 
+/// How far agent-browser says a scroll moved the page: it answers like {"scrolled": true, "x": 0, "y": 120}.
+/// Some(0) when it says nothing moved, None when the answer says neither (an older agent-browser).
+fn scroll_moved(v: &Value) -> Option<i64> {
+    let v = v.get("result").filter(|r| r.is_object()).unwrap_or(v);
+    let num = |k: &str| v.get(k).and_then(Value::as_f64);
+    let size = || (num("x").unwrap_or(0.0).abs() + num("y").unwrap_or(0.0).abs()).round() as i64;
+    match v.get("scrolled").and_then(Value::as_bool) {
+        Some(false) => Some(0),
+        Some(true) => Some(size().max(1)),
+        None if num("x").is_some() || num("y").is_some() => Some(size()),
+        None => None,
+    }
+}
+
 fn diff(before: &str, after: &str) -> String {
     // References are renumbered on each snapshot, so compare lines without them.
     let clean = |s: &str| -> Vec<String> {
@@ -360,6 +374,8 @@ pub fn run(
     // The box the agent last typed into or clicked, so Enter there can be checked like a Send button.
     let mut last_box = String::new();
     let mut lookups = 0usize;
+    // Pixels the page moved on the last scroll (agent-browser measures it).
+    let mut scrolled_by: i64 = 0;
     // Set when the last move was meant to finish the job: checked against the next look.
     let mut finish_after: Option<String> = None;
 
@@ -388,7 +404,12 @@ pub fn run(
             crate::live::note(&format!("{name}: left {} (not on your allowed sites)", host(&origin)));
             continue;
         }
-        let changed = if prev.is_empty() { String::new() } else { diff(&prev, &tree) };
+        let mut changed = if prev.is_empty() { String::new() } else { diff(&prev, &tree) };
+        // The last move scrolled the page: that is a change, even though the controls are the same.
+        if scrolled_by > 0 && changed == "NOTHING CHANGED" {
+            changed = String::new();
+        }
+        scrolled_by = 0;
         if !changed.is_empty() {
             if let Some(last) = history.last_mut() {
                 last.push_str(&format!(" -> {changed}"));
@@ -631,7 +652,19 @@ pub fn run(
             "scroll" => {
                 let d = action.direction.clone().unwrap_or_else(|| "down".into());
                 let px = (action.amount.unwrap_or(3).clamp(1, 20) * 200).to_string();
-                sess.cmd(&["scroll".to_string(), d.clone(), px], 30).map(|_| format!("scrolled {d}"))
+                sess.cmd(&["scroll".to_string(), d.clone(), px], 30).map(|v| match scroll_moved(&v) {
+                    Some(n) if n > 0 => {
+                        // The controls list hardly changes when a page scrolls, so the next comparison
+                        // would wrongly say nothing happened and the AI would try keys instead.
+                        scrolled_by = n;
+                        format!("scrolled {d}: the page moved {n} pixels. The list of controls barely changes when a page scrolls, so that is not a failure. Do not scroll again or press keys to scroll unless what you need is still not in the controls")
+                    }
+                    Some(_) => format!(
+                        "scrolled {d}, but the page did not move: it is already at the {} in that direction, or this part does not scroll. Do not try again with keys (pagedown, space, arrows): use what is in the controls, or scroll a specific list by its ref",
+                        if d == "up" { "top" } else { "end" }
+                    ),
+                    None => format!("scrolled {d}"),
+                })
             }
             other => Err(format!("{other} is not a move the browser driver knows")),
         };

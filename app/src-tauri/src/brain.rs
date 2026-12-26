@@ -311,6 +311,12 @@ pub struct AgentSpec {
     /// A research job the server does itself (search and read on the server, no browser).
     #[serde(default)]
     pub server: bool,
+    /// The how-to question the planner had searched on the web before this agent started, and how it
+    /// went: "web" (steps found now, in `guide`), "saved" (steps from an earlier search), "none".
+    #[serde(default)]
+    pub lookup: Option<String>,
+    #[serde(default)]
+    pub looked_up: Option<String>,
     /// Text handed over by the agent this one waited for (the research summary). Set by the app,
     /// or by the server when it did the research itself.
     #[serde(default, skip_serializing)]

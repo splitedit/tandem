@@ -2485,6 +2485,14 @@ fn agent(
     let mut at_step: usize = 0;
     let mut checklist: Vec<(String, bool)> = Vec::new();
     log_tasks(shared, job_uid, &run_uid, name, &spec.goal, spec.depends_on.as_deref(), "active", "", &[]);
+    if let Some(q) = spec.lookup.as_deref() {
+        let how = match spec.looked_up.as_deref() {
+            Some("web") => "found the steps on the web",
+            Some("saved") => "used the steps saved from an earlier search",
+            _ => "found nothing it could use",
+        };
+        crate::live::note(&format!("{name}: looked up \"{}\" before starting: {how}", short(q, 100)));
+    }
     // Research for a write-up, done on the server (a web search and the top pages read side by side):
     // seconds instead of a minute of clicking through pages. The browser is used if it fails.
     if spec.server {

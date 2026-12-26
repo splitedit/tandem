@@ -183,8 +183,8 @@ const BROWSER: &[(&[&str], &str)] = &[
     (&["incognito", "new incognito window", "open incognito", "private window"], "ctrl+shift+n"),
     (&["scroll to the top", "go to the top", "top of the page"], "home"),
     (&["scroll to the bottom", "go to the bottom", "bottom of the page"], "end"),
-    (&["page down", "scroll down"], "pagedown"),
-    (&["page up", "scroll up"], "pageup"),
+    (&["page down"], "pagedown"),
+    (&["page up"], "pageup"),
 ];
 
 /// Office apps share these.
@@ -378,6 +378,12 @@ pub fn run(fg: isize, text: &str) -> Option<String> {
     }
     let said = norm(text);
     if said.is_empty() || said.split_whitespace().count() > 6 {
+        return None;
+    }
+    // "Scroll down" and the like are done with the mouse wheel over the page (quick.rs). They used to be
+    // the PageDown key here, which does nothing while the address bar or another box has the focus,
+    // and older macros.json files still hold that, so scroll words never press keys from here.
+    if said.starts_with("scroll ") || matches!(crate::quick::parse(text), Some(crate::quick::Cmd::Scroll(_))) {
         return None;
     }
     let title = crate::input::info(fg).map(|w| w.title.to_lowercase()).unwrap_or_default();

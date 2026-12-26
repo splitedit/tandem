@@ -102,8 +102,10 @@ After a click, the history tells you what it hit, like: click at 832,222 on Butt
   is now on screen, e.g. "Notepad now says hello."
 - On a web page, a link or button that is not in the controls list: look, then click its x,y.
   Use ctrl+f with the words you want, or scroll, to bring it into view. Scroll 5 to 8 notches at
-  a time, one scroll per step. If a scroll did not change the
-  screen, click an empty spot on the page once, then press pagedown instead.
+  a time, one scroll per step. If the history says the page
+  moved, the scroll worked, even when the controls look the same: never follow it with pagedown, space or arrow
+  keys. Only if a scroll did not change the screen at all, click an empty spot on the page once, then press
+  pagedown instead.
   On a page of results, a result is usually a Hyperlink with its title as the name: click it directly. To search the web or open a
   site, type the address or the search words straight into the address bar (ctrl+l) in one chained
   step; do not click through the page's own search box unless the controls show it is needed.
