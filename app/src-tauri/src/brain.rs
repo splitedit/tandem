@@ -354,6 +354,59 @@ pub fn plan(cfg: &Config, req: &PlanRequest) -> Result<Plan, String> {
     Ok(p)
 }
 
+/// The system this copy of Tandem runs on, like "Windows 11, version 24H2 (OS build 26100.2605)",
+/// "macOS 15.2 on Apple silicon" or "Ubuntu 24.04 LTS (GNOME, wayland)". Read once and sent with every
+/// plan, step and how-to lookup, so web searches and moves fit this system (Windows 10 and 11 differ,
+/// and a Mac uses Cmd where Windows uses Ctrl).
+pub fn system_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(read_system).clone()
+}
+
+fn read_system() -> String {
+    #[cfg(windows)]
+    {
+        crate::direct::read_version().unwrap_or_else(|| "Windows".into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let v = std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|v| !v.is_empty());
+        let chip = if std::env::consts::ARCH == "aarch64" { "Apple silicon" } else { "Intel" };
+        match v {
+            Some(v) => format!("macOS {v} on {chip}"),
+            None => format!("macOS on {chip}"),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let name = std::fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string()))
+            })
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Linux".into());
+        let desk = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+        let extra: Vec<String> = [desk, session].into_iter().filter(|s| !s.trim().is_empty()).collect();
+        if extra.is_empty() {
+            name
+        } else {
+            format!("{name} ({})", extra.join(", "))
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        std::env::consts::OS.to_string()
+    }
+}
+
 /// The request with the person's own notes ("about you") added, read fresh for every call so an
 /// edit in the Agents window counts at once.
 fn with_about<T: Serialize>(req: &T) -> serde_json::Value {
@@ -361,6 +414,7 @@ fn with_about<T: Serialize>(req: &T) -> serde_json::Value {
     // The PC's own date and time, so "today's date" is never guessed by the AI.
     if let Some(o) = v.as_object_mut() {
         o.insert("now".into(), serde_json::Value::String(local_now()));
+        o.insert("os".into(), serde_json::Value::String(system_name()));
     }
     if let (Some(o), Some(a)) = (v.as_object_mut(), crate::sched::about_text()) {
         o.insert("about".into(), serde_json::Value::String(a));
@@ -770,6 +824,7 @@ pub struct HowTo {
 pub fn lookup(cfg: &Config, app: &str, window: &str, question: &str, goal: &str) -> Result<HowTo, String> {
     let body = serde_json::json!({
         "app": app, "window": window, "question": question, "goal": goal, "install_id": cfg.install_id,
+        "os": system_name(),
     });
     post_json(cfg, "/api/lookup", &body, 40)?.json().map_err(|e| e.to_string())
 }

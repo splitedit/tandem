@@ -301,6 +301,7 @@ module.exports = async (req, res) => {
       '\n\nWhat you did so far:\n' + shortHistory(b.history) +
       '\n\nWindow: ' + String(b.window_title || '') +
       (b.now ? '\nDate and time on this PC now: ' + String(b.now).slice(0, 60) + ' (use this for "today", never guess a date)' : '') +
+      (b.os ? '\nThis computer runs: ' + String(b.os).slice(0, 120) + ' (use this system\'s own settings, menus and keys)' : '') +
       (b.research ? '\n\nResearch status: ' + String(b.research).slice(0, 2500) : '') +
       (b.checklist ? '\n\nYour checklist:\n' + String(b.checklist).slice(0, 800) : '') +
       '\n\nControls now:\n' + controls.text.slice(0, b.driver ? 24000 : 14000) +

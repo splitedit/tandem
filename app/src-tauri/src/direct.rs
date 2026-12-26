@@ -361,7 +361,7 @@ fn top_memory_app(n: &str) -> Option<Result<String, String>> {
     }))
 }
 
-fn read_version() -> Option<String> {
+pub(crate) fn read_version() -> Option<String> {
     let mut cmd = std::process::Command::new("reg");
     cmd.args(["query", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"]);
     #[cfg(windows)]

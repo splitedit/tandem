@@ -32,38 +32,44 @@ jobs:
   mac:
     needs: [release]
     if: ${{ !cancelled() && needs.release.result != 'failure' }}
-    # Apple silicon runner; the Intel build is cross-compiled on it.
+    # One Apple silicon runner builds both Macs, one after the other (the Intel build is cross-compiled).
+    # It used to be two jobs, and GitHub often has no second Apple silicon runner free: the job then sat
+    # in the queue for 15 minutes and was cancelled, which failed the whole run.
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: mac-both
       - uses: actions/setup-node@v4
         with:
           node-version: 20
       - name: Fetch agent-desktop and agent-browser (pinned, checksum-checked)
-        run: bash scripts/fetch-helpers.sh ${{ matrix.target }}
+        run: |
+          bash scripts/fetch-helpers.sh aarch64-apple-darwin
+          bash scripts/fetch-helpers.sh x86_64-apple-darwin
       # The public app: people sign in with their own account. No key, no admin screens.
       - name: Set the admin screens aside
         run: bash scripts/admin-screens-aside.sh
-      - name: Build the public app (.dmg)
+      - name: Build the public app for Apple silicon (.dmg)
         working-directory: app
-        run: npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }} --bundles dmg
-      - name: Add the .dmg to the release
+        run: npx --yes @tauri-apps/cli@^2 build --target aarch64-apple-darwin --bundles dmg
+      - name: Build the public app for Intel Macs (.dmg)
+        working-directory: app
+        run: npx --yes @tauri-apps/cli@^2 build --target x86_64-apple-darwin --bundles dmg
+      - name: Add the .dmg files to the release
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: mac-linux-build-${{ github.run_number }}
           fail_on_unmatched_files: true
-          files: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          files: |
+            target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
 
   linux:
     needs: [release]

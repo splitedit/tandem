@@ -104,7 +104,7 @@ Answer with ONLY this JSON:
 
 Look it up first: when an agent's job is in a desktop app or in Windows itself (a setting, an option, a
 feature, a menu) and you are not completely sure of the exact menus, buttons or shortcuts, put a short how-to
-question in "lookup" that names the app (or Windows 11) and the job, for example "change screen brightness in
+question in "lookup" that names the app (or the system and its version) and the job, for example "change screen brightness in
 Windows 11", "turn on dark mode in Windows 11", "export a video as mp4 in CapCut", "add page numbers in Word".
 Tandem searches the web quietly before the agent starts and hands it the steps, so it does not guess or click
 around. Write the question in general words: no names, file names, email addresses or text to type (they are
@@ -240,6 +240,7 @@ module.exports = async (req, res) => {
           : '') +
         (Array.isArray(b.previous) && b.previous.length ? 'Conversation so far (oldest first):\n' + b.previous.slice(-8).join('\n') + '\n\n' : '') +
         (b.now ? 'Date and time on the person\'s PC now: ' + String(b.now).slice(0, 60) + '\n\n' : '') +
+        (b.os ? 'This computer runs: ' + String(b.os).slice(0, 120) + '. Plan for this system and version: its own settings, menus and keys, and name it in any "lookup" question ("in Windows 10", "on macOS").\n\n' : '') +
         'Request: ' + transcript +
         '\n\nWindow in front: ' + String(b.foreground || '') +
         '\n\nOpen windows:\n- ' + (Array.isArray(b.windows) ? b.windows.slice(0, 30).join('\n- ') : '') +
@@ -279,7 +280,7 @@ module.exports = async (req, res) => {
         enabled() ? Promise.all(clean.map((a) => within(guideFor(a), 900, none))) : clean.map(() => none),
         Promise.all(
           clean.map((a) =>
-            a.lookup ? within(howTo({ app: a.window || a.name, window: a.window, question: a.lookup, goal: a.goal, install_id: b.install_id }, { fast: true }), 7000, null) : null
+            a.lookup ? within(howTo({ app: a.window || a.name, window: a.window, question: a.lookup, goal: a.goal, install_id: b.install_id, os: b.os }, { fast: true }), 7000, null) : null
           )
         ),
       ]);
