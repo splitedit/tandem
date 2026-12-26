@@ -123,8 +123,8 @@ fn run(app: &AppHandle) {
     set_state(false, now_secs());
     // Started from the setup screens, Remy's pointer still needs to show on Chrome's page.
     let overlay = tauri::Manager::get_webview_window(app, "overlay");
-    if let Some(o) = &overlay {
-        let _ = o.show();
+    if overlay.is_some() {
+        ui::show_overlay(app);
     }
     let hide_after = !crate::hover::ready();
     let _ = crate::shell::open("chrome.exe", "chrome://inspect/#remote-debugging");

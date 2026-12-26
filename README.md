@@ -47,7 +47,8 @@ app/src-tauri/   Rust + Tauri 2 desktop app
   src/agents.rs    the agent loop, one thread per agent
   src/flow.rs      press -> listen -> plan -> agents -> done
   src/ui.rs        overlay + pill windows, tray, events
-app/ui/          overlay.html/js (cursors, frames), pill.html/js (top pill)
+app/ui/          overlay.html/js (cursors, frames), setup.html/js (first-run setup),
+                 notch.html/js/css + remy-anim.css (the notch at the top of the screen and the app that opens from it)
 api/             Vercel functions: transcribe, plan, step (keys stay here)
 ```
 

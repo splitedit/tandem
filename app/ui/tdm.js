@@ -1,4 +1,4 @@
-// Shared by Tandem's user-app pages (user.html, remy.html, review.html): talking to the app, and Remy's face.
+// Shared by Tandem's user-app pages (setup.html, notch.html): talking to the app, and Remy's face.
 // The pages talk to Tandem through one command, `control` (app/src-tauri/src/hover.rs), and hear its
 // "desk" events. Plain script (no build step), so it loads straight from app/ui.
 (function () {

@@ -2,8 +2,8 @@
 // works across your apps, each with its own cursor.
 //
 // Windows: the always-on overlay (click-through, never focused) draws the buddy cursor that
-// follows your mouse plus every agent's cursor and "working" bar; the pill at the bottom of the
-// screen shows listening / thinking / agents and holds Stop.
+// follows your mouse plus every agent's cursor, with Remy's replies next to it; Remy's notch at the
+// top of the screen (notch.rs) shows what he is doing and opens into the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
@@ -35,6 +35,7 @@ mod chrome_setup;
 mod chrome_debug;
 mod vocab;
 mod metrics;
+mod notch;
 mod record;
 mod screen;
 mod server;
@@ -62,40 +63,6 @@ mod linux_sys;
 
 use std::sync::Arc;
 
-#[tauri::command]
-fn stop_all(app: tauri::AppHandle, shared: tauri::State<'_, Arc<state::Shared>>) {
-    flow::stop_all(&app, &shared);
-}
-
-#[tauri::command]
-fn answer(yes: bool, shared: tauri::State<'_, Arc<state::Shared>>) {
-    shared.answer(yes);
-}
-
-/// The pill measured a question and asks for the height that shows all of it.
-#[tauri::command]
-fn pill_fit(h: f64, app: tauri::AppHandle) {
-    ui::pill_fit(&app, h);
-}
-
-/// A request typed into the type box: it goes to the agents exactly like a spoken one.
-#[tauri::command]
-fn submit_text(text: String, app: tauri::AppHandle, shared: tauri::State<'_, Arc<state::Shared>>) {
-    ui::hide_typebox(&app);
-    let text = text.trim().to_string();
-    if text.is_empty() {
-        return;
-    }
-    let shared = shared.inner().clone();
-    // Words typed with digits or capitals inside (n8n, CapCut) are learned for listening.
-    vocab::learn_typed(&text);
-    std::thread::spawn(move || {
-        // Let the type box disappear first, so it is not in the screenshot the planner looks at.
-        std::thread::sleep(std::time::Duration::from_millis(180));
-        flow::job_text(&app, &shared, text);
-    });
-}
-
 /// The Agents window: saved agents, schedules, the daily limit and the notes about the person.
 #[tauri::command]
 fn agents_get() -> serde_json::Value {
@@ -120,11 +87,6 @@ fn agent_run_now(id: u64, app: tauri::AppHandle, shared: tauri::State<'_, Arc<st
         sched::run_agent(&app, &shared, a);
     });
     Ok(())
-}
-
-#[tauri::command]
-fn close_typebox(app: tauri::AppHandle) {
-    ui::hide_typebox(&app);
 }
 
 /// Tandem was opened again: from the Start menu, or by a tandem:// link (the sign-in page's
@@ -195,7 +157,7 @@ fn main() {
                 let _ = webview.eval("document.documentElement.dataset.edition='user'");
             }
         })
-        .invoke_handler(tauri::generate_handler![stop_all, answer, submit_text, close_typebox, pill_fit, agents_get, agents_save, agent_run_now, hover::control])
+        .invoke_handler(tauri::generate_handler![agents_get, agents_save, agent_run_now, hover::control])
         .setup(move |app| {
             {
                 use tauri_plugin_deep_link::DeepLinkExt;

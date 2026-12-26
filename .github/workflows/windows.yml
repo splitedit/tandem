@@ -28,13 +28,13 @@ jobs:
       # The public app: people sign in with their own account. It carries no key, no model or
       # plan settings, and no admin screens.
       # The admin screens (Hover's console, with model and provider settings) are set aside so they
-      # are not inside the public app at all; the public app has its own screens (user.html, remy.html).
+      # are not inside the public app at all; the public app has its own screens (setup.html, then Remy's notch: notch.html).
       - name: Set the admin screens aside
         shell: pwsh
         working-directory: app
         run: |
           New-Item -ItemType Directory -Force -Path admin-ui | Out-Null
-          $files = @('index.html','app.js','app.css','studio-input.js','input-worklet.js','firecrawl.png','hills.svg','plane.svg','sphere.svg','notes.svg','brand.svg','display-italic.woff2','display-normal.woff2','geist.woff2','geist-mono.woff2')
+          $files = @('index.html','agents.html','agents.js','app.js','app.css','studio-input.js','input-worklet.js','firecrawl.png','hills.svg','plane.svg','sphere.svg','notes.svg','brand.svg','display-italic.woff2','display-normal.woff2','geist.woff2','geist-mono.woff2')
           foreach ($f in $files) { if (Test-Path "ui/$f") { Move-Item "ui/$f" admin-ui/ } }
           Get-ChildItem ui -Filter 'part-*.js' | Move-Item -Destination admin-ui/
           Get-ChildItem ui -Filter 'instrument-*.svg' | Move-Item -Destination admin-ui/

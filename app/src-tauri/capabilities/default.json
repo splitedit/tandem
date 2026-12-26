@@ -1,11 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The overlay and the pill listen for events; the pill can call stop_all and answer; the type box sends typed requests. The Agents window reads and saves agents and notes. The console, command bar and review card are Hover's interface and talk to Tandem through control.",
+  "description": "The overlay listens for events. The setup window (console) and Remy's notch (widget) talk to Tandem through control. The agents and confirm windows are only in the admin app.",
   "windows": [
     "overlay",
-    "pill",
-    "typebox",
     "agents",
     "console",
     "widget",

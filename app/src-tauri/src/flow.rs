@@ -84,8 +84,8 @@ pub fn on_key(app: &AppHandle, shared: &Arc<Shared>, k: Key) {
             settle(app, shared);
         }
         Key::Escape => {
-            // Esc inside the type box only closes the box; it must not also stop the agents.
-            if ui::typebox_visible(app) {
+            // Esc in the open app only closes the app; it must not also stop the agents.
+            if crate::notch::has_keyboard(app) {
                 return;
             }
             if shared.busy.load(Ordering::SeqCst) {
@@ -131,10 +131,8 @@ fn start_listening(app: &AppHandle, shared: &Arc<Shared>) {
         std::thread::spawn(move || brain::warm(&sh.cfg));
     }
 
-    let a = app.clone();
     let sh = shared.clone();
     match voice::Recorder::start(move |v| {
-        ui::level(&a, v);
         sh.vad.feed(v);
     }) {
         Ok(r) => {

@@ -1,20 +1,10 @@
-// The two windows: the overlay (whole screen, see-through, clicks pass through) and the pill
-// (bottom centre, above the taskbar; it moves to the top when an agent needs the spot under it).
-// Neither ever takes focus, so the app you are working in stays in front.
+// The overlay (whole screen, see-through, clicks pass through) with the cursors and Remy's replies,
+// and the tray icon. It never takes focus, so the app you are working in stays in front.
+// Everything else on screen is Remy's notch (notch.rs).
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
-
-pub const PILL_W: f64 = 420.0;
-pub const PILL_H: f64 = 96.0;
-/// A question gets a wider pill, as tall as its whole text needs.
-pub const ASK_W: f64 = 600.0;
-pub const ASK_MAX_H: f64 = 420.0;
-pub const TYPE_W: f64 = 560.0;
-pub const TYPE_H: f64 = 76.0;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 
 /// The colours agents get, in order.
 pub const COLORS: [&str; 6] = [
@@ -28,63 +18,27 @@ pub fn place_windows(app: &AppHandle) {
             let _ = ov.set_size(*m.size());
         }
         let _ = ov.set_focusable(false);
-        let _ = ov.set_ignore_cursor_events(true);
+        // On Linux a window can only be made click-through once it has been shown (asking earlier
+        // stops the whole app), so that waits for show_overlay.
+        if !cfg!(target_os = "linux") {
+            let _ = ov.set_ignore_cursor_events(true);
+        }
         // Shown once setup is finished (hover::apply_ready).
         let _ = ov.hide();
     }
-    let _ = PILL_APP.set(app.clone());
-    if let Some(pill) = app.get_webview_window("pill") {
-        let _ = pill.set_focusable(false);
-        let _ = pill.set_ignore_cursor_events(true);
-        place_pill(&pill, PILL_W, PILL_H);
-        let _ = pill.hide();
-    }
-    if let Some(t) = app.get_webview_window("typebox") {
-        let _ = t.hide();
+}
+
+/// Shows the cursors' see-through window; clicks go through it.
+pub fn show_overlay(app: &AppHandle) {
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.show();
+        let _ = ov.set_ignore_cursor_events(true);
     }
 }
 
-/// Opens the type box (a bar near the top of the screen) so a request can be typed instead of
-/// said. The one window that takes focus, because it has to receive the keys you type.
+/// Ready to type a request (Ctrl+Alt+Space, the tray): the app opens with the Ask box selected.
 pub fn show_typebox(app: &AppHandle) {
-    // Typing now happens in the command bar (Hover's interface).
     crate::hover::reveal(app);
-    if true {
-        return;
-    }
-    let Some(w) = app.get_webview_window("typebox") else {
-        return;
-    };
-    if let Ok(Some(m)) = w.primary_monitor() {
-        let s = m.scale_factor();
-        let tw = (TYPE_W * s) as u32;
-        let th = (TYPE_H * s) as u32;
-        let x = m.position().x + ((m.size().width.saturating_sub(tw)) / 2) as i32;
-        let y = m.position().y + (f64::from(m.size().height) * 0.2) as i32;
-        let _ = w.set_size(PhysicalSize::new(tw, th));
-        let _ = w.set_position(PhysicalPosition::new(x, y));
-    }
-    let _ = w.set_focusable(true);
-    let _ = w.show();
-    // Windows only lets the app that got the last key take focus: take it properly, then ask.
-    #[cfg(windows)]
-    if let Ok(h) = w.hwnd() {
-        let _ = crate::input::bring_to_front(h.0 as isize);
-    }
-    let _ = w.set_focus();
-    let _ = app.emit("typebox-open", ());
-}
-
-pub fn hide_typebox(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("typebox") {
-        let _ = w.hide();
-    }
-}
-
-pub fn typebox_visible(app: &AppHandle) -> bool {
-    app.get_webview_window("typebox")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
 }
 
 /// Opens the Agents window (saved agents, schedules and the notes about the person).
@@ -99,10 +53,12 @@ pub fn show_agents(app: &AppHandle) {
 
 pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Tandem", true, None::<&str>)?;
+    // The key you hold to talk has another name on each system.
+    let key = if cfg!(target_os = "macos") { "Command" } else if cfg!(target_os = "linux") { "Super" } else { "Windows" };
     let hint = MenuItem::with_id(
         app,
         "hint",
-        "Say \"Remy\" or hold the Windows key",
+        format!("Say \"Remy\" or hold the {key} key"),
         false,
         None::<&str>,
     )?;
@@ -113,7 +69,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let resume = MenuItem::with_id(app, "resume_listen", "Resume listening", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&hint, &console, &typing, &pause, &resume, &agents, &quit])?;
     let mut tray = TrayIconBuilder::with_id("tandem")
-        .tooltip("Tandem: say \"Remy\" and your request, hold the Windows key and talk, or press Ctrl+Alt+Space to type")
+        .tooltip(format!("Tandem: say \"Remy\" and your request, hold the {key} key and talk, or press Ctrl+Alt+Space to type"))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
@@ -137,6 +93,10 @@ pub fn to_overlay(app: &AppHandle, x: i32, y: i32) -> (f64, f64) {
     if let Some(ov) = app.get_webview_window("overlay") {
         let s = ov.scale_factor().unwrap_or(1.0);
         let o = ov.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
+        // A Mac gives the mouse and the controls in points already, not in screen pixels.
+        if cfg!(target_os = "macos") {
+            return (f64::from(x) - f64::from(o.x) / s, f64::from(y) - f64::from(o.y) / s);
+        }
         return (f64::from(x - o.x) / s, f64::from(y - o.y) / s);
     }
     (f64::from(x), f64::from(y))
@@ -180,10 +140,10 @@ struct Say {
 }
 
 /// Shows text in the bubble that rides along with your cursor, typed out live.
-/// A soft click from the pill window: a spoken command was understood. Off with "click_sound": false.
+/// A soft click: a spoken command was understood. Off with "click_sound": false.
 pub fn tick(app: &AppHandle, on: bool) {
     if on {
-        let _ = app.emit_to("pill", "tick", ());
+        let _ = app.emit_to("overlay", "tick", ());
     }
 }
 
@@ -201,79 +161,13 @@ pub fn say(app: &AppHandle, state: &'static str, text: &str) {
     );
 }
 
-/// The pill sits at the bottom of the screen, or at the top after an agent needed the spot under it.
-static PILL_TOP: AtomicBool = AtomicBool::new(false);
-/// The pill's size now, in logical pixels.
-static PILL_SIZE: Mutex<(f64, f64)> = Mutex::new((PILL_W, PILL_H));
-static PILL_APP: OnceLock<AppHandle> = OnceLock::new();
-
-/// Sizes the pill and puts it at the bottom centre (just above the taskbar) or the top centre.
-fn place_pill(w: &tauri::WebviewWindow, width: f64, height: f64) {
-    if let Ok(mut sz) = PILL_SIZE.lock() {
-        *sz = (width, height);
-    }
-    if let Ok(Some(m)) = w.primary_monitor() {
-        let s = m.scale_factor();
-        let pw = (width * s) as u32;
-        let ph = (height * s) as u32;
-        let x = m.position().x + ((m.size().width.saturating_sub(pw)) / 2) as i32;
-        let y = if PILL_TOP.load(Ordering::Relaxed) {
-            m.position().y + (10.0 * s) as i32
-        } else {
-            let screen_bottom = m.position().y + m.size().height as i32;
-            crate::input::work_bottom().min(screen_bottom) - ph as i32 - (6.0 * s) as i32
-        };
-        let _ = w.set_size(PhysicalSize::new(pw, ph));
-        let _ = w.set_position(PhysicalPosition::new(x, y));
-    }
-}
-
-/// Called before every mouse click, drag or scroll an agent makes: when the pill is on that spot it
-/// moves to the other end of the screen first, so the click reaches the app instead of the pill
-/// (agents kept clicking the pill where it covered Chrome's tabs).
+/// Called before every mouse click, drag or scroll an agent makes: if Tandem's own notch (or the admin
+/// app's command bar) covers that point, it makes way first, so the click reaches the app behind it.
 pub fn make_way(x: i32, y: i32) {
     crate::hover::uncover(x, y);
-    let Some(app) = PILL_APP.get() else {
-        return;
-    };
-    let Some(w) = app.get_webview_window("pill") else {
-        return;
-    };
-    if !w.is_visible().unwrap_or(false) {
-        return;
-    }
-    let (Ok(p), Ok(sz)) = (w.outer_position(), w.outer_size()) else {
-        return;
-    };
-    let pad = 12;
-    let inside = x >= p.x - pad
-        && x <= p.x + sz.width as i32 + pad
-        && y >= p.y - pad
-        && y <= p.y + sz.height as i32 + pad;
-    if !inside {
-        return;
-    }
-    PILL_TOP.fetch_xor(true, Ordering::Relaxed);
-    let (pw, ph) = PILL_SIZE.lock().map(|s| *s).unwrap_or((PILL_W, PILL_H));
-    place_pill(&w, pw, ph);
-    std::thread::sleep(std::time::Duration::from_millis(150));
 }
 
-/// The pill page measured a question and asks for exactly the height it needs.
-pub fn pill_fit(app: &AppHandle, h: f64) {
-    let Some(w) = app.get_webview_window("pill") else {
-        return;
-    };
-    let (pw, ph) = PILL_SIZE.lock().map(|s| *s).unwrap_or((PILL_W, PILL_H));
-    if pw != ASK_W {
-        return;
-    }
-    let h = h.clamp(PILL_H, ASK_MAX_H).round();
-    if (h - ph).abs() >= 2.0 {
-        place_pill(&w, pw, h);
-    }
-}
-
+/// What Tandem is doing now: the notch shows it, and replies are written next to your cursor.
 pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count: usize) {
     // Nothing from Tandem shows before setup is finished.
     if !crate::hover::ready() {
@@ -288,11 +182,10 @@ pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count
         text: text.into(),
         count,
     };
-    // The command bar, console and review card (Hover's interface) show this now.
+    // Remy's notch (the admin app: its console, command bar and review card) shows this.
     crate::hover::pill(app, state, &p.text);
     // Only Tandem's replies are written next to your cursor, never your own spoken words, so
-    // you never have to look up at the pill. Done lives only there; the pill keeps listening
-    // (with its bars), agents (with Stop), questions and errors.
+    // you never have to look up at the notch.
     if matches!(state, "agents" | "done" | "error")
         && p.text != "Listening…"
         && p.text != "Working…"
@@ -303,19 +196,8 @@ pub fn pill(app: &AppHandle, state: &'static str, text: impl Into<String>, count
     if state == "ask" {
         crate::telegram::notify(&format!("Tandem asks: {} (reply yes or no)", p.text));
     }
-    let bubble_only = matches!(state, "thinking" | "done");
-    // The old pill stays hidden: Hover's command bar (crate::hover) took its place.
-    if let Some(w) = app.get_webview_window("pill") {
-        let _ = w.hide();
-    }
-    let _ = bubble_only;
-
     // The overlay listens too, so the cursor can pulse while you talk.
     let _ = app.emit_to("overlay", "pill", p);
-}
-
-pub fn level(app: &AppHandle, v: f32) {
-    let _ = app.emit_to("pill", "level", v);
 }
 
 #[derive(Clone, Serialize)]

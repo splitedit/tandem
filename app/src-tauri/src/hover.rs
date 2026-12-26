@@ -198,7 +198,7 @@ pub fn talk_back() -> bool {
 }
 
 /// True once Tandem may work: always in the admin app; in the public app only after signing in and
-/// finishing the setup screens. Until then floating Remy, the cursors, listening, the hotkeys, Telegram
+/// finishing the setup screens. Until then Remy's notch, the cursors, listening, the hotkeys, Telegram
 /// and scheduled agents all stay off.
 pub fn ready() -> bool {
     if cfg!(feature = "admin") {
@@ -218,7 +218,8 @@ pub fn setup_done_here() -> bool {
 
 static SHOWN: AtomicBool = AtomicBool::new(false);
 
-/// Shows or hides what only works after setup: floating Remy and the cursor overlay.
+/// Shows or hides what only works after setup: Remy's notch and the cursor overlay. The public app's
+/// setup window closes when setup is done, and comes back when you sign out.
 pub fn apply_ready(app: &AppHandle) {
     crate::input::FAST_MOUSE.store(with(|s| s.prefs["fast_mouse"].as_bool().unwrap_or(false)), Ordering::Relaxed);
     let ok = ready();
@@ -226,7 +227,16 @@ pub fn apply_ready(app: &AppHandle) {
         return;
     }
     SHOWN.store(ok, Ordering::SeqCst);
-    if let Some(w) = app.get_webview_window("widget") {
+    if !cfg!(feature = "admin") {
+        crate::notch::show(app, ok);
+        if ok {
+            if let Some(c) = app.get_webview_window("console") {
+                let _ = c.hide();
+            }
+        } else {
+            show_setup(app);
+        }
+    } else if let Some(w) = app.get_webview_window("widget") {
         if ok {
             let _ = resize_widget(app, "rest", None, None, true);
             let _ = w.show();
@@ -237,7 +247,7 @@ pub fn apply_ready(app: &AppHandle) {
     }
     if let Some(o) = app.get_webview_window("overlay") {
         if ok {
-            let _ = o.show();
+            crate::ui::show_overlay(app);
         } else {
             let _ = o.hide();
         }
@@ -269,15 +279,24 @@ pub fn account_changed(app: &AppHandle) {
         }
     }
     apply_ready(app);
+    // Signed in, but setup was left half-way: carry on with it (once, so closing it stays closed).
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if !cfg!(feature = "admin") && crate::auth::signed_in() && crate::auth::setup_known() == Some(false) && !ASKED.swap(true, Ordering::SeqCst) {
+        if let Some(c) = app.get_webview_window("console") {
+            if !c.is_visible().unwrap_or(true) {
+                show_setup(app);
+            }
+        }
+    }
     both(app, "account", crate::auth::account());
     if let Some(sh) = app.try_state::<Arc<Shared>>() {
         both(app, "settings", snapshot(&sh));
     }
 }
 
-/// Opens Tandem's window on the setup screens (signing in comes first there).
+/// Opens the setup window (signing in comes first there).
 pub fn show_setup(app: &AppHandle) {
-    show_console(app, Some("setup"));
+    show_window(app, Some("setup"));
 }
 
 pub fn approve(app: &AppHandle, shared: &Shared, run_id: u64, question: String) -> bool {
@@ -353,7 +372,12 @@ fn desk(app: &AppHandle, target: &str, kind: &str, payload: Value) {
 
 /// Tells Tandem's window about something (the Telegram link result, say).
 pub fn tell_console(app: &AppHandle, kind: &str, payload: Value) {
-    desk(app, "console", kind, payload);
+    both(app, kind, payload);
+}
+
+/// Sends an event to Remy's notch.
+pub fn to_notch(app: &AppHandle, kind: &str, payload: Value) {
+    desk(app, "widget", kind, payload);
 }
 
 fn both(app: &AppHandle, kind: &str, payload: Value) {
@@ -418,7 +442,7 @@ fn snapshot(_shared: &Shared) -> Value {
             "grok_composer": false, "credential_store": true, "global_shortcut": true},
         "isolated_profile": false, "smoke": false, "voice_active": !crate::ears::paused(),
         "account": crate::auth::account(), "chrome_fast": crate::chrome_debug::fast_ready(), "chrome_dir": crate::chrome_debug::folder(), "teaching": crate::teach::active(),
-        "telegram": crate::telegram::linked(), "version": env!("CARGO_PKG_VERSION"),
+        "telegram": crate::telegram::linked(), "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
     })
 }
 
@@ -549,8 +573,12 @@ pub fn job_end(outcome: &str, message: &str) {
     set_state(app);
 }
 
-/// A short note in the command bar.
+/// A short note: next to your cursor, like Remy's replies (the admin app: in its command bar).
 pub fn notice(app: &AppHandle, message: &str) {
+    if !cfg!(feature = "admin") {
+        crate::ui::say(app, "done", message);
+        return;
+    }
     desk(app, "widget", "notice", json!({"message": message, "error": false}));
 }
 
@@ -584,8 +612,13 @@ pub fn pill(app: &AppHandle, state: &str, text: &str) {
             if let Ok(mut r) = REVIEW.lock() {
                 *r = Some(card.clone());
             }
-            show_confirm(app);
-            desk(app, "confirm", "review", card);
+            if cfg!(feature = "admin") {
+                show_confirm(app);
+                desk(app, "confirm", "review", card);
+            } else {
+                // Remy asks from the notch. It never takes the keyboard, so typing goes on where it was.
+                to_notch(app, "review", card);
+            }
             set_state(app);
         }
         "idle" => {
@@ -611,6 +644,7 @@ fn close_review(app: &AppHandle) {
         if let Some(w) = app.get_webview_window("confirm") {
             let _ = w.hide();
         }
+        to_notch(app, "review_done", json!({}));
         set_state(app);
     }
 }
@@ -647,13 +681,8 @@ fn widget_size(view: &str, content_width: Option<u64>) -> Result<(f64, f64), Str
 /// Hover's own sizing of the command bar: centred near the top of the screen, never off it.
 fn resize_widget(app: &AppHandle, view: &str, content_width: Option<u64>, draft_height: Option<u64>, anchor: bool) -> Result<(), String> {
     if !cfg!(feature = "admin") {
-        // The user app's floating Remy has its own sizes (remy.html).
-        let v = match view {
-            "compose" | "welcome" => "cmd",
-            "expanded" | "controls" | "setup" => "med",
-            other => other,
-        };
-        return remy_resize(app, v);
+        // The public app's notch sizes itself (notch.rs, notch.js).
+        return Ok(());
     }
     let w = app.get_webview_window("widget").ok_or("Controls unavailable")?;
     let (mut width, mut height) = widget_size(view, content_width)?;
@@ -719,70 +748,6 @@ fn move_widget(app: &AppHandle, x: f64, y: f64) -> Result<(), String> {
     let left = ((mouse.x - x * k) as i32).clamp(area.position.x, area.position.x + area.size.width.saturating_sub(size.width) as i32);
     let top = ((mouse.y - y * k) as i32).clamp(area.position.y, area.position.y + area.size.height.saturating_sub(size.height) as i32);
     w.set_position(PhysicalPosition::new(left, top)).map_err(e)?;
-    if VIEW.lock().map(|v| v.as_str() != "cmd").unwrap_or(true) {
-        if let Ok(mut c) = CORNER.lock() {
-            *c = Some((left + size.width as i32, top + size.height as i32));
-        }
-    }
-    Ok(())
-}
-
-/// Where floating Remy's bottom-right corner sits (physical pixels), so he stays where he was put.
-static CORNER: Mutex<Option<(i32, i32)>> = Mutex::new(None);
-/// Floating Remy's current view: mini, hint, med or cmd.
-static VIEW: Mutex<String> = Mutex::new(String::new());
-
-/// Floating Remy (the user app): small Remy, Remy with a note beside him, the opened card, or the
-/// command bar. Small, note and card keep his bottom-right corner where it was; the command bar
-/// opens at the top centre of the screen, and closing it puts Remy back.
-fn remy_resize(app: &AppHandle, view: &str) -> Result<(), String> {
-    let w = app.get_webview_window("widget").ok_or("Controls unavailable")?;
-    let (width, height) = match view {
-        "mini" | "rest" | "pebble" | "compact" => (104., 82.),
-        "hint" => (360., 150.),
-        "med" => (400., 458.),
-        "cmd" => (640., 300.),
-        _ => return Err("Unknown size".into()),
-    };
-    let view = if matches!(view, "rest" | "pebble" | "compact") { "mini" } else { view };
-    let e = |e: tauri::Error| e.to_string();
-    let prev_view = VIEW.lock().map(|v| v.clone()).unwrap_or_default();
-    let pos = w.outer_position().map_err(e)?;
-    let prev = w.outer_size().map_err(e)?;
-    if prev_view != "cmd" && !prev_view.is_empty() {
-        if let Ok(mut c) = CORNER.lock() {
-            *c = Some((pos.x + prev.width as i32, pos.y + prev.height as i32));
-        }
-    }
-    let screen = if view == "cmd" {
-        let p = app.cursor_position().map_err(e)?;
-        app.monitor_from_point(p.x, p.y).map_err(e)?.or(w.current_monitor().map_err(e)?)
-    } else {
-        w.current_monitor().map_err(e)?.or(w.primary_monitor().map_err(e)?)
-    };
-    let Some(screen) = screen else { return Ok(()) };
-    let scale = screen.scale_factor();
-    let size = LogicalSize::new(width, height).to_physical::<u32>(scale);
-    let area = screen.work_area();
-    let (ax, ay, aw, ah) = (area.position.x, area.position.y, area.size.width as i32, area.size.height as i32);
-    let (x, y) = if view == "cmd" {
-        (ax + (aw - size.width as i32) / 2, ay + (ah as f64 * 0.12) as i32)
-    } else {
-        let (cx, cy) = CORNER
-            .lock()
-            .ok()
-            .and_then(|c| *c)
-            .unwrap_or((ax + aw - (20. * scale) as i32, ay + ah - (16. * scale) as i32));
-        (cx - size.width as i32, cy - size.height as i32)
-    };
-    let x = x.clamp(ax, ax + (aw - size.width as i32).max(0));
-    let y = y.clamp(ay, ay + (ah - size.height as i32).max(0));
-    w.set_size(size).map_err(e)?;
-    w.set_position(PhysicalPosition::new(x, y)).map_err(e)?;
-    if let Ok(mut v) = VIEW.lock() {
-        *v = view.to_string();
-    }
-    desk(app, "widget", "view", json!({"view": view}));
     Ok(())
 }
 
@@ -790,6 +755,10 @@ fn remy_resize(app: &AppHandle, view: &str) -> Result<(), String> {
 pub fn reveal(app: &AppHandle) {
     if !ready() {
         show_setup(app);
+        return;
+    }
+    if !cfg!(feature = "admin") {
+        crate::notch::open(app, None, true);
         return;
     }
     let view = if RUNNING.load(Ordering::SeqCst) {
@@ -812,7 +781,21 @@ pub fn reveal(app: &AppHandle) {
     desk(app, "widget", "focus", json!({"view": view}));
 }
 
+/// Opens Tandem: the app in Remy's notch once setup is done, the setup window before that (the admin
+/// app: its console).
 pub fn show_console(app: &AppHandle, tab: Option<&str>) {
+    if !cfg!(feature = "admin") {
+        if ready() {
+            crate::notch::open(app, tab, false);
+        } else {
+            show_setup(app);
+        }
+        return;
+    }
+    show_window(app, tab);
+}
+
+fn show_window(app: &AppHandle, tab: Option<&str>) {
     if let Some(w) = app.get_webview_window("console") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -827,6 +810,10 @@ pub fn show_console(app: &AppHandle, tab: Option<&str>) {
 /// screen first (Hover's "uncover").
 pub fn uncover(x: i32, y: i32) {
     let Some(app) = APP.get() else { return };
+    if !cfg!(feature = "admin") {
+        crate::notch::make_way(app, x, y);
+        return;
+    }
     let Some(w) = app.get_webview_window("widget") else { return };
     if !w.is_visible().unwrap_or(false) {
         return;
@@ -872,7 +859,7 @@ pub fn start(app: &AppHandle) {
         });
         let _ = w.hide();
     }
-    // Floating Remy and the cursors appear once setup is finished (and straight away for someone
+    // Remy's notch and the cursors appear once setup is finished (and straight away for someone
     // already set up).
     apply_ready(app);
     for label in ["console", "confirm"] {
@@ -965,8 +952,8 @@ pub fn set_voice(app: &AppHandle, shared: &Arc<Shared>, choice: &str) {
     prefs_changed(app, shared);
 }
 
-/// Learn mode went on or off (from Settings or by voice): the floating Remy shows a red dot while
-/// it is on, and Settings shows Stop or Start.
+/// Learn mode went on or off (from Settings or by voice): Remy takes notes in the notch while it is
+/// on, and Settings shows Stop or Start.
 pub fn teach_changed(app: &AppHandle, shared: &Shared) {
     desk(app, "widget", "teach", json!({ "on": crate::teach::active() }));
     both(app, "settings", snapshot(shared));
@@ -1144,13 +1131,20 @@ pub async fn control(
             if goal.is_empty() {
                 return Err("Type a request".into());
             }
-            if let Ok(mut g) = WIDGET_REQ.lock() {
-                *g = Some(id.clone());
+            // The admin app's screens follow their own request; the notch hears every job the same way.
+            if cfg!(feature = "admin") {
+                if let Ok(mut g) = WIDGET_REQ.lock() {
+                    *g = Some(id.clone());
+                }
             }
             crate::vocab::learn_typed(&goal);
             // The bar folds to its small pill before the first screenshot.
             if label == "widget" {
                 let _ = resize_widget(&app, "compact", None, None, false);
+            }
+            if !cfg!(feature = "admin") {
+                // Asked from the notch: the app you were in gets the keyboard back before Remy works in it.
+                tauri::async_runtime::spawn_blocking(crate::notch::give_back).await.map_err(|e| e.to_string())?;
             }
             let (app2, shared2) = (app.clone(), shared.clone());
             let (outcome, msg) = tauri::async_runtime::spawn_blocking(move || {
@@ -1374,10 +1368,10 @@ pub async fn control(
         "chrome_fast_setup" => {
             let a = app.clone();
             std::thread::spawn(move || {
-                let step = |n: u8| desk(&a, "console", "chrome_step", json!({ "step": n }));
+                let step = |n: u8| both(&a, "chrome_step", json!({ "step": n }));
                 match crate::chrome_debug::set_up_steps(step) {
-                    Ok(()) => desk(&a, "console", "chrome_step", json!({ "step": 4 })),
-                    Err(e) => desk(&a, "console", "chrome_step", json!({ "step": 0, "error": e })),
+                    Ok(()) => both(&a, "chrome_step", json!({ "step": 4 })),
+                    Err(e) => both(&a, "chrome_step", json!({ "step": 0, "error": e })),
                 }
             });
             Ok(json!({ "started": true }))
@@ -1416,10 +1410,11 @@ pub async fn control(
             tauri::async_runtime::spawn_blocking(move || crate::telegram::link(a, sh, &token)).await.map_err(|e| e.to_string())??;
             Ok(json!({"waiting": true}))
         }
-        "remy_view" => {
-            let view = arg(&data, "view")?.to_string();
-            remy_resize(&app, &view)?;
-            ok
+        "notch" => {
+            if label != "widget" {
+                return Err("Only the notch can do that".into());
+            }
+            Ok(crate::notch::from_page(&app, &data))
         }
         "login_state" => Ok(json!({})),
         "auth_status" if !cfg!(feature = "admin") => Ok(json!({"accounts": {}, "profiles": {}, "offline": false})),

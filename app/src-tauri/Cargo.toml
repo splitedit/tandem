@@ -59,6 +59,10 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = { version = "0.24", features = ["highsierra"] }
 core-foundation = "0.10"
+# The Mac's own notch: its size and place, and the window level that reaches it (see notch.rs).
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
 
 # Linux: X11 windows (x11rb), XTest input (enigo), the AT-SPI accessibility bus (zbus).
 [target.'cfg(target_os = "linux")'.dependencies]

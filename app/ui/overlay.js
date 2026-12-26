@@ -62,7 +62,7 @@
   // Keeps the bubble on screen: flips to the left edge of the cursor or slides up when needed.
   const place = () => {
     const bx = me.tx, by = me.ty, w = bubble.offsetWidth, h = bubble.offsetHeight;
-    // A long reply or an error sits in the bottom-right corner instead, so it never covers the
+    // A long reply sits in the bottom-right corner instead, so it never covers the
     // page or app an agent is working in (or the one you are looking at).
     if (bubble.classList.contains('dock')) {
       bubble.style.left = window.innerWidth - 24 - w - bx + 'px';
@@ -112,11 +112,11 @@
     clearTimeout(hideT);
     target = plain(e.payload.text);
     if (!target.startsWith(shown)) shown = '';
-    bubble.className = 'show ' + (s === 'error' ? 'err' : '') + (s === 'error' || target.length > 140 ? ' dock' : '');
+    bubble.className = 'show ' + (s === 'error' ? 'err' : '') + (target.length > 140 ? ' dock' : '');
     if (!timer) timer = setInterval(tick, 14);
   });
   T.event.listen('pill', (e) => {
-    // The pill already shows that it's listening, so the cursor stays plain then.
+    // The notch already shows that Remy is listening, so the cursor stays plain then.
     const st = e.payload.state;
     buddy.dataset.state = st === 'listening' ? 'idle' : st;
     // While the AI plans, the label says what Tandem is about to do ("Opening Chrome").
@@ -175,6 +175,25 @@
     }, 480);
   };
   T.event.listen('cursor_gone', (e) => fade(e.payload.id));
+
+  // A soft click the moment a spoken command is understood, before anything is said back.
+  let ctx = null;
+  T.event.listen('tick', () => {
+    try {
+      ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume();
+      const t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(1200, t);
+      o.frequency.exponentialRampToValueAtTime(700, t + 0.05);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.12, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+      o.connect(g).connect(ctx.destination);
+      o.start(t);
+      o.stop(t + 0.08);
+    } catch (_) {}
+  });
 
   // No glow is drawn around the app an agent works in: the person asked for it to go.
 

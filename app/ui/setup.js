@@ -1,267 +1,12 @@
-// Tandem's window in the user app: Remy's panel (Chat, Agents, Remembered, Settings) and the setup screens
-// (signing in comes first). Talks to Tandem through `control` (hover.rs) and the agent commands (main.rs).
+// Tandem's setup window (first run, and signing in). It closes when setup is done; from then on
+// everything is in Remy's notch (notch.html). Talks to Tandem through `control` (hover.rs).
 (function () {
   'use strict';
-  const { call, invoke, on, face, ICON, WAVE, esc, left, planName, ago } = window.TDM;
+  const { call, on, face, ICON, esc } = window.TDM;
   const $ = (id) => document.getElementById(id);
   const qa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
-
-  const S = { snap: null, prefs: {}, account: {}, tab: 'chat', busy: false, live: null, book: null, voice: true, mode: 'drive' };
-
-  const panFace = face($('panFace'), { width: 56, shadow: false });
-
-  // =================== panel ===================
-  function showTab(t) {
-    if (!['chat', 'agents', 'saved', 'set'].includes(t)) t = 'chat';
-    S.tab = t;
-    qa('.tabs button').forEach((b) => { const on = b.dataset.tab === t; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
-    ['chat', 'agents', 'saved', 'set'].forEach((k) => { $('t-' + k).hidden = k !== t; });
-    $('msgForm').hidden = t !== 'chat';
-    if (t === 'chat') loadChat();
-    if (t === 'agents') loadAgents();
-    if (t === 'saved') loadSaved();
-    if (t === 'set') paintSettings();
-  }
-  qa('.tabs button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
-  $('minimize').addEventListener('click', () => call('hide').catch(() => {}));
-
-  function paintHeader() {
-    const a = S.account || {};
-    const name = (S.prefs.display_name || a.name || '').trim();
-    $('hello').textContent = name ? 'Hi, ' + name + '.' : 'Hi.';
-    $('mPlan').textContent = planName(a);
-    const l = left(a);
-    const unlimited = a.plan === 'god' || a.plan === 'admin' || !a.limit;
-    $('mLeft').textContent = unlimited ? (a.plan === 'admin' ? '' : 'unlimited') : l;
-    // The bar starts full and empties as today's budget is used, like "19% left today" beside it.
-    const pct = unlimited ? 100 : Math.max(0, Math.min(100, 100 * (1 - (a.used || 0) / a.limit)));
-    $('mBar').style.width = pct + '%';
-    $('pBar').style.width = pct + '%';
-    $('pLeft').textContent = $('mLeft').textContent;
-    $('pName').textContent = planName(a);
-    $('pPrice').textContent = { god: '$16', mortal: '$0' }[a.plan || 'mortal'] || '';
-    $('upgrade').hidden = a.plan === 'god' || a.plan === 'celestial' || a.plan === 'celestials' || a.plan === 'admin';
-    $('aEmail').textContent = a.email || (a.signed_in ? 'Signed in' : 'Not signed in');
-    $('aVer').textContent = 'Tandem ' + ((S.snap && S.snap.version) || '');
-  }
-
-  // ---------- chat ----------
-  async function loadChat() {
-    let turns = [], journal = [];
-    try { turns = await call('conversation'); } catch (e) {}
-    try { journal = await call('history'); } catch (e) {}
-    const steps = {};
-    (Array.isArray(journal) ? journal : []).forEach((r) => { if (r.phase === 'dispatched' && r.message) (steps[r.req_id] = steps[r.req_id] || []).push(r.message); });
-    const box = $('chat');
-    if (!turns.length && !S.live) {
-      box.innerHTML = '<div class="empty"><span id="emptyFace"></span><b>Ready when you are.</b><span>Say "Remy" and what you want, or type it below.</span></div>';
-      face($('emptyFace'), { width: 84, mood: 'happy' });
-      return;
-    }
-    box.innerHTML = turns.map((t) => turnHtml(t.goal, t.text, steps[t.id], t.error)).join('') + (S.live ? liveHtml() : '');
-    scrollDown();
-  }
-  function turnHtml(goal, text, steps, isErr) {
-    return (goal ? '<div class="msg you">' + esc(goal) + '</div>' : '') +
-      '<div class="msg remy' + (isErr ? ' err' : '') + '">' + esc(text || 'Done.') + '</div>' +
-      (steps && steps.length ? '<div class="steps">' + steps.slice(-8).map((s) => '<div><b>✓</b><span>' + esc(s) + '</span></div>').join('') + '</div>' : '');
-  }
-  function liveHtml() {
-    const L = S.live;
-    return '<div id="liveTurn"><div class="msg you">' + esc(L.goal) + '</div><div class="msg remy wait">On it…</div>' +
-      (L.steps.length ? '<div class="steps">' + L.steps.slice(-8).map((s, i, a) => '<div class="' + (i === a.length - 1 ? 'now' : '') + '"><b>' + (i === a.length - 1 ? '›' : '✓') + '</b><span>' + esc(s) + '</span></div>').join('') + '</div>' : '') + '</div>';
-  }
-  function paintLive() {
-    const old = $('liveTurn');
-    if (!S.live) { if (old) old.remove(); return; }
-    if (old) old.outerHTML = liveHtml(); else { const e = $('chat').querySelector('.empty'); if (e) $('chat').innerHTML = ''; $('chat').insertAdjacentHTML('beforeend', liveHtml()); }
-    scrollDown();
-  }
-  function scrollDown() { const p = $('t-chat'); p.scrollTop = p.scrollHeight; }
-
-  let n = 0;
-  $('msgForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const goal = $('msg').value.trim();
-    if (!goal) return;
-    $('msg').value = '';
-    S.live = { id: '', goal, steps: [] };
-    paintLive();
-    try { await call('run', { id: 'console-' + Date.now() + '-' + (++n), goal }); } catch (err) { /* the error turn is saved and shown below */ }
-    S.live = null;
-    loadChat();
-  });
-  $('micBtn').addEventListener('click', async () => {
-    try { const r = await call('ears_toggle'); S.voice = !!(r && r.listening); paintMic(); } catch (e) {}
-  });
-  function paintMic() {
-    $('micBtn').innerHTML = ICON.mic;
-    $('micBtn').classList.toggle('on', S.voice);
-    $('micBtn').setAttribute('aria-label', S.voice ? 'Listening for "Remy": on. Click to turn off.' : 'Listening for "Remy": off. Click to turn on.');
-    $('micBtn').title = S.voice ? 'Listening for "Remy"' : 'Listening is off';
-    $('tgWake').classList.toggle('on', S.voice);
-  }
-
-  on('request', (p) => { if (!S.live || S.live.goal !== p.goal) S.live = { id: p.req_id, goal: p.goal || '', steps: [] }; else S.live.id = p.req_id; if (S.tab === 'chat') paintLive(); paintRunning(); });
-  on('step', (p) => { if (S.live && p.phase === 'dispatched' && p.message) { S.live.steps.push(p.message); if (S.tab === 'chat') paintLive(); paintRunning(); } });
-  on('turn_saved', () => { S.live = null; if (S.tab === 'chat') loadChat(); paintRunning(); });
-  on('settled', () => { setTimeout(() => { S.live = null; paintRunning(); }, 200); });
-  on('halt', () => { S.live = null; if (S.tab === 'chat') loadChat(); paintRunning(); });
-  on('chat_changed', () => { if (S.tab === 'chat') loadChat(); });
-
-  // ---------- agents ----------
-  function paintRunning() {
-    const L = S.live;
-    $('running').innerHTML = L
-      ? '<div class="acard"><div class="t"><span class="chip">remy</span><span>' + esc(L.goal) + '</span></div><div class="s">' + (L.steps.length ? 'step ' + L.steps.length + ' · ' + esc(L.steps[L.steps.length - 1]) : 'starting') + '</div><div class="prog"><div style="width:' + Math.min(90, 15 + L.steps.length * 12) + '%"></div></div><div style="display:flex;gap:8px;margin-top:10px"><button type="button" class="btn2" data-act="stop">Stop</button></div></div>'
-      : '<p class="note-s" style="margin:0">Nothing running. Say "Remy" and a job, or run a saved agent below.</p>';
-  }
-  $('running').addEventListener('click', (e) => { if (e.target.closest('[data-act="stop"]')) call('stop').catch(() => {}); });
-
-  const WHEN = { manual: 'Only when you say', 'every 30 minutes': 'Every 30 minutes', 'every 2 hours': 'Every 2 hours' };
-  function whenText(s) {
-    s = (s || 'manual').toLowerCase();
-    if (WHEN[s]) return WHEN[s];
-    const m = s.match(/^(daily|weekdays|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(\d{1,2}:\d{2})$/);
-    if (m) return (m[1] === 'daily' ? 'Every day' : m[1] === 'weekdays' ? 'Weekdays' : m[1].charAt(0).toUpperCase() + m[1].slice(1) + 's') + ' ' + m[2];
-    return s;
-  }
-  async function loadAgents() {
-    paintRunning();
-    try { S.book = await invoke('agents_get'); } catch (e) { S.book = null; }
-    const agents = (S.book && S.book.agents) || [];
-    $('sched').innerHTML = agents.length ? agents.map((a) =>
-      '<div class="row"><div><b>' + esc(a.name || 'Agent') + '</b><small>' + esc(whenText(a.schedule)) + ' · ' + esc(a.job) + '</small></div>' +
-      '<div class="acts"><button type="button" class="btn2" data-run="' + a.id + '" style="min-height:32px;padding:4px 10px">Run now</button>' +
-      '<button type="button" class="tog' + (a.enabled ? ' on' : '') + '" data-flip="' + a.id + '" aria-label="' + esc(a.name) + (a.enabled ? ' on' : ' off') + '"></button></div></div>').join('')
-      : '<p class="note-s" style="margin:0">No scheduled agents yet. Make one, or say "Remy, every weekday at 8:30 check my email".</p>';
-  }
-  $('sched').addEventListener('click', async (e) => {
-    const run = e.target.closest('[data-run]'), flip = e.target.closest('[data-flip]');
-    if (run) { try { await invoke('agent_run_now', { id: Number(run.dataset.run) }); } catch (err) { alertIn($('agErr'), err); } }
-    if (flip && S.book) {
-      const a = S.book.agents.find((x) => String(x.id) === flip.dataset.flip);
-      if (a) { a.enabled = !a.enabled; try { S.book = await invoke('agents_save', { data: S.book }); } catch (err) {} loadAgents(); }
-    }
-  });
-  $('newAgent').addEventListener('click', () => { $('agentForm').hidden = false; $('agName').focus(); });
-  $('agCancel').addEventListener('click', () => { $('agentForm').hidden = true; });
-  $('agentForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const book = S.book || { agents: [], facts: [], daily_limit: 40 };
-    book.agents = (book.agents || []).concat([{ id: 0, name: $('agName').value.trim(), job: $('agJob').value.trim(), schedule: $('agWhen').value, enabled: true }]);
-    try { S.book = await invoke('agents_save', { data: book }); $('agentForm').reset(); $('agentForm').hidden = true; $('agErr').textContent = ''; loadAgents(); }
-    catch (err) { alertIn($('agErr'), err); }
-  });
+  const S = { snap: null, prefs: {}, account: {} };
   function alertIn(el, err) { el.textContent = String((err && err.message) || err || 'That didn\u2019t work.'); }
-
-  // ---------- remembered ----------
-  async function loadSaved() {
-    let notes = [], facts = [], flows = [];
-    try { notes = ((await call('memory', { query: '' })) || {}).matches || []; } catch (e) {}
-    try { const b = await invoke('agents_get'); S.book = b; facts = (b && b.facts) || []; } catch (e) {}
-    const name = (S.prefs.display_name || '').trim();
-    const items = []
-      .concat(name ? [{ body: 'Call me ' + name, meta: 'about you', kind: 'name' }] : [])
-      .concat(facts.map((f) => ({ body: f.text, meta: 'about you', kind: 'fact', id: f.id })))
-      .concat(notes.map((x) => ({ body: x.body, meta: 'note · ' + ago(x.at), kind: 'note', id: x.id })));
-    $('notes').innerHTML = items.length ? items.map((it) => '<div class="note"><div><b>' + esc(it.body) + '</b><span>' + esc(it.meta) + '</span></div>' +
-      (it.kind === 'name' ? '' : '<button type="button" class="x" data-kind="' + it.kind + '" data-id="' + it.id + '" aria-label="Forget this" title="Forget this">×</button>') + '</div>').join('')
-      : '<p class="note-s" style="margin:0">Nothing yet. Tell Remy something to remember below, or say "Remy, remember that…".</p>';
-    try { flows = await call('workflows'); } catch (e) {}
-    flows = Array.isArray(flows) ? flows : [];
-    $('flows').innerHTML = flows.length ? flows.slice(0, 30).map((w) => '<div class="note"><div><b>' + esc(w.name || w.request) + '</b><span>' + (w.steps ? w.steps.length + ' steps' : '') + (w.request && w.name ? ' · "' + esc(w.request) + '"' : '') + '</span></div></div>').join('')
-      : '<p class="note-s" style="margin:0">When you do the same job a few times, Remy offers to save it here.</p>';
-  }
-  $('notes').addEventListener('click', async (e) => {
-    const b = e.target.closest('.x'); if (!b) return;
-    if (b.dataset.kind === 'note') { try { await call('forget', { id: Number(b.dataset.id) }); } catch (err) {} }
-    if (b.dataset.kind === 'fact' && S.book) { S.book.facts = S.book.facts.filter((f) => String(f.id) !== b.dataset.id); try { await invoke('agents_save', { data: S.book }); } catch (err) {} }
-    loadSaved();
-  });
-  $('remForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const v = $('rem').value.trim(); if (!v) return;
-    try { await call('memory', { query: v, save: true }); $('rem').value = ''; } catch (err) {}
-    loadSaved();
-  });
-
-  // ---------- settings ----------
-  function paintSettings() {
-    const p = S.prefs;
-    paintMic();
-    $('tgHold').classList.toggle('on', p.hold_to_talk !== false);
-    $('tgTalk').classList.toggle('on', p.talk_back !== false);
-    $('tgPics').classList.toggle('on', p.pixels !== false);
-    $('tgFast').classList.toggle('on', !!p.fast_mouse);
-    const teaching = !!(S.snap && S.snap.teaching);
-    $('teachBtn').textContent = teaching ? 'Stop' : 'Start';
-    $('teachBtn').classList.toggle('on', teaching);
-    $('tgShield').classList.toggle('on', p.incognito_shield !== false);
-    $('tgLog').classList.toggle('on', !!p.thumbnails);
-    $('safeAsk').classList.toggle('on', S.mode !== 'yolo');
-    $('safeGo').classList.toggle('on', S.mode === 'yolo');
-    $('safeNote').textContent = S.mode === 'yolo' ? 'Remy runs straight through. It still never types passwords or card numbers.' : 'Remy stops and asks before deleting, installing, paying or sending.';
-    const tg = S.snap && S.snap.telegram;
-    $('tgState').textContent = tg ? 'Linked. Message your bot to give Remy a job.' : 'Message Remy from your phone and it does the job on this PC.';
-    $('tgOpen').textContent = tg ? 'Linked' : ($('tgGuide').hidden ? 'Connect' : 'Hide guide');
-    $('tgOpen').disabled = !!tg;
-    const fast = S.snap && S.snap.chrome_fast;
-    $('chromeState').textContent = fast ? 'On \u00b7 ' + ((S.snap && S.snap.chrome_dir) || 'C:\\ChromeDebug') : 'Off \u00b7 Chrome is driven by looking at it (slower)';
-    $('setVoice').value = p.remy_voice || 'bright';
-    if (!$('setLang').options.length) $('setLang').innerHTML = LANGS.map(([k, l]) => '<option value="' + k + '">' + l + '</option>').join('');
-    $('setLang').value = p.language || 'auto';
-    settingsMics();
-    $('chromeBtn').textContent = fast ? 'Redo setup' : 'Set it up';
-    paintHeader();
-  }
-  async function setPref(k, v) {
-    S.prefs[k] = v; paintSettings();
-    try { await call('prefs', { draft: { [k]: v } }); } catch (e) {}
-  }
-  $('tgWake').addEventListener('click', () => $('micBtn').click());
-  $('tgHold').addEventListener('click', () => setPref('hold_to_talk', S.prefs.hold_to_talk === false));
-  $('tgTalk').addEventListener('click', () => setPref('talk_back', S.prefs.talk_back === false));
-  $('tgPics').addEventListener('click', () => setPref('pixels', S.prefs.pixels === false));
-  $('tgFast').addEventListener('click', () => setPref('fast_mouse', !S.prefs.fast_mouse));
-  $('teachBtn').addEventListener('click', async () => {
-    try {
-      const r = await call('teach', { on: !(S.snap && S.snap.teaching) });
-      if (S.snap) S.snap.teaching = !!(r && r.on);
-      if (r && r.said) $('teachNote').textContent = r.said;
-    } catch (e) {}
-    paintSettings();
-  });
-  $('tgShield').addEventListener('click', () => setPref('incognito_shield', S.prefs.incognito_shield === false));
-  $('tgLog').addEventListener('click', () => setPref('thumbnails', !S.prefs.thumbnails));
-  async function setMode(m) { S.mode = m; paintSettings(); try { await call('mode', { mode: m }); } catch (e) {} }
-  $('safeAsk').addEventListener('click', () => setMode('drive'));
-  $('safeGo').addEventListener('click', () => setMode('yolo'));
-  $('tgOpen').addEventListener('click', () => { $('tgGuide').hidden = !$('tgGuide').hidden; paintSettings(); if (!$('tgGuide').hidden) $('tgBot').focus(); });
-  $('tgForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    $('tgErr').textContent = '';
-    try { await call('telegram_link', { bot: $('tgBot').value }); $('tgBot').value = ''; $('tgErr').style.color = '#8FCB8F'; $('tgErr').textContent = 'Token accepted. Now open your bot on your phone and send /start.'; }
-    catch (err) { $('tgErr').style.color = ''; alertIn($('tgErr'), err); }
-  });
-  // How linking ended: /start arrived (linked) or it didn't work.
-  on('telegram', (p) => {
-    if (p && p.linked) { $('tgErr').style.color = '#8FCB8F'; $('tgErr').textContent = 'Linked \u2713 Message your bot to give Remy a job.'; call('snapshot').then(apply).catch(() => {}); }
-    else if (p && p.error) { $('tgErr').style.color = ''; $('tgErr').textContent = p.error; }
-  });
-  $('chromeBtn').addEventListener('click', () => { call('chrome_fast_setup').catch(() => {}); $('chromeState').textContent = 'Setting up: Chrome closes for a few seconds\u2026'; });
-  $('setVoice').addEventListener('change', () => setPref('remy_voice', $('setVoice').value));
-  $('setLang').addEventListener('change', () => setPref('language', $('setLang').value));
-  $('setMic').addEventListener('change', () => setPref('mic', $('setMic').value ? $('setMic').selectedOptions[0].textContent : ''));
-  async function settingsMics() {
-    try {
-      const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.label && d.deviceId !== 'default' && d.deviceId !== 'communications');
-      const cur = S.prefs.mic || '';
-      $('setMic').innerHTML = '<option value="">System default</option>' + all.map((d) => '<option value="' + esc(d.deviceId) + '"' + (d.label === cur ? ' selected' : '') + '>' + esc(d.label) + '</option>').join('');
-    } catch (e) {}
-  }
-  $('upgrade').addEventListener('click', () => call('open_site', { page: 'plans' }).catch(() => {}));
-  $('signOut').addEventListener('click', async () => { try { await call('sign_out'); } catch (e) {} openSetup('signin'); });
   qa('[data-site]').forEach((b) => b.addEventListener('click', () => call('open_site', { page: b.dataset.site }).catch(() => {})));
 
   // =================== setup ===================
@@ -298,7 +43,7 @@
   function signedIn() { return !!(S.account && S.account.signed_in); }
 
   function openSetup(at) {
-    $('setup').hidden = false; $('panel').hidden = true;
+    $('setup').hidden = false;
     if (!U.faces) {
       U.faces = true;
       face($('helloFace'), { width: 170, mood: 'happy' });
@@ -311,8 +56,8 @@
   }
   function closeSetup() {
     stopMic();
-    $('setup').hidden = true; $('panel').hidden = false;
-    showTab(S.tab || 'chat');
+    $('setup').hidden = true;
+    call('hide').catch(() => {});
   }
   // Remy says one short line on each setup screen after signing in, once per screen.
   const SETUP_LINES = {
@@ -419,7 +164,7 @@
     }
     if (name === 'code') {
       U.verifying = true; paintStep(); $('codeErr').textContent = ''; $('codeErr').style.color = '';
-      try { S.account = await call('email_verify', { email: U.email, code: $('code').value }); U.verifying = false; paintHeader(); if (S.account && S.account.setup_done === true) { S.prefs.setup_done = true; closeSetup(); } else go('volume'); }
+      try { S.account = await call('email_verify', { email: U.email, code: $('code').value }); U.verifying = false; if (S.account && S.account.setup_done === true) { S.prefs.setup_done = true; closeSetup(); } else go('volume'); }
       catch (err) { U.verifying = false; alertIn($('codeErr'), err); paintStep(); }
       return;
     }
@@ -430,7 +175,6 @@
     if (name === 'done') {
       await savePrefs({ setup_done: true, onboarded: true });
       closeSetup();
-      call('hide').catch(() => {});
       return;
     }
     go(ORDER[U.i + 1]);
@@ -626,17 +370,12 @@
     if (!snap) return;
     S.snap = snap;
     S.prefs = snap.prefs || {};
-    S.mode = snap.mode || 'drive';
-    S.voice = snap.voice_active !== false;
     if (snap.account) S.account = snap.account;
-    paintHeader();
-    if (S.tab === 'set') paintSettings(); else paintMic();
   }
   on('settings', apply);
   on('account', (a) => {
     const was = signedIn();
     S.account = a || {};
-    paintHeader();
     if (!$('setup').hidden) {
       paintStep();
       // Signed in with Google in the browser: carry on.
@@ -649,19 +388,14 @@
   });
   on('navigate', (p) => {
     const t = p.tab;
-    if (t === 'setup' || t === 'signin') { if (!signedIn()) openSetup($('setup').hidden ? 'hello' : ORDER[U.i]); return; }
-    if (!$('setup').hidden) return;
-    showTab({ agents: 'agents', saved: 'saved', memory: 'saved', settings: 'set', set: 'set' }[t] || 'chat');
+    if (t === 'setup' || t === 'signin') { if (!signedIn()) openSetup($('setup').hidden ? 'signin' : ORDER[U.i]); else if (!setupFinished() && $('setup').hidden) openSetup('volume'); }
   });
 
   async function boot() {
     try { apply(await call('snapshot')); } catch (e) {}
     try { S.account = await call('account'); } catch (e) {}
-    paintHeader();
-    paintMic();
     if (!signedIn()) openSetup('hello');
     else if (!setupFinished()) openSetup('volume');
-    else { $('panel').hidden = false; showTab('chat'); }
   }
   boot();
 })();

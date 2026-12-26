@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../app"
 mkdir -p admin-ui
-for f in index.html app.js app.css studio-input.js input-worklet.js firecrawl.png hills.svg plane.svg sphere.svg notes.svg brand.svg display-italic.woff2 display-normal.woff2 geist.woff2 geist-mono.woff2; do
+for f in index.html agents.html agents.js app.js app.css studio-input.js input-worklet.js firecrawl.png hills.svg plane.svg sphere.svg notes.svg brand.svg display-italic.woff2 display-normal.woff2 geist.woff2 geist-mono.woff2; do
   if [ -e "ui/$f" ]; then mv "ui/$f" admin-ui/; fi
 done
 for f in ui/part-*.js ui/instrument-*.svg; do
