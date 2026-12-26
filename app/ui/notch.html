@@ -72,14 +72,16 @@
     <form class="inbar" id="remForm" style="padding:0;border:0" autocomplete="off"><label class="sr" for="rem">Something to remember</label><input id="rem" placeholder="What should Remy remember?" maxlength="300"><button type="submit" class="btn">Save</button></form>
       </section>
       <section class="pb" id="t-set" role="tabpanel" aria-label="Settings" hidden>
-    <div class="sec"><h3>speed</h3>
-      <div class="row"><div><b>Fast mouse</b><small>The pointer jumps straight to each button instead of gliding. Quicker, harder to follow.</small></div><button type="button" class="tog" id="tgFast" aria-label="Fast mouse"></button></div>
-      <div class="row"><div><b>Teach me an app</b><small id="teachNote">Click through an app and Remy learns where its buttons are. Say "this is" and a name to label one. Only clicks are noted, never typing.</small></div><button type="button" class="btn2" id="teachBtn">Start</button></div>
-    </div>
-    <div class="sec"><h3>talking</h3>
+    <div class="sec">
       <div class="row"><div><b>Wake word "Remy"</b><small>Say it, then your request.</small></div><button type="button" class="tog" id="tgWake" aria-label="Wake word"></button></div>
       <div class="row"><div><b>Hold the <span data-key>Windows</span> key to talk</b><small>Works even when the wake word is off.</small></div><button type="button" class="tog" id="tgHold" aria-label="Hold the key to talk"></button></div>
       <div class="row"><div><b>Remy talks back</b><small>Off means short replies on screen only.</small></div><button type="button" class="tog" id="tgTalk" aria-label="Remy talks back"></button></div>
+      <div class="row"><div><b>Fast mouse</b><small>The pointer jumps straight to each button instead of gliding. Quicker, harder to follow.</small></div><button type="button" class="tog" id="tgFast" aria-label="Fast mouse"></button></div>
+    </div>
+    <div class="sec"><h3>teach me</h3>
+      <div class="row"><div><b>Teach me an app</b><small id="teachNote">Click through an app and Remy learns where its buttons are. Say "this is" and a name to label one. Only clicks are noted, never typing.</small></div><button type="button" class="btn2" id="teachBtn">Start</button></div>
+    </div>
+    <div class="sec"><h3>voice</h3>
       <div class="row"><div><b>Remy's voice</b></div><select class="sel" id="setVoice" aria-label="Remy's voice"><option value="warm">Warm</option><option value="bright">Bright</option><option value="calm">Calm</option><option value="deep">Deep</option></select></div>
       <div class="row"><div><b>Microphone</b></div><select class="sel" id="setMic" aria-label="Microphone"><option value="">System default</option></select></div>
       <div class="row"><div><b>Language</b></div><select class="sel" id="setLang" aria-label="Language"></select></div>

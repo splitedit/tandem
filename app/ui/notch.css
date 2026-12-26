@@ -128,10 +128,13 @@ body.hw .nt-zzz{left:calc(50% + var(--hw) / 2 + 40px)}
 .tog::after{left:4px;top:4px;width:22px;height:22px}.tog.on::after{transform:translateX(22px)}
 .sel{min-height:42px;max-width:300px;padding:0 12px;background:#111011;border:0;box-shadow:0 0 0 1px #6B696B;color:#F2EFEA;font:600 15px 'Schibsted Grotesk',sans-serif}
 .seg button{min-height:44px;font-size:15px}
-.acard{padding:14px 18px;background:#111011;box-shadow:0 0 0 1px #3E3C3E;margin:0 1px 10px}
-.acard .t{display:flex;align-items:center;gap:10px;font-weight:700;min-width:0}
-.acard .t span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.acard .s{font:500 14px 'Geist Mono',monospace;color:#A8A4A0;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acard{display:flex;align-items:center;gap:14px;padding:14px 18px;background:#111011;box-shadow:0 0 0 1px #3E3C3E;margin:0 1px 10px}
+.acard .sq{width:12px;height:12px;flex:none;background:#E2703F}.acard .sq.on{background:#8FCB8F}.acard .sq.off{background:#5A585A}.acard .sq.ask{background:#E8D36A}
+.acard .ac{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.acard .ac b{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acard .ac span{font:500 14px 'Geist Mono',monospace;color:#A8A4A0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acard .acts{display:flex;gap:8px;align-items:center;flex:none}
+.acard .btn2{min-height:36px;padding:0 12px}
 .note{display:flex;gap:10px;align-items:flex-start;padding:14px 18px;background:#2C2B2C;margin-bottom:10px}
 .note>div{flex:1;min-width:0}
 .note b{display:block;font-weight:600;overflow-wrap:anywhere}.note span{font-size:14px;color:#A8A4A0}

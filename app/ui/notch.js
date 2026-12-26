@@ -182,7 +182,7 @@
       clearTimeout(holdT);
       if (view !== 'open') setView('ask');
     } else if (view === 'ask') setView('shut');
-    layout(); paintNow();
+    layout(); paintNow(); paintRunning();
   }
   async function answer(allow) {
     const c = S.card; if (!c) return;
@@ -290,14 +290,16 @@
     scrollDown();
   }
   function turnHtml(goal, text, steps, isErr) {
+    // As in the design: what you asked, the steps Remy took, then his reply.
     return (goal ? '<div class="msg you">' + esc(goal) + '</div>' : '') +
-      '<div class="msg remy' + (isErr ? ' err' : '') + '">' + esc(text || 'Done.') + '</div>' +
-      (steps && steps.length ? '<div class="steps">' + steps.slice(-8).map((s) => '<div><b>✓</b><span>' + esc(s) + '</span></div>').join('') + '</div>' : '');
+      (steps && steps.length ? '<div class="steps">' + steps.slice(-8).map((s) => '<div><b>✓</b><span>' + esc(s) + '</span></div>').join('') + '</div>' : '') +
+      '<div class="msg remy' + (isErr ? ' err' : '') + '">' + esc(text || 'Done.') + '</div>';
   }
   function liveHtml() {
     const L = S.live;
-    return '<div id="liveTurn"><div class="msg you">' + esc(L.goal) + '</div><div class="msg remy wait">On it…</div>' +
-      (L.steps.length ? '<div class="steps">' + L.steps.slice(-8).map((s, i, a) => '<div class="' + (i === a.length - 1 ? 'now' : '') + '"><b>' + (i === a.length - 1 ? '›' : '✓') + '</b><span>' + esc(s) + '</span></div>').join('') + '</div>' : '') + '</div>';
+    return '<div id="liveTurn"><div class="msg you">' + esc(L.goal) + '</div>' +
+      (L.steps.length ? '<div class="steps">' + L.steps.slice(-8).map((s, i, a) => '<div class="' + (i === a.length - 1 ? 'now' : '') + '"><b>' + (i === a.length - 1 ? '›' : '✓') + '</b><span>' + esc(s) + '</span></div>').join('') + '</div>' : '') +
+      '<div class="msg remy wait">On it…</div></div>';
   }
   function paintLive() {
     const old = $('liveTurn');
@@ -323,9 +325,12 @@
   // ---------- agents ----------
   function paintRunning() {
     const L = S.live;
-    $('running').innerHTML = L
-      ? '<div class="acard"><div class="t"><span class="chip">remy</span><span>' + esc(L.goal) + '</span></div><div class="s">' + (L.steps.length ? 'step ' + L.steps.length + ' · ' + esc(L.steps[L.steps.length - 1]) : 'starting') + '</div><div class="prog"><div style="width:' + Math.min(90, 15 + L.steps.length * 12) + '%"></div></div><div style="display:flex;gap:8px;margin-top:10px"><button type="button" class="btn2" data-act="stop">Stop</button></div></div>'
-      : '<p class="note-s" style="margin:0">Nothing running. Say "Remy" and a job, or run a saved agent below.</p>';
+    // The design's cards: a square for the state, the name, then one line in mono.
+    $('running').innerHTML = S.card
+      ? '<div class="acard"><span class="sq ask" aria-hidden="true"></span><div class="ac"><b>' + esc(S.goal || 'Remy') + '</b><span>Waiting for your yes</span></div></div>'
+      : L
+        ? '<div class="acard"><span class="sq" aria-hidden="true"></span><div class="ac"><b>' + esc(L.goal) + '</b><span>' + (L.steps.length ? 'Step ' + L.steps.length + ': ' + esc(L.steps[L.steps.length - 1]) : 'Getting started') + '</span></div><div class="acts"><button type="button" class="btn2" data-act="stop">Stop</button></div></div>'
+        : '<div class="acard"><span class="sq off" aria-hidden="true"></span><div class="ac"><b>Nothing running</b><span>Jobs show here while they run</span></div></div>';
   }
   $('running').addEventListener('click', (e) => { if (e.target.closest('[data-act="stop"]')) call('stop').catch(() => {}); });
 
@@ -342,8 +347,8 @@
     try { S.book = await invoke('agents_get'); } catch (e) { S.book = null; }
     const agents = (S.book && S.book.agents) || [];
     $('sched').innerHTML = agents.length ? agents.map((a) =>
-      '<div class="row"><div><b>' + esc(a.name || 'Agent') + '</b><small>' + esc(whenText(a.schedule)) + ' · ' + esc(a.job) + '</small></div>' +
-      '<div class="acts"><button type="button" class="btn2" data-run="' + a.id + '" style="min-height:32px;padding:4px 10px">Run now</button>' +
+      '<div class="acard"><span class="sq ' + (a.enabled ? 'on' : 'off') + '" aria-hidden="true"></span><div class="ac"><b>' + esc(a.name || 'Agent') + '</b><span title="' + esc(a.job) + '">' + esc(whenText(a.schedule)) + '</span></div>' +
+      '<div class="acts"><button type="button" class="btn2" data-run="' + a.id + '">Run now</button>' +
       '<button type="button" class="tog' + (a.enabled ? ' on' : '') + '" data-flip="' + a.id + '" aria-label="' + esc(a.name) + (a.enabled ? ' on' : ' off') + '"></button></div></div>').join('')
       : '<p class="note-s" style="margin:0">No scheduled agents yet. Make one, or say "Remy, every weekday at 8:30 check my email".</p>';
   }
