@@ -41,11 +41,12 @@ function send(res, code, body, extra) {
 
 async function releases(token) {
   if (listCache.list && Date.now() - listCache.at < 60 * 1000) return listCache.list;
-  const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=40`, {
+  const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`, {
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'tandem-site' },
   });
   if (!r.ok) throw new Error(`GitHub said ${r.status}`);
-  const list = await r.json();
+  // GitHub's own order goes by the tag's letters (build-9 before build-10), so sort by date here.
+  const list = (await r.json()).sort((a, b) => String(b.published_at || '').localeCompare(String(a.published_at || '')));
   listCache = { at: Date.now(), list };
   return list;
 }
